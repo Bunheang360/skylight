@@ -417,15 +417,18 @@ impl Ai {
         self.draw(ui)
     }
 
-    /// True once the hooked tool sent anything.
-    pub fn heard(&self) -> bool {
-        self.model.known().contains(&0)
+    /// True once this tool told us anything.
+    pub fn heard(&self, tool: usize) -> bool {
+        self.model.known().contains(&tool)
     }
 
-    /// The user disconnected the hooked tool.
-    pub fn disconnect(&mut self, ui: &Ui) -> Result<()> {
-        self.model.tools[0] = Tool::default();
-        self.asks.clear();
+    /// The user switched this tool off.
+    pub fn disconnect(&mut self, ui: &Ui, tool: usize) -> Result<()> {
+        self.model.tools[tool] = Tool::default();
+        if tool == 0 {
+            // Only the hooked tool asks.
+            self.asks.clear();
+        }
         self.news = None;
         self.reading = None;
         self.draw(ui)

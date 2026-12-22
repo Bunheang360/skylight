@@ -169,6 +169,7 @@ pub fn run() -> Result<()> {
         a.refresh()
     });
     // After the island is up, so the first readings have somewhere to go.
+    with(|a| ai::follow(a.config.logged));
     ai::start();
     unsafe {
         let mut msg = MSG::default();
@@ -413,6 +414,10 @@ impl App {
     }
 
     fn ai(&mut self, tool: usize, mut update: ai::Update) -> Result<()> {
+        // Sent before the user switched it off.
+        if tool == 1 && !self.config.logged {
+            return Ok(());
+        }
         if let ai::Update::Activity(a) = &mut update {
             a.reply = a.reply.take().filter(|_| self.config.replies);
         }
@@ -422,8 +427,15 @@ impl App {
             self.views.ai = Some(view);
         }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let first = !view.heard(tool);
         let news = view.apply(&self.ui, tool, update)?;
         self.sync_ai();
+        if first
+            && self.views.menu.as_ref().is_some_and(|m| m.page == Page::Ai)
+            && self.state.view() == View::Expanded(Kind::Menu)
+        {
+            self.fill_menu(Page::Ai, None)?;
+        }
         // No need to announce what the user is already looking at.
         let reading = self.hover && self.state.view() == View::Expanded(Kind::Ai);
         if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
@@ -652,23 +664,23 @@ impl App {
                 switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
             ]),
             Page::Ai => {
-                let fixed = |label: String, note: &str, end| Row { label, note: note.into(), end, pick: None };
+                let tools = [
+                    (ai::HOOKED, connect::available(), connect::connected()),
+                    (ai::LOGGED, ai::logged(), c.logged),
+                ];
                 let mut rows = vec![];
-                let first = ai::name(ai::HOOKED);
-                if connect::available() {
-                    let on = connect::connected();
-                    let heard = self.views.ai.as_ref().is_some_and(Ai::heard);
-                    let note = trouble.unwrap_or(match (on, heard) {
-                        (false, _) => "Click to show its usage, replies and requests".into(),
-                        (true, false) => "Send it a message in a terminal to see usage".into(),
-                        (true, true) => "Connected".into(),
-                    });
-                    rows.push(switch(&format!("Connect {first}"), on, Pick::Connect).note(note));
-                } else {
-                    rows.push(fixed(first, "Not found on this PC", End::Nothing));
-                }
-                if ai::logged() {
-                    rows.push(fixed(ai::name(ai::LOGGED), "Found by itself, nothing to connect", End::Word("On")));
+                for (i, (tool, found, on)) in tools.into_iter().enumerate() {
+                    let heard = self.views.ai.as_ref().is_some_and(|v| v.heard(i));
+                    let note = match (found, on, heard) {
+                        (false, ..) => "Not found on this PC",
+                        (_, false, _) => "Off",
+                        (_, true, false) => "On. Appears after your next message in a terminal",
+                        (_, true, true) => "On",
+                    };
+                    let note = trouble.clone().filter(|_| i == 0).unwrap_or(note.into());
+                    let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
+                    row.pick = row.pick.filter(|_| found);
+                    rows.push(row);
                 }
                 rows.push(switch("Show AI usage", c.usage, Pick::Usage).note("Finished work and requests still appear".into()));
                 if c.usage {
@@ -763,11 +775,17 @@ impl App {
                 if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
                 self.notices.allow(c.notify.clone());
             }
-            Pick::Connect => {
-                let on = !connect::connected();
-                trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
+            Pick::Tool(i) => {
+                let on = if i == 0 { !connect::connected() } else { !c.logged };
+                if i == 0 {
+                    trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
+                    ai::recall();
+                } else {
+                    c.logged = on;
+                    ai::follow(on);
+                }
                 if let Some(view) = self.views.ai.as_mut().filter(|_| !on && trouble.is_none()) {
-                    view.disconnect(&self.ui)?;
+                    view.disconnect(&self.ui, i)?;
                     self.sync_ai();
                 }
             }

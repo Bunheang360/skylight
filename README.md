@@ -43,9 +43,10 @@ When a session asks for permission, you can allow or deny it from the island or 
 the terminal, whichever you reach first. The whole command is shown, and the island
 never allows anything without your click. Without an answer, the terminal's prompt stays.
 
-One tool is found by itself. The other has a "Connect" switch: right-click, then "AI
-tools". It adds a few entries to that tool's own settings file, after saving a copy, and
-turning it off removes them. Its usage appears after your next message in a terminal.
+Right-click, then "AI tools": each tool has a switch. One is on from the start, because it
+keeps logs the island can read. For the other, the switch adds a few entries to that
+tool's own settings file, after saving a copy, and turning it off removes them. Its usage
+appears after your next message in a terminal.
 
 "Show AI usage" on the same page takes usage out of the bar.
 

@@ -36,7 +36,8 @@ pub enum Pick {
     Wide,
     Idle,
     Lyrics,
-    Connect,
+    /// Show or leave out this AI tool.
+    Tool(usize),
     Replies,
     /// AI usage in the bar.
     Usage,

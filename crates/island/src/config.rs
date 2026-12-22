@@ -14,6 +14,8 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
+    /// Follow the AI tool that keeps logs.
+    pub logged: bool,
     /// AI usage in the bar at all.
     pub usage: bool,
     /// Open when the user signs in. The installer goes by this.
@@ -41,7 +43,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -73,6 +75,7 @@ impl Config {
                 "lyrics" => c.lyrics = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
+                "logged_ai_tool" => c.logged = on,
                 "usage" => c.usage = on,
                 "start_with_windows" => c.startup = on,
                 "usage_numbers" => c.numbers = on,
@@ -110,6 +113,8 @@ impl Config {
              private = {}\n\
              # Open the island when you sign in to Windows.\n\
              start_with_windows = {}\n\
+             # Follow the AI tool that needs no connection.\n\
+             logged_ai_tool = {}\n\
              # Show AI usage in the bar. Finished work and requests still appear.\n\
              usage = {}\n\
              # AI usage in the bar as numbers instead of circles.\n\
@@ -136,6 +141,7 @@ impl Config {
             yes(self.replies),
             yes(self.private),
             yes(self.startup),
+            yes(self.logged),
             yes(self.usage),
             yes(self.numbers), yes(self.calls), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
@@ -160,6 +166,7 @@ mod tests {
             private: true,
             calls: false,
             numbers: true,
+            logged: false,
             usage: false,
             startup: false,
             focus: 50,
