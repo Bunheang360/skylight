@@ -106,6 +106,15 @@ impl Text {
         }
     }
 
+    /// `s`, made up to a quarter smaller if that keeps `text` in one piece.
+    pub fn fit(&self, text: &str, s: Style, width: f32) -> Result<Style> {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // Measured in a huge box, where nothing is trimmed.
+        unsafe { self.layout(text, Style { align: Align::Left, ..s }, 10_000.0, 100.0)?.GetMetrics(&mut m)? };
+        let shrink = (width / m.width.max(1.0) * 0.99).clamp(0.75, 1.0);
+        Ok(Style { size: s.size * shrink, ..s })
+    }
+
     /// Draws into the box `(x, y, width, height)`.
     pub fn draw(
         &self,

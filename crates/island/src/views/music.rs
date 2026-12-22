@@ -227,8 +227,9 @@ impl Music {
             if !self.lines.is_empty() {
                 let w = W - PAD * 2.0;
                 let line = |size, weight| style(size, weight, Align::Center);
-                c.text.draw(c.dc, now, line(16.0, 680.0), (0.0, 2.0, w, 24.0), &c.color(accent, 1.0)?)?;
-                c.text.draw(c.dc, text(at), line(14.0, 560.0), (0.0, 27.0, w, 22.0), &c.white(0.38)?)?;
+                let (big, small) = (line(16.0, 680.0), line(14.0, 560.0));
+                c.text.draw(c.dc, now, c.text.fit(now, big, w)?, (0.0, 2.0, w, 24.0), &c.color(accent, 1.0)?)?;
+                c.text.draw(c.dc, text(at), c.text.fit(text(at), small, w)?, (0.0, 27.0, w, 22.0), &c.white(0.38)?)?;
             }
             Ok(())
         })
