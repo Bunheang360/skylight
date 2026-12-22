@@ -13,6 +13,7 @@ pub mod parts;
 pub mod run;
 pub mod tick;
 pub mod touch;
+pub mod voice;
 
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;
@@ -45,6 +46,10 @@ pub trait Activity {
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()>;
     /// Content of the detached circle.
     fn bubble(&self) -> &Layer;
+    /// Width of the detached circle, for one that stretches.
+    fn ball(&self) -> f32 {
+        PILL
+    }
     /// Expanded view only, relative to its top-left. True if used.
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool>;
     /// Moves content that is longer than the view. False when it cannot move.

@@ -71,6 +71,10 @@ impl Ripple {
         Ok(Self(v))
     }
 
+    pub fn remove(&self, put: &VisualCollection) -> Result<()> {
+        put.Remove(&self.0)
+    }
+
     /// `at` is the centre, in the space of the parent.
     pub fn press(&self, ui: &Ui, at: (f32, f32), radius: f32) -> Result<()> {
         if !ui.motion {

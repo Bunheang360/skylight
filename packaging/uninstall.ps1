@@ -4,7 +4,7 @@ $to = Join-Path $env:LOCALAPPDATA 'DynamicIslet'
 $exe = Join-Path $to 'island.exe'
 Get-Process island -ErrorAction SilentlyContinue | Stop-Process
 Start-Sleep -Milliseconds 500
-# Takes our entries out of the AI tool's settings.
+# Takes our entries out of the AI tool's settings, and ends the voice chat sign-in.
 if (Test-Path $exe) { Start-Process $exe '--disconnect' -Wait }
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' DynamicIslet -ErrorAction SilentlyContinue
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Dynamic Islet.lnk') -ErrorAction SilentlyContinue

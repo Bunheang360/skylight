@@ -124,7 +124,7 @@ fn each(mics: &[Microphone], mut f: impl FnMut(&IMMDevice, String)) {
     }
 }
 
-fn running() -> Vec<(u32, String)> {
+pub fn running() -> Vec<(u32, String)> {
     let mut found = vec![];
     unsafe {
         let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };

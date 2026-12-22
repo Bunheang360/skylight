@@ -42,6 +42,8 @@ pub enum Pick {
     Private,
     Keys,
     Calls,
+    /// Connect or disconnect the voice chat app.
+    Voice,
     Start,
     File,
     Quit,

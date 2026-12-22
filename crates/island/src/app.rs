@@ -13,6 +13,7 @@ use crate::views::menu::{End, Menu, Page, Pick, Row};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
+use crate::views::voice::Voice;
 use crate::views::{left, Activity, Form, Pointer, PILL};
 use crate::window::{self, Windows, CANVAS};
 use crate::{autostart, connect, keys, launch};
@@ -66,6 +67,8 @@ enum Timer {
     Tidy,
     /// Watches questions waiting for an answer.
     Asks,
+    /// Someone in the call stopped talking.
+    Talk,
     /// Builds and the focus timer.
     Second,
     /// Keeps limits and their age honest while nothing happens.
@@ -85,6 +88,7 @@ pub struct App {
     player: Sender<media::Command>,
     levels: Levels,
     notices: notices::Notices,
+    chat: Option<sources::voice::Remote>,
     hover: bool,
     pressed: bool,
     /// The current press already did something, so its release must not.
@@ -123,6 +127,8 @@ struct Views {
     ai: Option<Ai>,
     notice: Option<Notice>,
     call: Option<Call>,
+    /// A call the chat app tells more about. Shown instead of `call`.
+    voice: Option<Voice>,
     runs: Option<Runs>,
     focus: Option<Focus>,
     menu: Option<Menu>,
@@ -134,7 +140,10 @@ impl Views {
             Kind::Music => self.music.as_mut().map(|v| v as _),
             Kind::Ai => self.ai.as_mut().map(|v| v as _),
             Kind::Notice => self.notice.as_mut().map(|v| v as _),
-            Kind::Call => self.call.as_mut().map(|v| v as _),
+            Kind::Call => match &mut self.voice {
+                Some(v) => Some(v as _),
+                None => self.call.as_mut().map(|v| v as _),
+            },
             Kind::Run => self.runs.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
@@ -217,6 +226,7 @@ impl App {
         Ok(Self {
             events: sources::connect(windows.input),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
+            chat: sources::voice::start((26.0 * windows.scale) as u32).ok(),
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
             ui, windows, main, bubble,
@@ -317,15 +327,21 @@ impl App {
         self.main.morph(&self.ui, drawn)?;
         let middle = CANVAS.0 / 2.0;
         let out = matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
-        let reach = if out { size.0 / 2.0 + GAP + PILL / 2.0 } else { 0.0 };
+        let long = match view {
+            View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } => {
+                self.views.get(kind).map_or(PILL, |a| a.ball())
+            }
+            _ => PILL,
+        };
+        let reach = if out { size.0 / 2.0 + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + reach)?;
         // Smaller while hidden, so its outline never peeks out.
         let ball = if out { PILL } else { (size.1 - 10.0).clamp(0.0, PILL - 10.0) };
-        self.bubble.morph(&self.ui, (ball, ball))?;
+        self.bubble.morph(&self.ui, (if out { long } else { ball }, ball))?;
 
         self.follow_music();
 
-        let end = left(wide) + wide + if out { GAP + PILL } else { 0.0 };
+        let end = left(wide) + wide + if out { GAP + long } else { 0.0 };
         self.drawn = (left(wide), end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.fit()
@@ -372,6 +388,14 @@ impl App {
                     }
                 }
                 Event::Call(call) => self.call(call.map(|c| *c))?,
+                Event::Voice(room) => self.voice(room.map(|r| *r))?,
+                Event::Linked(trouble) => {
+                    let page = self.views.menu.as_ref().map(|m| m.page);
+                    if page == Some(Page::General) && self.state.view() == View::Expanded(Kind::Menu) {
+                        self.fill_menu(Page::General, trouble)?;
+                        self.refresh()?;
+                    }
+                }
                 Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
@@ -444,7 +468,9 @@ impl App {
         if let Some(old) = self.views.call.take() {
             old.remove(&self.main, &self.bubble)?;
         }
-        self.state.set_live(Kind::Call, false);
+        if self.views.voice.is_none() {
+            self.state.set_live(Kind::Call, false);
+        }
         self.shown = None;
         if let Some(data) = data.filter(|_| self.config.calls) {
             self.views.call = Some(Call::new(&self.ui, &self.main, &self.bubble, data)?);
@@ -452,6 +478,50 @@ impl App {
             self.start(Timer::Second, Duration::from_secs(1));
         }
         self.refresh()
+    }
+
+    /// The voice channel changed, or the user left it.
+    fn voice(&mut self, room: Option<sources::voice::Room>) -> Result<()> {
+        let room = room.filter(|_| self.config.calls);
+        match (room, &mut self.views.voice) {
+            (Some(room), Some(view)) => {
+                if view.update(&self.ui, room)? {
+                    self.shown = None;
+                    self.refresh()?;
+                }
+            }
+            (Some(room), None) => {
+                if let Some(call) = &mut self.views.call {
+                    call.arrange(&self.ui, Form::Hidden)?;
+                    call.bubble().show(&self.ui, false)?;
+                }
+                let remote = self.chat.clone();
+                self.views.voice = Some(Voice::new(&self.ui, &self.main, &self.bubble, room, remote)?);
+                self.state.set_live(Kind::Call, true);
+                self.start(Timer::Second, Duration::from_secs(1));
+                self.shown = None;
+                self.refresh()?;
+            }
+            (None, None) => return Ok(()),
+            (None, Some(view)) => {
+                view.remove(&self.main, &self.bubble)?;
+                self.views.voice = None;
+                self.state.set_live(Kind::Call, self.views.call.is_some());
+                self.shown = None;
+                self.refresh()?;
+            }
+        }
+        self.quieten()
+    }
+
+    /// Lets the faces of those who stopped talking go.
+    fn quieten(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.voice else { return Ok(()) };
+        let changed = view.settle(&self.ui)?;
+        if let Some(after) = view.next() {
+            self.start(Timer::Talk, after);
+        }
+        if changed { self.refresh() } else { Ok(()) }
     }
 
     fn run(&mut self, run: crate::sources::run::Run) -> Result<()> {
@@ -480,6 +550,14 @@ impl App {
         };
         if gone {
             self.call(None)?;
+        }
+        if let Some(view) = &mut self.views.voice {
+            view.tick(&self.ui)?;
+            busy = true;
+            // People talking keep putting off the usual clean-up.
+            if ai::now() % 5 == 0 {
+                self.ui.gpu.trim();
+            }
         }
         busy |= self.views.call.is_some();
         let mut change = None;
@@ -604,6 +682,8 @@ impl App {
                     switch("Start with Windows", autostart::enabled(), Pick::Start),
                     switch("Keyboard shortcuts", c.shortcuts, Pick::Keys).note(note),
                     switch("Show microphone use", c.calls, Pick::Calls).note("Calls, with mute and volume".into()),
+                    switch("Show who is talking", sources::voice::linked(), Pick::Voice)
+                        .note(trouble.unwrap_or("Connects your voice chat app".into())),
                     Row::new("Open settings file", End::Nothing, Pick::File),
                 ])
             }
@@ -668,7 +748,18 @@ impl App {
             Pick::Calls => {
                 c.calls ^= true;
                 if !c.calls {
+                    self.voice(None)?;
                     self.call(None)?;
+                }
+            }
+            Pick::Voice => {
+                if let Some(chat) = &self.chat {
+                    if sources::voice::linked() {
+                        chat.unlink();
+                    } else {
+                        chat.link();
+                        trouble = Some("Click Allow in your voice chat app".into());
+                    }
                 }
             }
             Pick::Start => autostart::set(!autostart::enabled()),
@@ -1024,6 +1115,9 @@ impl App {
             }
         } else if id == Timer::Second as usize {
             self.second()?;
+        } else if id == Timer::Talk as usize {
+            self.stop(Timer::Talk);
+            self.quieten()?;
         } else if id == Timer::Asks as usize {
             self.asked()?;
         } else if id == Timer::Alert as usize {

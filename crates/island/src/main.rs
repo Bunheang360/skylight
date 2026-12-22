@@ -24,6 +24,7 @@ fn main() -> Result<()> {
         if connect::connected() {
             let _ = connect::set(false);
         }
+        sources::voice::forget();
         return Ok(());
     }
     unsafe {

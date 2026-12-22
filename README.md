@@ -88,6 +88,16 @@ for the time, the app's volume, and a mute button. Mute turns off the microphone
 itself, so the calling app may still show you as unmuted. It is turned on again when
 the call ends. Settings can turn this off.
 
+### Who is talking
+
+If your voice chat app supports it, the island can show the server's picture instead of
+the microphone, and the face of whoever talks, for as long as they do. A red mark shows
+that you are muted or deafened. Open it for everyone in the call, with mute and deafen.
+
+Right-click, then General, then "Show who is talking", and allow it in the chat app. The
+chat service may limit this to accounts that were added as testers. Without it, calls
+look as described above.
+
 ## Notifications
 
 Nothing is shown until you pick apps under "Notifications" in
@@ -99,6 +109,11 @@ Replies of finished sessions, and commands waiting for your permission, go from 
 tool to the island on this PC only. They are kept in memory, never saved. Prompts
 and account tokens are never passed on. Settings can turn reply text off, or hide
 the island from screen sharing.
+
+The voice chat app tells the island who is in your channel and who is talking. This is
+never saved, and the island does not hear or record the call. Pictures come from the
+chat service. The sign-in is kept encrypted for your Windows account until you turn
+this off or uninstall.
 
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in settings. Titles from a web

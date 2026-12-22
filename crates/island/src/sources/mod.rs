@@ -9,7 +9,9 @@ pub mod media;
 pub mod mixer;
 pub mod notices;
 pub mod run;
+pub mod voice;
 pub mod volume;
+pub mod web;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::OnceLock;
@@ -28,6 +30,10 @@ pub enum Event {
     Run(run::Run),
     /// An app opened or closed the microphone.
     Call(Option<Box<calls::Call>>),
+    /// The voice channel the user is in, whenever anything in it changes.
+    Voice(Option<Box<voice::Room>>),
+    /// Connecting to the voice chat app ended, with what went wrong.
+    Linked(Option<String>),
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,

@@ -65,6 +65,17 @@ impl Shape {
         Ok(Self { geometry, place, root, content, pinned })
     }
 
+    /// Box that stays at the left end while the shape stretches.
+    pub fn left_box(&self, ui: &Ui) -> Result<ContainerVisual> {
+        let v = ui.c.CreateContainerVisual()?;
+        let follow = ui.c.CreateExpressionAnimationWithExpression(&"Vector3(p.x - g.Size.X / 2, 0, 0)".into())?;
+        follow.SetReferenceParameter(&"p".into(), &self.place)?;
+        follow.SetReferenceParameter(&"g".into(), &self.geometry)?;
+        v.StartAnimation(&"Offset".into(), &follow)?;
+        self.content.Children()?.InsertAtTop(&v)?;
+        Ok(v)
+    }
+
     /// Makes room for a taller or shorter canvas.
     pub fn reach(&self, ui: &Ui, canvas: (f32, f32)) -> Result<()> {
         self.root.SetSize(ui.v2(canvas))?;
