@@ -214,7 +214,7 @@ pub fn decode(from: &IRandomAccessStreamReference, side: u32) -> Result<Art> {
 fn accent(bgra: &[u8]) -> (f32, f32, f32) {
     // Vote by hue so two strong colours do not average into mud.
     let mut bins = [[0f32; 4]; 12];
-    for p in bgra.chunks_exact(4) {
+    for p in bgra.as_chunks::<4>().0 {
         let (b, g, r) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
         let (max, min) = (r.max(g).max(b), r.min(g).min(b));
         let spread = max - min;

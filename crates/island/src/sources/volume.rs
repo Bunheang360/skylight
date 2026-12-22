@@ -106,7 +106,7 @@ impl Volume {
 /// "Speakers (Long Driver Name)" reads better as "Speakers".
 fn short(name: &str) -> String {
     match name.split_once(" (") {
-        Some((kind, driver)) if matches!(kind, "Headphones" | "Headset") => driver.trim_end_matches(')').into(),
+        Some(("Headphones" | "Headset", driver)) => driver.trim_end_matches(')').into(),
         Some((kind, _)) => kind.into(),
         None => name.into(),
     }

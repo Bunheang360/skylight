@@ -27,6 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::Compositor;
 
+/// Argument that lets a new process wait for the old one.
+pub const AGAIN: &str = "--again";
 const IDLE: (f32, f32) = (126.0, PILL);
 const GAP: f32 = 8.0;
 /// Pause before opening, so passing over does not count.
@@ -203,6 +205,8 @@ impl App {
                 }
             }
             self.start(Timer::Trim, Duration::from_secs(3));
+            // Come back above anything else that claimed the top.
+            self.windows.place()?;
         }
 
         let grow = match (view, self.pressed, self.hover) {
@@ -344,6 +348,21 @@ impl App {
             self.start(Timer::Rest, REST);
         }
         self.start(Timer::Trim, Duration::from_secs(3));
+        self.refresh()
+    }
+
+    /// New resolution, scale or wake from sleep.
+    fn display_changed(&mut self) -> Result<()> {
+        self.windows.place()?;
+        if (self.windows.real_scale() - self.ui.scale).abs() > 0.01 {
+            // Everything is drawn for one scale, so begin afresh.
+            if let Ok(exe) = std::env::current_exe() {
+                if std::process::Command::new(exe).arg(AGAIN).spawn().is_ok() {
+                    unsafe { PostQuitMessage(0) };
+                }
+            }
+            return Ok(());
+        }
         self.refresh()
     }
 
@@ -545,6 +564,12 @@ fn lyrics_key(t: &media::Track) -> String {
     format!("{}\n{}\n{}", t.title, t.artist, t.length.round())
 }
 
+/// Message the shell broadcasts after it restarts.
+fn shell_restarted() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
 fn animations_on() -> bool {
     let mut on = BOOL(1);
     let _ = unsafe {
@@ -677,9 +702,14 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             a.follow_music();
             Ok(())
         }),
-        WM_DISPLAYCHANGE => with(|a| { a.windows.place()?; a.refresh() }),
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => with(App::display_changed),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE | WM_ENDSESSION => { unsafe { PostQuitMessage(0) }; None }
+        _ if m == shell_restarted() => with(|a| {
+            a.windows.join();
+            a.windows.place()?;
+            a.refresh()
+        }),
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     };
     if let Some(Err(_e)) = done {
