@@ -9,7 +9,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Canvas in DIPs. Large enough for the biggest view plus spring overshoot.
-pub const CANVAS: (f32, f32) = (480.0, 320.0);
+pub const CANVAS: (f32, f32) = (480.0, 400.0);
 const TOP: f32 = 8.0;
 /// Sent by the shell when a fullscreen app opens or closes.
 pub const WM_SHELL: u32 = WM_USER + 1;

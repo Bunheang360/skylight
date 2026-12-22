@@ -156,7 +156,7 @@ impl App {
         target.SetRoot(&root)?;
         Ok(Self {
             events: sources::connect(windows.input),
-            player: media::start((60.0 * windows.scale) as u32),
+            player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
             ui, windows, main, bubble, config,
@@ -234,7 +234,8 @@ impl App {
     /// Runs the clock and the audio meter only while they are visible.
     fn follow_music(&self) {
         let music = self.views.music.as_ref();
-        self.levels.set(!self.fullscreen && music.is_some_and(Music::wants_levels));
+        let heard = music.filter(|m| !self.fullscreen && m.wants_levels());
+        self.levels.set(heard.map(|m| m.track().app.as_str()));
         match music.and_then(Music::next_tick) {
             Some(after) if !self.fullscreen => self.start(Timer::Tick, after),
             _ => self.stop(Timer::Tick),
@@ -244,7 +245,7 @@ impl App {
     fn drain(&mut self) -> Result<()> {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Media(track) => self.media(track.map(|t| *t))?,
+                Event::Media(track, players, favourite) => self.media(track.map(|t| *t), players, favourite)?,
                 Event::Levels(levels) => {
                     if let Some(m) = &self.views.music {
                         m.levels(&self.ui, &levels)?;
@@ -322,15 +323,23 @@ impl App {
         self.refresh()
     }
 
-    fn media(&mut self, track: Option<media::Track>) -> Result<()> {
+    fn media(
+        &mut self, track: Option<media::Track>, players: Vec<media::Player>, favourite: Option<String>,
+    ) -> Result<()> {
+        if self.config.favourite != favourite {
+            self.config.favourite = favourite;
+            let _ = self.config.save();
+        }
         let track = track.filter(|t| !t.title.is_empty());
+        // Paused players stay reachable by hovering.
+        self.state.set_ready(Kind::Music, track.is_some());
         let Some(track) = track else {
             self.state.set_live(Kind::Music, false);
             return self.refresh();
         };
         let (playing, key) = (track.playing, lyrics_key(&track));
         let known = self.views.music.as_ref().is_some_and(|m| lyrics_key(m.track()) == key);
-        if self.config.lyrics && !known && track.length > 0.0 && !track.artist.is_empty() {
+        if self.config.lyrics && track.public && !known && track.length > 0.0 && !track.artist.is_empty() {
             lyrics::find(key, track.title.clone(), track.artist.clone(), track.length);
         }
         match &mut self.views.music {
@@ -340,6 +349,9 @@ impl App {
                 self.views.music = Some(m);
                 self.shown = None;
             }
+        }
+        if let Some(m) = &mut self.views.music {
+            m.set_players(&self.ui, players)?;
         }
         if playing {
             self.stop(Timer::Rest);

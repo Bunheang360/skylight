@@ -1,9 +1,11 @@
 //! Where activities get their data. Workers post events to the UI thread.
 
 pub mod ai;
+pub mod apps;
 pub mod levels;
 pub mod lyrics;
 pub mod media;
+pub mod mixer;
 pub mod notices;
 pub mod volume;
 
@@ -13,7 +15,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub enum Event {
-    Media(Option<Box<media::Track>>),
+    /// Song on show, every player, and the favourite's id.
+    Media(Option<Box<media::Track>>, Vec<media::Player>, Option<String>),
     Levels([f32; levels::BANDS]),
     Lyrics(String, Vec<lyrics::Line>),
     /// Tool index and what changed.
