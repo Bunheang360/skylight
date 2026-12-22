@@ -5,7 +5,6 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -82,10 +81,13 @@ impl Windows {
 
     /// Covers `width` x `height` DIPs starting at canvas x `left`.
     pub fn fit_input(&self, left: f32, width: f32, height: f32) -> Result<()> {
+        // A hidden island leaves a thin strip on the screen edge to find it by.
+        let (top, height) =
+            if height > 0.0 { (self.px(TOP), self.px(height)) } else { (0, 2) };
         unsafe {
             SetWindowPos(
                 self.input, Some(HWND_TOPMOST),
-                self.origin() + self.px(left), self.px(TOP), self.px(width), self.px(height),
+                self.origin() + self.px(left), top, self.px(width), height,
                 SWP_NOACTIVATE,
             )
         }
@@ -95,17 +97,6 @@ impl Windows {
         for w in [self.visual, self.input] {
             let _ = unsafe { ShowWindow(w, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
         }
-    }
-
-    /// While on, every click on the desktop arrives as `WM_INPUT`.
-    pub fn watch_clicks(&self, on: bool) {
-        let device = RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 2,
-            dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-            hwndTarget: if on { self.input } else { HWND::default() },
-        };
-        let _ = unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) };
     }
 
     fn origin(&self) -> i32 {
@@ -120,20 +111,6 @@ impl Windows {
 impl Drop for Windows {
     fn drop(&mut self) {
         unsafe { SHAppBarMessage(ABM_REMOVE, &mut Self::bar(self.input)) };
-    }
-}
-
-/// True when a `WM_INPUT` message is a mouse button going down.
-pub fn is_click(l: LPARAM) -> bool {
-    let mut data = RAWINPUT::default();
-    let mut size = size_of::<RAWINPUT>() as u32;
-    unsafe {
-        let read = GetRawInputData(
-            HRAWINPUT(l.0 as _), RID_INPUT, Some(&mut data as *mut _ as _), &mut size,
-            size_of::<RAWINPUTHEADER>() as u32,
-        );
-        // Left, right or middle button down.
-        read != u32::MAX && data.data.mouse.Anonymous.Anonymous.usButtonFlags & 0x15 != 0
     }
 }
 

@@ -1,0 +1,36 @@
+//! Where activities get their data. Workers post events to the UI thread.
+
+pub mod levels;
+pub mod lyrics;
+pub mod media;
+pub mod volume;
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::OnceLock;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+pub enum Event {
+    Media(Option<Box<media::Track>>),
+    Levels([f32; levels::BANDS]),
+    Lyrics(String, Vec<lyrics::Line>),
+    /// Master volume or output device changed.
+    Volume,
+}
+
+static OUT: OnceLock<(Sender<Event>, isize)> = OnceLock::new();
+
+/// Call once. `window` receives `WM_APP` when events are waiting.
+pub fn connect(window: HWND) -> Receiver<Event> {
+    let (send, receive) = channel();
+    let _ = OUT.set((send, window.0 as isize));
+    receive
+}
+
+pub fn post(event: Event) {
+    if let Some((send, window)) = OUT.get() {
+        if send.send(event).is_ok() {
+            let _ = unsafe { PostMessageW(Some(HWND(*window as _)), WM_APP, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}

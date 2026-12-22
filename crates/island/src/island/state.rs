@@ -10,6 +10,8 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
+    /// Put away by the user.
+    Hidden,
     /// Nothing to show.
     Idle,
     /// Main pill, plus a detached bubble when a second activity is live.
@@ -26,12 +28,16 @@ pub struct State {
     expanded: Option<Kind>,
     /// Briefly expanded without the user asking.
     alert: Option<Kind>,
+    hidden: bool,
 }
 
 impl State {
     pub fn view(&self) -> View {
         if let Some(kind) = self.alert.or(self.expanded) {
             return View::Expanded(kind);
+        }
+        if self.hidden {
+            return View::Hidden;
         }
         match self.main() {
             None => View::Idle,
@@ -72,6 +78,21 @@ impl State {
         self.alert = None;
     }
 
+    /// Back to normal after the pointer leaves. Alerts end on their own.
+    pub fn close(&mut self) {
+        self.expanded = None;
+    }
+
+    /// Puts the island away until `reveal`. Alerts still show, briefly.
+    pub fn hide(&mut self) {
+        self.collapse();
+        self.hidden = true;
+    }
+
+    pub fn reveal(&mut self) {
+        self.hidden = false;
+    }
+
     /// Moves to the next live activity, keeping the current form.
     pub fn swipe(&mut self, forward: bool) {
         let Some(now) = self.expanded.or(self.main()) else { return };
@@ -91,10 +112,6 @@ impl State {
 
     pub fn alert_over(&mut self) {
         self.alert = None;
-    }
-
-    pub fn is_alert(&self) -> bool {
-        self.alert.is_some()
     }
 }
 
@@ -160,6 +177,22 @@ mod tests {
         assert_eq!(s.view(), View::Expanded(Notice));
         s.alert_over();
         assert_eq!(s.view(), View::Expanded(Music));
+    }
+
+    #[test]
+    fn hidden_survives_new_activity_but_not_reveal() {
+        let mut s = with(&[Music]);
+        s.expand(false);
+        s.hide();
+        s.set_live(Ai, true);
+        s.expand(false);
+        assert_eq!(s.view(), View::Hidden);
+        s.alert(Notice);
+        assert_eq!(s.view(), View::Expanded(Notice));
+        s.alert_over();
+        assert_eq!(s.view(), View::Hidden);
+        s.reveal();
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: Some(Ai) });
     }
 
     #[test]

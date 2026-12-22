@@ -43,6 +43,11 @@ pub const CHECK: Icon = Icon { fill: "", line: "M5.5 12.8 L10 17.2 L18.5 7.2", p
 pub const ALERT: Icon = Icon {
     fill: "M12 17.9 L12.01 17.9 L12 17.91 Z", line: "M12 5.6 L12 13.4", pen: (2.8, 2.6),
 };
+pub const NOTE: Icon = Icon {
+    fill: "M9.4 17.4 C9.4 20 4.8 20.4 4.8 17.8 C4.8 15.6 9.4 15 9.4 17.4 Z \
+           M18.6 15.4 C18.6 18 14 18.4 14 15.8 C14 13.6 18.6 13 18.6 15.4 Z",
+    line: "M9.4 17.4 L9.4 6.4 L18.6 4.4 L18.6 15.4", pen: (0.8, 1.8),
+};
 /// Four-point spark for AI activity.
 pub const SPARK: Icon = Icon {
     fill: "M12 3 C12.7 8.8 15.2 11.3 21 12 C15.2 12.7 12.7 15.2 12 21 \

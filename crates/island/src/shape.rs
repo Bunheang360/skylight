@@ -1,6 +1,7 @@
 //! Black rounded bodies morphed by compositor springs.
 
 use crate::ui::Ui;
+use crate::views::PILL;
 use windows::core::Result;
 use windows::UI::Color;
 use windows::UI::Composition::*;
@@ -14,6 +15,8 @@ pub struct Shape {
     pub root: ShapeVisual,
     /// Children here are clipped to the outline.
     pub content: ContainerVisual,
+    /// Pill-sized box that stays centred on the shape as it slides.
+    pub pinned: ContainerVisual,
 }
 
 impl Shape {
@@ -52,7 +55,14 @@ impl Shape {
         content.SetSize(ui.v2(canvas))?;
         content.SetClip(&c.CreateGeometricClipWithGeometry(&geometry)?)?;
         root.Children()?.InsertAtTop(&content)?;
-        Ok(Self { geometry, place, root, content })
+        let pinned = c.CreateContainerVisual()?;
+        pinned.SetSize(ui.v2((PILL, PILL)))?;
+        let follow = c.CreateExpressionAnimationWithExpression(&"Vector3(p.x - half, 0, 0)".into())?;
+        follow.SetReferenceParameter(&"p".into(), &place)?;
+        follow.SetScalarParameter(&"half".into(), PILL / 2.0 * ui.scale)?;
+        pinned.StartAnimation(&"Offset".into(), &follow)?;
+        content.Children()?.InsertAtTop(&pinned)?;
+        Ok(Self { geometry, place, root, content, pinned })
     }
 
     pub fn morph(&self, ui: &Ui, size: (f32, f32)) -> Result<()> {
