@@ -10,13 +10,15 @@ pub struct Config {
     pub lyrics: bool,
     /// Installed font family to use instead of the bundled one.
     pub font: Option<String>,
+    /// App id of the player that wins over others.
+    pub favourite: Option<String>,
     /// Apps whose notifications may appear.
     pub notify: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, lyrics: true, font: None, notify: vec![] }
+        Self { hide_when_idle: false, lyrics: true, font: None, favourite: None, notify: vec![] }
     }
 }
 
@@ -45,6 +47,7 @@ impl Config {
                 "hide_when_idle" => c.hide_when_idle = on,
                 "lyrics" => c.lyrics = on,
                 "font" => c.font = (!value.is_empty()).then(|| value.into()),
+                "favourite" => c.favourite = (!value.is_empty()).then(|| value.into()),
                 "notify" => {
                     c.notify = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                 }
@@ -63,11 +66,14 @@ impl Config {
              lyrics = {}\n\
              # Name of an installed font, or empty for the built-in one.\n\
              font = {}\n\
+             # App id of your favourite player. Set it with the star in the sound list.\n\
+             favourite = {}\n\
              # App names whose notifications may appear, separated by commas.\n\
              notify = {}\n",
             yes(self.hide_when_idle),
             yes(self.lyrics),
             self.font.as_deref().unwrap_or(""),
+            self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
         )
     }
@@ -83,6 +89,7 @@ mod tests {
             hide_when_idle: true,
             lyrics: false,
             font: Some("Some Font".into()),
+            favourite: Some("Player.exe".into()),
             notify: vec!["Mail".into(), "Team Chat".into()],
         };
         assert_eq!(Config::parse(&c.text()), c);

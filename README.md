@@ -34,12 +34,23 @@ the tool's own settings file, after saving a copy, and turning it off removes
 them. Prompts and code are never stored or passed on, and account tokens are never
 read.
 
+## Players and sound
+
+Music apps win over web browsers, so a video does not replace your song. Under
+the controls is an icon for every player: click one to switch to it. The last
+button lists everything that makes sound, with a volume for each app. The star
+marks your favourite, which wins whenever it plays. A browser counts as one
+player, however many tabs are playing.
+
 ## Notifications
 
 Nothing is shown until you pick apps under "Notifications from" in the
 right-click menu. The system may still show its own banner as well.
 
 ## Privacy
+
+Lyrics are looked up online by title and artist. Titles from a web browser are
+not sent unless you made the browser your favourite player.
 
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in the right-click menu.

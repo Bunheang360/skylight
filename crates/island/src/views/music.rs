@@ -8,10 +8,13 @@ use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::levels::BANDS;
 use crate::sources::lyrics::{current, Line};
-use crate::sources::media::{Command, Track};
+use crate::sources::apps::{belongs, Faces};
+use crate::sources::media::{Art, Command, Player, Track};
+use crate::sources::mixer::{self, Sound};
 use crate::sources::volume::{Output, Volume};
-use crate::ui::{Layer, Ui};
+use crate::ui::{Canvas, Layer, Ui};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::time::Duration;
 use windows::core::Result;
 
@@ -25,16 +28,70 @@ const VOLUME_Y: f32 = 184.0;
 const LOUD: (f32, f32) = (W - PAD * 2.0 - 76.0, 6.0);
 const LOUD_X: f32 = PAD + 34.0;
 const OUTPUT_X: f32 = W - PAD - 11.0;
-const LYRICS_Y: f32 = 206.0;
+/// Player icons and the button for the sound list.
+const STRIP_Y: f32 = 222.0;
+const STRIP_H: f32 = 40.0;
+const FACE: f32 = 26.0;
+const FACE_STEP: f32 = 38.0;
+const MAX_FACES: usize = 7;
+const LYRICS_Y: f32 = 244.0;
 const LYRICS_H: f32 = 56.0;
 const ROW: f32 = 38.0;
 const LIST_Y: f32 = 94.0;
 const MAX_ROWS: usize = 5;
+const SOUND_ROW: f32 = 46.0;
+/// Sound list columns.
+const LEVEL: (f32, f32) = (92.0, 6.0);
+const LEVEL_X: f32 = 196.0;
+const PLAY_X: f32 = 312.0;
+const STAR_X: f32 = W - PAD - 9.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
     Seek,
     Volume,
+    /// A row of the sound list.
+    App(usize),
+}
+
+/// What the open view shows below the song.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Controls,
+    Outputs,
+    Sounds,
+}
+
+/// A line in the sound list: a player, an app making sound, or both.
+struct Row {
+    name: String,
+    icon: Option<Arc<Art>>,
+    /// Index into the players.
+    player: Option<usize>,
+    /// Index into the sounds.
+    sound: Option<usize>,
+}
+
+/// Players first, then everything else that is making sound.
+fn rows(players: &[Player], sounds: &[Sound], faces: &mut Faces) -> Vec<Row> {
+    let mut all: Vec<Row> = players
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Row {
+            name: p.name.clone(),
+            icon: p.icon.clone(),
+            player: Some(i),
+            sound: sounds.iter().position(|s| belongs(&p.id, &s.stem)),
+        })
+        .collect();
+    for (i, s) in sounds.iter().enumerate() {
+        if s.active && !all.iter().any(|r| r.sound == Some(i)) {
+            let face = faces.get(&s.path, Some(&s.path));
+            all.push(Row { name: face.name, icon: face.icon, player: None, sound: Some(i) });
+        }
+    }
+    all.truncate(MAX_ROWS);
+    all
 }
 
 pub struct Music {
@@ -44,8 +101,12 @@ pub struct Music {
     form: Form,
     lines: Vec<Line>,
     line: Option<usize>,
-    /// Output picker, open while not empty.
+    page: Page,
     outputs: Vec<Output>,
+    players: Vec<Player>,
+    sounds: Vec<Sound>,
+    rows: Vec<Row>,
+    faces: Faces,
     grab: Option<(Grab, f32)>,
     cover: Cover,
     bars: Bars,
@@ -57,6 +118,8 @@ pub struct Music {
     loud_icons: Layer,
     lyrics: Layer,
     list: Layer,
+    strip: Layer,
+    levels: Vec<Slider>,
     bubble: Layer,
 }
 
@@ -75,14 +138,21 @@ impl Music {
                 icon(c, &icons::HEADPHONES, (OUTPUT_X, 15.0), 24.0, 0.85)
             })?,
             lyrics: ui.layer((W - PAD * 2.0, LYRICS_H), |_| Ok(()))?,
-            list: ui.layer((W, ROW * MAX_ROWS as f32), |_| Ok(()))?,
+            list: ui.layer((W, SOUND_ROW * MAX_ROWS as f32), |_| Ok(()))?,
+            strip: ui.layer((W, STRIP_H), |_| Ok(()))?,
+            levels: (0..MAX_ROWS).map(|_| Slider::new(ui, LEVEL)).collect::<Result<_>>()?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
             track, send,
             volume: Volume::new().ok(),
             form: Form::Hidden,
             lines: vec![],
             line: None,
+            page: Page::Controls,
             outputs: vec![],
+            players: vec![],
+            sounds: vec![],
+            rows: vec![],
+            faces: Faces::new((FACE * ui.scale) as u32),
             grab: None,
         };
         let x = left(W);
@@ -94,13 +164,17 @@ impl Music {
             (&me.loud_icons, (0.0, VOLUME_Y - 15.0)),
             (&me.lyrics, (PAD, LYRICS_Y)),
             (&me.list, (0.0, LIST_Y)),
+            (&me.strip, (0.0, STRIP_Y - STRIP_H / 2.0)),
         ] {
             layer.visual.SetOffset(ui.v3((x + at.0, at.1)))?;
             put.InsertAtTop(&layer.visual)?;
         }
         me.seek.root.SetOffset(ui.v3((x + SEEK_X, TIME_Y - 3.0)))?;
         me.loud.root.SetOffset(ui.v3((x + LOUD_X, VOLUME_Y - 3.0)))?;
-        for slider in [&me.seek, &me.loud] {
+        for (i, level) in me.levels.iter().enumerate() {
+            level.root.SetOffset(ui.v3((x + LEVEL_X, LIST_Y + (i as f32 + 0.5) * SOUND_ROW - LEVEL.1 / 2.0)))?;
+        }
+        for slider in [&me.seek, &me.loud].into_iter().chain(&me.levels) {
             slider.root.SetOpacity(0.0)?;
             put.InsertAtTop(&slider.root)?;
         }
@@ -144,6 +218,35 @@ impl Music {
         self.tick(ui)
     }
 
+    pub fn set_players(&mut self, ui: &Ui, players: Vec<Player>) -> Result<()> {
+        self.players = players;
+        self.draw_strip(ui)?;
+        if self.page == Page::Sounds { self.refresh_sounds(ui) } else { Ok(()) }
+    }
+
+    fn refresh_sounds(&mut self, ui: &Ui) -> Result<()> {
+        if matches!(self.grab, Some((Grab::App(_), _))) {
+            return Ok(());
+        }
+        self.sounds = mixer::sounds();
+        self.rows = rows(&self.players, &self.sounds, &mut self.faces);
+        self.draw_sounds(ui)?;
+        self.show_levels(ui)
+    }
+
+    fn show_levels(&self, ui: &Ui) -> Result<()> {
+        let open = self.form == Form::Expanded && self.page == Page::Sounds;
+        for (i, slider) in self.levels.iter().enumerate() {
+            let sound = self.rows.get(i).and_then(|r| self.sounds.get(r.sound?)).filter(|_| open);
+            if let Some(sound) = sound {
+                slider.set(ui, sound.volume)?;
+            }
+            let (to, time) = if sound.is_some() { (1.0, 280) } else { (0.0, 140) };
+            ui.ease(&slider.root, "Opacity", to, time)?;
+        }
+        Ok(())
+    }
+
     pub fn levels(&self, ui: &Ui, levels: &[f32; BANDS]) -> Result<()> {
         if self.track.playing && self.form != Form::Hidden { self.bars.set(ui, levels) } else { Ok(()) }
     }
@@ -169,7 +272,10 @@ impl Music {
 
     /// Redraws the clock and returns when to call again, if it is running.
     pub fn tick(&mut self, ui: &Ui) -> Result<()> {
-        if self.form != Form::Expanded || !self.outputs.is_empty() {
+        if self.form == Form::Expanded && self.page == Page::Sounds {
+            return self.refresh_sounds(ui);
+        }
+        if self.form != Form::Expanded || self.page != Page::Controls {
             return Ok(());
         }
         let now = match self.grab {
@@ -192,7 +298,10 @@ impl Music {
 
     /// Time until the clock or the lyric line changes next.
     pub fn next_tick(&self) -> Option<Duration> {
-        if self.form != Form::Expanded || !self.track.playing || !self.outputs.is_empty() {
+        if self.form == Form::Expanded && self.page == Page::Sounds {
+            return Some(Duration::from_secs(1));
+        }
+        if self.form != Form::Expanded || !self.track.playing || self.page != Page::Controls {
             return None;
         }
         let now = self.track.position();
@@ -211,7 +320,7 @@ impl Music {
         if line != self.line {
             self.line = line;
             self.draw_lyrics(ui)?;
-            if self.form == Form::Expanded && self.outputs.is_empty() {
+            if self.form == Form::Expanded && self.page == Page::Controls {
                 self.lyrics.pulse(ui)?;
             }
         }
@@ -276,6 +385,79 @@ impl Music {
         })
     }
 
+    fn draw_strip(&self, ui: &Ui) -> Result<()> {
+        self.strip.redraw(ui, |c| {
+            let y = STRIP_H / 2.0;
+            for (i, p) in self.players.iter().take(MAX_FACES).enumerate() {
+                let at = (PAD + FACE / 2.0 + i as f32 * FACE_STEP, y);
+                face(ui, c, p.icon.as_deref(), at, if p.shown { 1.0 } else { 0.45 })?;
+                if p.shown && self.players.len() > 1 {
+                    c.disc((at.0, y + FACE / 2.0 + 4.5), 1.8, &c.white(0.9)?);
+                }
+            }
+            icon(c, &icons::MIXER, (OUTPUT_X, y), 24.0, 0.85)
+        })
+    }
+
+    fn draw_sounds(&self, ui: &Ui) -> Result<()> {
+        self.list.redraw(ui, |c| {
+            for (i, row) in self.rows.iter().enumerate() {
+                let y = (i as f32 + 0.5) * SOUND_ROW;
+                let player = row.player.and_then(|p| self.players.get(p));
+                face(ui, c, row.icon.as_deref(), (PAD + FACE / 2.0, y), 1.0)?;
+                let (x, w) = (PAD + FACE + 10.0, LEVEL_X - PAD - FACE - 22.0);
+                let title = player.map_or("", |p| p.title.as_str());
+                let top = if title.is_empty() { y - 10.0 } else { y - 18.0 };
+                c.text.draw(c.dc, &row.name, style(14.0, 600.0, Align::Left), (x, top, w, 20.0), &c.white(1.0)?)?;
+                c.text.draw(c.dc, title, style(12.0, 450.0, Align::Left), (x, y, w, 17.0), &c.white(0.55)?)?;
+                if let Some(p) = player {
+                    icon(c, if p.playing { &icons::PAUSE } else { &icons::PLAY }, (PLAY_X, y), 22.0, 1.0)?;
+                    let star = if p.favourite { &icons::STAR } else { &icons::STAR_LINE };
+                    icon(c, star, (STAR_X, y), 20.0, if p.favourite { 1.0 } else { 0.45 })?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn turn(&mut self, ui: &Ui, page: Page) -> Result<()> {
+        self.page = page;
+        self.grab = None;
+        match page {
+            Page::Sounds => self.refresh_sounds(ui)?,
+            Page::Outputs => self.draw_list(ui)?,
+            Page::Controls => {}
+        }
+        self.arrange(ui, Form::Expanded)
+    }
+
+    fn tap_sound(&mut self, ui: &Ui, x: f32, y: f32) -> Result<()> {
+        let at = ((y - LIST_Y) / SOUND_ROW).floor();
+        let Some(row) = (at >= 0.0).then(|| self.rows.get(at as usize)).flatten() else {
+            return self.turn(ui, Page::Controls);
+        };
+        let player = row.player.and_then(|p| self.players.get(p));
+        if row.sound.is_some() && x >= LEVEL_X - 8.0 && x <= LEVEL_X + LEVEL.0 + 8.0 {
+            self.grab = Some((Grab::App(at as usize), 0.0));
+            return self.pointer(ui, Pointer::Move, x, y).map(|_| ());
+        }
+        match player {
+            Some(p) if x > (PLAY_X + STAR_X) / 2.0 => self.command(Command::Favour(p.id.clone())),
+            Some(p) if x > PLAY_X - 16.0 => self.command(Command::ToggleIn(p.id.clone())),
+            Some(p) if x < LEVEL_X => {
+                self.command(Command::Show(p.id.clone()));
+                return self.turn(ui, Page::Controls);
+            }
+            None if x < LEVEL_X => {
+                if let Some(s) = row.sound.and_then(|s| self.sounds.get(s)) {
+                    launch::focus(&s.path);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn run_seek(&self, ui: &Ui) -> Result<()> {
         let t = &self.track;
         if t.length <= 0.0 {
@@ -319,10 +501,13 @@ impl Music {
 impl Activity for Music {
     fn size(&self, form: Form) -> (f32, f32) {
         match form {
-            Form::Expanded if !self.outputs.is_empty() => {
+            Form::Expanded if self.page == Page::Outputs => {
                 (W, LIST_Y + ROW * self.outputs.len() as f32 + 14.0)
             }
-            Form::Expanded => (W, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 6.0 }),
+            Form::Expanded if self.page == Page::Sounds => {
+                (W, LIST_Y + SOUND_ROW * self.rows.len().max(1) as f32 + 12.0)
+            }
+            Form::Expanded => (W, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }),
             _ => (204.0, PILL),
         }
     }
@@ -331,7 +516,8 @@ impl Activity for Music {
         let opened = form == Form::Expanded && self.form != Form::Expanded;
         self.form = form;
         if form != Form::Expanded {
-            self.outputs.clear();
+            self.page = Page::Controls;
+            self.sounds.clear();
             self.grab = None;
             if let Some(v) = &mut self.volume {
                 v.close();
@@ -343,13 +529,14 @@ impl Activity for Music {
             }
         }
         let open = form == Form::Expanded;
-        let normal = open && self.outputs.is_empty();
+        let normal = open && self.page == Page::Controls;
         self.header.show(ui, open)?;
-        for layer in [&self.time, &self.controls, &self.loud_icons] {
+        for layer in [&self.time, &self.controls, &self.loud_icons, &self.strip] {
             layer.show(ui, normal)?;
         }
         self.lyrics.show(ui, normal && self.has_lyrics())?;
         self.list.show(ui, open && !normal)?;
+        self.show_levels(ui)?;
         let fade = |on: bool| if on { (1.0, 280) } else { (0.0, 140) };
         for slider in [&self.seek, &self.loud] {
             let (to, time) = fade(normal);
@@ -370,8 +557,18 @@ impl Activity for Music {
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
         let part = |from: f32, width: f32| ((x - from) / width).clamp(0.0, 1.0);
         if let Some((grab, _)) = self.grab {
-            let at = if grab == Grab::Seek { part(SEEK_X, SEEK.0) } else { part(LOUD_X, LOUD.0) };
-            if grab == Grab::Volume {
+            let at = match grab {
+                Grab::Seek => part(SEEK_X, SEEK.0),
+                Grab::Volume => part(LOUD_X, LOUD.0),
+                Grab::App(_) => part(LEVEL_X, LEVEL.0),
+            };
+            if let Grab::App(row) = grab {
+                self.levels[row].set(ui, at)?;
+                let sound = self.rows.get(row).and_then(|r| r.sound);
+                if let Some(s) = sound.and_then(|s| self.sounds.get_mut(s)) {
+                    s.set(at);
+                }
+            } else if grab == Grab::Volume {
                 self.loud.set(ui, at)?;
                 if let Some(v) = &self.volume {
                     v.set(at);
@@ -395,7 +592,11 @@ impl Activity for Music {
         if what != Pointer::Down {
             return Ok(false);
         }
-        if !self.outputs.is_empty() {
+        if self.page == Page::Sounds {
+            self.tap_sound(ui, x, y)?;
+            return Ok(true);
+        }
+        if self.page == Page::Outputs {
             let row = ((y - LIST_Y) / ROW).floor();
             if row >= 0.0 && (row as usize) < self.outputs.len() {
                 let picked = self.outputs.swap_remove(row as usize);
@@ -403,8 +604,7 @@ impl Activity for Music {
                     let _ = v.choose(&picked);
                 }
             }
-            self.outputs.clear();
-            self.arrange(ui, Form::Expanded)?;
+            self.turn(ui, Page::Controls)?;
             self.volume_changed(ui)?;
             return Ok(true);
         }
@@ -419,8 +619,14 @@ impl Activity for Music {
         } else if near(OUTPUT_X, VOLUME_Y, 18.0) {
             self.outputs = self.volume.as_ref().and_then(|v| v.outputs().ok()).unwrap_or_default();
             self.outputs.truncate(MAX_ROWS);
-            self.draw_list(ui)?;
-            self.arrange(ui, Form::Expanded)?;
+            self.turn(ui, Page::Outputs)?;
+        } else if near(OUTPUT_X, STRIP_Y, 18.0) {
+            self.turn(ui, Page::Sounds)?;
+        } else if (y - STRIP_Y).abs() <= 18.0 {
+            let at = ((x - PAD + (FACE_STEP - FACE) / 2.0) / FACE_STEP).floor();
+            let player = (at >= 0.0).then(|| self.players.iter().take(MAX_FACES).nth(at as usize)).flatten();
+            let Some(player) = player else { return Ok(false) };
+            self.command(Command::Show(player.id.clone()));
         } else if on(SEEK_X, SEEK.0, TIME_Y) && self.track.seekable && self.track.length > 0.0 {
             self.grab = Some((Grab::Seek, 0.0));
             return self.pointer(ui, Pointer::Move, x, y);
@@ -436,6 +642,14 @@ impl Activity for Music {
     fn open(&self) {
         launch::focus(&self.track.app);
     }
+}
+
+/// App icon with rounded corners, dimmed towards the island's black.
+fn face(ui: &Ui, c: &Canvas, art: Option<&Art>, at: (f32, f32), alpha: f32) -> Result<()> {
+    let Some(art) = art else { return icon(c, &icons::NOTE, at, FACE - 4.0, alpha) };
+    ui.gpu.rounded(c.dc, &art.pixels, art.side, at, FACE, 7.0)?;
+    if alpha < 1.0 { c.disc(at, FACE * 0.75, &c.color((0.0, 0.0, 0.0), 1.0 - alpha)?) }
+    Ok(())
 }
 
 fn clock(seconds: f64) -> String {
