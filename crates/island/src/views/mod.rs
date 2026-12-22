@@ -1,6 +1,7 @@
 //! One module per activity. Coordinates are DIPs on the shared canvas, where
 //! the island hangs from the top and is centred horizontally.
 
+pub mod ai;
 pub mod music;
 pub mod parts;
 

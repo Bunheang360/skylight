@@ -18,6 +18,12 @@ pub fn icon(c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, alpha: f32) -> R
     icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &c.white(alpha)?)
 }
 
+pub fn tinted(
+    c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, tint: (f32, f32, f32), alpha: f32,
+) -> Result<()> {
+    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &c.color(tint, alpha)?)
+}
+
 /// Rounded bar with a fill the compositor can move on its own.
 pub struct Slider {
     pub root: ContainerVisual,

@@ -5,7 +5,7 @@ use std::time::Duration;
 use windows::core::{Interface, Param, Result, HSTRING};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Foundation::{IReference, TimeSpan};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::UI::Composition::*;
 
@@ -117,6 +117,46 @@ impl Canvas<'_> {
     }
     pub fn white(&self, a: f32) -> Result<ID2D1SolidColorBrush> {
         self.color((1.0, 1.0, 1.0), a)
+    }
+    pub fn disc(&self, (x, y): (f32, f32), radius: f32, brush: &ID2D1SolidColorBrush) {
+        let area = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
+        unsafe { self.dc.FillEllipse(&area, brush) };
+    }
+    /// Clockwise from the top, `part` of a full circle, with round ends.
+    pub fn arc(
+        &self, (x, y): (f32, f32), radius: f32, pen: f32, part: f32, brush: &ID2D1SolidColorBrush,
+    ) -> Result<()> {
+        unsafe {
+            if part >= 0.999 {
+                let area = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
+                self.dc.DrawEllipse(&area, brush, pen, None);
+                return Ok(());
+            }
+            let factory = self.dc.GetFactory()?;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            let (sin, cos) = (part * std::f32::consts::TAU).sin_cos();
+            sink.BeginFigure(Vector2 { x, y: y - radius }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: Vector2 { x: x + radius * sin, y: y - radius * cos },
+                size: D2D_SIZE_F { width: radius, height: radius },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            let round = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    ..Default::default()
+                },
+                None,
+            )?;
+            self.dc.DrawGeometry(&path, brush, pen, &round);
+        }
+        Ok(())
     }
 }
 

@@ -3,6 +3,7 @@
 mod app;
 mod autostart;
 mod config;
+mod connect;
 mod island;
 mod launch;
 mod render;

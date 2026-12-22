@@ -4,15 +4,16 @@ use crate::config::Config;
 use crate::island::state::{Kind, State, View};
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
-use crate::sources::{self, lyrics, media, Event};
+use crate::sources::{self, ai, lyrics, media, Event};
 use crate::ui::Ui;
+use crate::views::ai::Ai;
 use crate::views::music::Music;
 use crate::views::{left, Activity, Form, Pointer, PILL};
 use crate::window::{self, Windows, CANVAS};
-use crate::autostart;
+use crate::{autostart, connect, launch};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result, BOOL, HSTRING, PCWSTR};
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::*;
@@ -31,6 +32,8 @@ const GAP: f32 = 8.0;
 const OPEN: Duration = Duration::from_millis(110);
 /// Pause before closing, so slipping off the edge does not count.
 const CLOSE: Duration = Duration::from_millis(300);
+/// Quiet time between two swipes.
+const PAUSE: Duration = Duration::from_millis(220);
 /// Scroll distance that counts as a deliberate swipe (a wheel notch is 120).
 const SWIPE: f32 = 80.0;
 /// Paused music leaves the island after this long.
@@ -48,6 +51,8 @@ enum Timer {
     Tick,
     /// Music paused for a while.
     Rest,
+    /// Clears finished AI sessions.
+    Tidy,
 }
 
 pub struct App {
@@ -69,7 +74,8 @@ pub struct App {
     fullscreen: bool,
     /// Scroll distance gathered during this hover: sideways, up.
     scroll: (f32, f32),
-    /// This hover already hid or switched something.
+    scrolled: Option<Instant>,
+    /// This gesture already hid or switched something.
     swiped: bool,
     _target: DesktopWindowTarget,
     _queue: DispatcherQueueController,
@@ -80,13 +86,15 @@ pub struct App {
 #[derive(Default)]
 struct Views {
     music: Option<Music>,
+    ai: Option<Ai>,
 }
 
 impl Views {
     fn get(&mut self, kind: Kind) -> Option<&mut dyn Activity> {
         match kind {
             Kind::Music => self.music.as_mut().map(|v| v as _),
-            _ => None,
+            Kind::Ai => self.ai.as_mut().map(|v| v as _),
+            Kind::Notice => None,
         }
     }
 }
@@ -101,6 +109,8 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
     with(|a| a.refresh());
+    // After the island is up, so the first readings have somewhere to go.
+    ai::start();
     unsafe {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -152,6 +162,7 @@ impl App {
             spent: false,
             fullscreen: false,
             scroll: (0.0, 0.0),
+            scrolled: None,
             swiped: false,
             _target: target,
             _queue: queue,
@@ -239,6 +250,7 @@ impl App {
                         }
                     }
                 }
+                Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
                         m.volume_changed(&self.ui)?;
@@ -247,6 +259,46 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn ai(&mut self, tool: usize, update: ai::Update) -> Result<()> {
+        if self.views.ai.is_none() {
+            self.views.ai = Some(Ai::new(&self.ui, &self.main, &self.bubble)?);
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let news = view.apply(&self.ui, tool, update)?;
+        self.sync_ai();
+        // No need to announce what the user is already looking at.
+        if let Some(news) = news.filter(|n| !launch::in_front(&n.pids)) {
+            if let Some(view) = &mut self.views.ai {
+                view.announce(&self.ui, Some(news))?;
+            }
+            return self.alert(Kind::Ai);
+        }
+        if self.views.ai.as_ref().is_some_and(Ai::answered) {
+            return self.end_alert();
+        }
+        self.shown = None;
+        self.refresh()
+    }
+
+    fn sync_ai(&mut self) {
+        let Some(view) = &self.views.ai else { return };
+        let (live, ready) = (view.live(), view.ready());
+        self.state.set_ready(Kind::Ai, ready);
+        self.state.set_live(Kind::Ai, live);
+        if live { self.start(Timer::Tidy, Duration::from_secs(5)) } else { self.stop(Timer::Tidy) }
+    }
+
+    /// Ends an alert and whatever it was showing.
+    fn end_alert(&mut self) -> Result<()> {
+        self.stop(Timer::Alert);
+        self.state.alert_over();
+        if let Some(view) = &mut self.views.ai {
+            view.announce(&self.ui, None)?;
+        }
+        self.shown = None;
+        self.refresh()
     }
 
     fn media(&mut self, track: Option<media::Track>) -> Result<()> {
@@ -347,6 +399,7 @@ impl App {
             };
             if let Some(a) = kind.and_then(|k| self.views.get(k)) {
                 a.open();
+                return self.end_alert();
             }
         }
         self.refresh()
@@ -387,19 +440,22 @@ impl App {
                 self.refresh()?;
             }
         } else if id == Timer::Alert as usize {
-            self.stop(Timer::Alert);
+            // While being read, look again shortly.
             if self.hover {
-                // Being read: look again shortly.
                 self.start(Timer::Alert, Duration::from_secs(1));
             } else {
-                self.state.alert_over();
-                self.refresh()?;
+                self.end_alert()?;
             }
+        } else if id == Timer::Tidy as usize {
+            if let Some(view) = &mut self.views.ai {
+                view.expire(&self.ui)?;
+            }
+            self.sync_ai();
+            self.refresh()?;
         }
         Ok(())
     }
 
-    #[allow(dead_code)]
     fn alert(&mut self, kind: Kind) -> Result<()> {
         self.state.alert(kind);
         self.start(Timer::Alert, ALERT);
@@ -420,6 +476,11 @@ impl App {
 
     /// Two fingers or the wheel: up hides, sideways switches activity.
     fn wheel(&mut self, delta: f32, sideways: bool) -> Result<()> {
+        // A pause means a new gesture.
+        if self.scrolled.replace(Instant::now()).is_none_or(|t| t.elapsed() > PAUSE) {
+            self.swiped = false;
+            self.scroll = (0.0, 0.0);
+        }
         if self.swiped {
             // Ignore the rest of the gesture and its inertia.
             return Ok(());
@@ -435,6 +496,8 @@ impl App {
         if self.scroll.1 >= SWIPE {
             self.stop(Timer::Open);
             self.state.hide();
+            self.swiped = true;
+            return self.end_alert();
         } else if self.scroll.0.abs() >= SWIPE {
             self.state.swipe(self.scroll.0 > 0.0);
         } else {
@@ -482,6 +545,7 @@ const MENU_START: usize = 2;
 const MENU_LYRICS: usize = 3;
 const MENU_FILE: usize = 4;
 const MENU_QUIT: usize = 5;
+const MENU_AI: usize = 6;
 
 /// Runs outside any `with`, because the menu pumps messages itself.
 fn menu(window: HWND) -> Result<()> {
@@ -493,6 +557,9 @@ fn menu(window: HWND) -> Result<()> {
         };
         add(MENU_IDLE, w!("Hide when nothing is active"), config.hide_when_idle)?;
         add(MENU_LYRICS, w!("Synced lyrics"), config.lyrics)?;
+        if connect::available() {
+            add(MENU_AI, w!("Connect AI tools"), connect::connected())?;
+        }
         add(MENU_START, w!("Start with Windows"), autostart::enabled())?;
         AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         add(MENU_FILE, w!("Open settings file"), false)?;
@@ -508,6 +575,12 @@ fn menu(window: HWND) -> Result<()> {
         picked.0 as usize
     };
     match picked {
+        MENU_AI => {
+            if let Err(e) = connect::set(!connect::connected()) {
+                let text = HSTRING::from(format!("Nothing was changed.\n\n{e}"));
+                unsafe { MessageBoxW(Some(window), &text, w!("Could not connect AI tools"), MB_ICONWARNING) };
+            }
+        }
         MENU_START => autostart::set(!autostart::enabled()),
         MENU_QUIT => unsafe { PostQuitMessage(0) },
         MENU_IDLE | MENU_LYRICS => {
