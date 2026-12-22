@@ -24,6 +24,8 @@ const TIME_Y: f32 = 104.0;
 const SEEK: (f32, f32) = (W - PAD * 2.0 - 96.0, 6.0);
 const SEEK_X: f32 = PAD + 48.0;
 const CONTROLS_Y: f32 = 144.0;
+/// From play to the buttons beside it.
+const STEP: f32 = 86.0;
 const VOLUME_Y: f32 = 184.0;
 const LOUD: (f32, f32) = (W - PAD * 2.0 - 76.0, 6.0);
 const LOUD_X: f32 = PAD + 34.0;
@@ -41,14 +43,14 @@ const LIST_Y: f32 = 94.0;
 const MAX_ROWS: usize = 5;
 const SOUND_ROW: f32 = 46.0;
 /// Sound list columns.
-const LEVEL: (f32, f32) = (92.0, 6.0);
-const LEVEL_X: f32 = 196.0;
-const PLAY_X: f32 = 312.0;
+const LEVEL: (f32, f32) = (130.0, 6.0);
+const LEVEL_X: f32 = PLAY_X - 24.0 - LEVEL.0;
+const PLAY_X: f32 = STAR_X - 28.0;
 const STAR_X: f32 = W - PAD - 9.0;
 
 /// Song line in the wide bar: where it starts and how long it may get.
 const LINE_X: f32 = 38.0;
-const LINE_W: f32 = 168.0;
+const LINE_W: f32 = 160.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
@@ -392,9 +394,9 @@ impl Music {
     fn draw_controls(&self, ui: &Ui) -> Result<()> {
         let play = if self.track.playing { &icons::PAUSE } else { &icons::PLAY };
         self.controls.redraw(ui, |c| {
-            icon(c, &icons::PREVIOUS, (W / 2.0 - 76.0, 24.0), 32.0, 1.0)?;
+            icon(c, &icons::PREVIOUS, (W / 2.0 - STEP, 24.0), 32.0, 1.0)?;
             icon(c, play, (W / 2.0, 24.0), 40.0, 1.0)?;
-            icon(c, &icons::NEXT, (W / 2.0 + 76.0, 24.0), 32.0, 1.0)
+            icon(c, &icons::NEXT, (W / 2.0 + STEP, 24.0), 32.0, 1.0)
         })
     }
 
@@ -652,9 +654,9 @@ impl Activity for Music {
         let on = |from: f32, width: f32, cy: f32| x >= from - 8.0 && x <= from + width + 8.0 && (y - cy).abs() <= 12.0;
         if near(W / 2.0, CONTROLS_Y, 24.0) {
             self.command(Command::Toggle);
-        } else if near(W / 2.0 - 76.0, CONTROLS_Y, 24.0) {
+        } else if near(W / 2.0 - STEP, CONTROLS_Y, 24.0) {
             self.command(Command::Previous);
-        } else if near(W / 2.0 + 76.0, CONTROLS_Y, 24.0) {
+        } else if near(W / 2.0 + STEP, CONTROLS_Y, 24.0) {
             self.command(Command::Next);
         } else if near(OUTPUT_X, VOLUME_Y, 18.0) {
             self.outputs = self.volume.as_ref().and_then(|v| v.outputs().ok()).unwrap_or_default();

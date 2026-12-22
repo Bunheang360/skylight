@@ -18,7 +18,8 @@ use windows::core::Result;
 
 /// Height of the resting pill.
 pub const PILL: f32 = 36.67;
-pub const EXPANDED_WIDTH: f32 = 371.0;
+/// As wide as the bar gets, so opening it only makes it taller.
+pub const EXPANDED_WIDTH: f32 = 460.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Form {

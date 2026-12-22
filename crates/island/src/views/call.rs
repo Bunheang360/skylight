@@ -19,8 +19,8 @@ const COMPACT: f32 = 204.0;
 pub const ICON: f32 = 42.0;
 const TOP: f32 = 18.0;
 /// Mute button: x, y, width, height.
-const MUTE: (f32, f32, f32, f32) = (PAD, 82.0, 128.0, 38.0);
-const LOUD: (f32, f32) = (134.0, 6.0);
+const MUTE: (f32, f32, f32, f32) = (PAD, 82.0, 150.0, 38.0);
+const LOUD: (f32, f32) = (196.0, 6.0);
 const LOUD_X: f32 = W - PAD - LOUD.0;
 const LOUD_Y: f32 = MUTE.1 + MUTE.3 / 2.0;
 type Rgb = (f32, f32, f32);
@@ -115,9 +115,9 @@ impl Call {
                     c.pill(MUTE, &if muted { c.white(0.95)? } else { c.white(0.16)? });
                     let ink = if muted { RED } else { (1.0, 1.0, 1.0) };
                     let y = MUTE.1 + MUTE.3 / 2.0;
-                    tinted(c, glyph, (MUTE.0 + 28.0, y), 20.0, ink, 1.0)?;
+                    tinted(c, glyph, (MUTE.0 + 38.0, y), 20.0, ink, 1.0)?;
                     let word = if muted { "Unmute" } else { "Mute" };
-                    let area = (MUTE.0 + 44.0, MUTE.1, MUTE.2 - 50.0, MUTE.3);
+                    let area = (MUTE.0 + 54.0, MUTE.1, MUTE.2 - 60.0, MUTE.3);
                     c.text.draw(c.dc, word, style(15.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)?;
                 }
                 if self.sound.is_some() {
