@@ -1,0 +1,10 @@
+/target
+# signing material and personal data never belong in this public repo
+*.pfx
+*.pvk
+*.cer
+*.snk
+*.key
+*.msix
+*.jsonl
+.env*
