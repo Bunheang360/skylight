@@ -179,6 +179,11 @@ impl Ai {
         Ok(news)
     }
 
+    /// True while a permission request is on screen.
+    pub fn asking(&self) -> bool {
+        self.news.as_ref().is_some_and(|n| n.waiting)
+    }
+
     /// True when the alert on screen asks for something already answered.
     pub fn answered(&self) -> bool {
         self.news.as_ref().is_some_and(|n| {

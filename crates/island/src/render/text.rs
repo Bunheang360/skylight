@@ -110,6 +110,36 @@ impl Text {
         }
     }
 
+    fn wrapped(&self, text: &str, s: Style, width: f32, height: f32) -> Result<IDWriteTextLayout> {
+        let layout = self.layout(text, s, width, height)?;
+        unsafe {
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        }
+        Ok(layout)
+    }
+
+    /// How many lines `text` needs at this width.
+    pub fn lines(&self, text: &str, s: Style, width: f32) -> Result<u32> {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { self.wrapped(text, s, width, 10_000.0)?.GetMetrics(&mut m)? };
+        Ok(m.lineCount)
+    }
+
+    /// Draws over several lines from the top of the box, trimmed to fit it.
+    pub fn wrap(
+        &self,
+        dc: &ID2D1DeviceContext,
+        text: &str,
+        s: Style,
+        (x, y, w, h): (f32, f32, f32, f32),
+        brush: &ID2D1SolidColorBrush,
+    ) -> Result<()> {
+        let layout = self.wrapped(text, s, w, h)?;
+        unsafe { dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+        Ok(())
+    }
+
     /// `s`, made up to a quarter smaller if that keeps `text` in one piece.
     pub fn fit(&self, text: &str, s: Style, width: f32) -> Result<Style> {
         let mut m = DWRITE_TEXT_METRICS::default();

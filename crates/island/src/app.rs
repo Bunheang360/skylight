@@ -4,10 +4,11 @@ use crate::config::Config;
 use crate::island::state::{Kind, State, View};
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
-use crate::sources::{self, ai, lyrics, media, Event};
+use crate::sources::{self, ai, lyrics, media, notices, Event};
 use crate::ui::Ui;
 use crate::views::ai::Ai;
 use crate::views::music::Music;
+use crate::views::notice::{Notice, ICON};
 use crate::views::{left, Activity, Form, Pointer, PILL};
 use crate::window::{self, Windows, CANVAS};
 use crate::{autostart, connect, launch};
@@ -67,6 +68,7 @@ pub struct App {
     events: Receiver<Event>,
     player: Sender<media::Command>,
     levels: Levels,
+    notices: notices::Notices,
     hover: bool,
     pressed: bool,
     /// The current press already did something, so its release must not.
@@ -87,6 +89,7 @@ pub struct App {
 struct Views {
     music: Option<Music>,
     ai: Option<Ai>,
+    notice: Option<Notice>,
 }
 
 impl Views {
@@ -94,7 +97,7 @@ impl Views {
         match kind {
             Kind::Music => self.music.as_mut().map(|v| v as _),
             Kind::Ai => self.ai.as_mut().map(|v| v as _),
-            Kind::Notice => None,
+            Kind::Notice => self.notice.as_mut().map(|v| v as _),
         }
     }
 }
@@ -153,6 +156,7 @@ impl App {
             events: sources::connect(windows.input),
             player: media::start((60.0 * windows.scale) as u32),
             levels: Levels::start(),
+            notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
             ui, windows, main, bubble, config,
             views: Views::default(),
             state: State::default(),
@@ -250,6 +254,7 @@ impl App {
                         }
                     }
                 }
+                Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
@@ -280,6 +285,18 @@ impl App {
         }
         self.shown = None;
         self.refresh()
+    }
+
+    fn notice(&mut self, notice: notices::Notice) -> Result<()> {
+        // A permission request matters more and must stay up.
+        if self.views.ai.as_ref().is_some_and(Ai::asking) {
+            return Ok(());
+        }
+        match &mut self.views.notice {
+            Some(view) => view.replace(&self.ui, notice)?,
+            None => self.views.notice = Some(Notice::new(&self.ui, &self.main, notice)?),
+        }
+        self.alert(Kind::Notice)
     }
 
     fn sync_ai(&mut self) {
@@ -546,10 +563,12 @@ const MENU_LYRICS: usize = 3;
 const MENU_FILE: usize = 4;
 const MENU_QUIT: usize = 5;
 const MENU_AI: usize = 6;
+/// First of the notification apps.
+const MENU_APPS: usize = 100;
 
 /// Runs outside any `with`, because the menu pumps messages itself.
 fn menu(window: HWND) -> Result<()> {
-    let Some(config) = with(|a| a.config.clone()) else { return Ok(()) };
+    let Some((config, apps)) = with(|a| (a.config.clone(), a.notices.choices())) else { return Ok(()) };
     let picked = unsafe {
         let menu = CreatePopupMenu()?;
         let add = |id: usize, text: PCWSTR, on: bool| {
@@ -560,6 +579,16 @@ fn menu(window: HWND) -> Result<()> {
         if connect::available() {
             add(MENU_AI, w!("Connect AI tools"), connect::connected())?;
         }
+        let list = CreatePopupMenu()?;
+        for (i, (app, on)) in apps.iter().enumerate() {
+            let flags = if *on { MF_CHECKED } else { MF_STRING };
+            // A single & would be read as a keyboard hint.
+            AppendMenuW(list, flags, MENU_APPS + i, &HSTRING::from(app.replace('&', "&&")))?;
+        }
+        if apps.is_empty() {
+            AppendMenuW(list, MF_GRAYED, 0, w!("Apps appear here after they notify you"))?;
+        }
+        AppendMenuW(menu, MF_POPUP, list.0 as usize, w!("Notifications from"))?;
         add(MENU_START, w!("Start with Windows"), autostart::enabled())?;
         AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         add(MENU_FILE, w!("Open settings file"), false)?;
@@ -580,6 +609,17 @@ fn menu(window: HWND) -> Result<()> {
                 let text = HSTRING::from(format!("Nothing was changed.\n\n{e}"));
                 unsafe { MessageBoxW(Some(window), &text, w!("Could not connect AI tools"), MB_ICONWARNING) };
             }
+        }
+        _ if picked >= MENU_APPS => {
+            let Some((app, on)) = apps.get(picked - MENU_APPS) else { return Ok(()) };
+            with(|a| {
+                a.config.notify.retain(|n| n != app);
+                if !on {
+                    a.config.notify.push(app.clone());
+                }
+                let _ = a.config.save();
+                a.notices.allow(a.config.notify.clone());
+            });
         }
         MENU_START => autostart::set(!autostart::enabled()),
         MENU_QUIT => unsafe { PostQuitMessage(0) },

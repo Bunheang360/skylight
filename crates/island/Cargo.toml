@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies.windows]
 version = "0.101"
 features = [
+    "ApplicationModel",
     "Foundation",
     "Foundation_Numerics",
     "Foundation_Collections",
@@ -16,6 +17,8 @@ features = [
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",
+    "UI_Notifications",
+    "UI_Notifications_Management",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",

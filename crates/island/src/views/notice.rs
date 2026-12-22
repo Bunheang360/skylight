@@ -1,0 +1,87 @@
+//! One notification, shown briefly.
+
+use super::parts::tinted;
+use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::launch;
+use crate::render::icons;
+use crate::render::text::{style, Align};
+use crate::shape::Shape;
+use crate::sources::notices::Notice as Data;
+use crate::ui::{Layer, Ui};
+use windows::core::Result;
+
+const PAD: f32 = 22.0;
+pub const ICON: f32 = 40.0;
+const TALL: f32 = 104.0;
+const TEXT_X: f32 = PAD + ICON + 14.0;
+const TEXT_W: f32 = W - TEXT_X - PAD;
+const LINE: f32 = 19.0;
+
+pub struct Notice {
+    data: Data,
+    lines: u32,
+    card: Layer,
+    bubble: Layer,
+}
+
+impl Notice {
+    pub fn new(ui: &Ui, main: &Shape, data: Data) -> Result<Self> {
+        let card = ui.layer((W, TALL), |_| Ok(()))?;
+        card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
+        main.content.Children()?.InsertAtTop(&card.visual)?;
+        let mut me = Self { data, lines: 1, card, bubble: ui.layer((PILL, PILL), |_| Ok(()))? };
+        me.draw(ui)?;
+        Ok(me)
+    }
+
+    pub fn replace(&mut self, ui: &Ui, data: Data) -> Result<()> {
+        self.data = data;
+        self.draw(ui)
+    }
+
+    fn draw(&mut self, ui: &Ui) -> Result<()> {
+        let d = &self.data;
+        let body = style(14.0, 450.0, Align::Left);
+        self.lines = if d.body.is_empty() { 0 } else { ui.text.lines(&d.body, body, TEXT_W)?.min(2) };
+        let (height, lines) = (self.height(), self.lines);
+        self.card.redraw(ui, |c| {
+            let middle = (PAD + ICON / 2.0, height / 2.0);
+            match &d.icon {
+                Some(i) => ui.gpu.rounded(c.dc, &i.pixels, i.side, middle, ICON, 10.0)?,
+                None => tinted(c, &icons::BELL, middle, 28.0, (1.0, 1.0, 1.0), 0.9)?,
+            }
+            let top = (height - 22.0 - lines as f32 * LINE) / 2.0;
+            let title = style(16.0, 620.0, Align::Left);
+            c.text.draw(c.dc, &d.title, title, (TEXT_X, top, TEXT_W, 22.0), &c.white(1.0)?)?;
+            let area = (TEXT_X, top + 22.0, TEXT_W, lines as f32 * LINE);
+            if lines > 0 { c.text.wrap(c.dc, &d.body, body, area, &c.white(0.65)?) } else { Ok(()) }
+        })
+    }
+
+    fn height(&self) -> f32 {
+        if self.lines > 1 { TALL } else { 84.0 }
+    }
+}
+
+impl Activity for Notice {
+    fn size(&self, form: Form) -> (f32, f32) {
+        if form == Form::Expanded { (W, self.height()) } else { (126.0, PILL) }
+    }
+
+    fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
+        self.card.show(ui, form == Form::Expanded)
+    }
+
+    /// Never detaches, but every activity has one.
+    fn bubble(&self) -> &Layer {
+        &self.bubble
+    }
+
+    fn pointer(&mut self, _: &Ui, _: Pointer, _: f32, _: f32) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn open(&self) {
+        launch::focus(&self.data.id);
+    }
+}

@@ -176,7 +176,7 @@ fn read(
 }
 
 /// Decodes at display size, cropped to a centred square.
-fn decode(from: &IRandomAccessStreamReference, side: u32) -> Result<Art> {
+pub fn decode(from: &IRandomAccessStreamReference, side: u32) -> Result<Art> {
     let stream = from.OpenReadAsync()?.join()?;
     unsafe {
         let stream: IStream = CreateStreamOverRandomAccessStream(&stream)?;
