@@ -1,4 +1,5 @@
 //! Master volume and the list of outputs.
+#![allow(non_snake_case)] // COM method names
 
 use super::{post, Event};
 use windows::core::{implement, interface, IUnknown, Result, GUID, HRESULT, PCWSTR, HSTRING};

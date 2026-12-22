@@ -23,6 +23,8 @@ pub enum View {
 pub struct State {
     /// Live activities, kept sorted by importance.
     live: Vec<Kind>,
+    /// Not running, but has something to show when asked.
+    ready: Vec<Kind>,
     /// Activity the user swiped to.
     picked: Option<Kind>,
     expanded: Option<Kind>,
@@ -59,6 +61,11 @@ impl State {
             self.live.sort();
             return;
         }
+        if self.ready.contains(&kind) {
+            // Still worth looking at, so leave it open.
+            self.picked = self.picked.filter(|k| *k != kind);
+            return;
+        }
         for slot in [&mut self.picked, &mut self.expanded, &mut self.alert] {
             if *slot == Some(kind) {
                 *slot = None;
@@ -66,10 +73,22 @@ impl State {
         }
     }
 
+    pub fn set_ready(&mut self, kind: Kind, ready: bool) {
+        self.ready.retain(|k| *k != kind);
+        if ready {
+            self.ready.push(kind);
+            self.ready.sort();
+        }
+    }
+
     /// Opens the main activity, or the bubble when `bubble` is set.
     pub fn expand(&mut self, bubble: bool) {
-        if let View::Compact { main, bubble: other } = self.view() {
-            self.expanded = if bubble { other.or(Some(main)) } else { Some(main) };
+        match self.view() {
+            View::Compact { main, bubble: other } => {
+                self.expanded = if bubble { other.or(Some(main)) } else { Some(main) };
+            }
+            View::Idle => self.expanded = self.ready.first().copied(),
+            _ => {}
         }
     }
 
@@ -96,10 +115,18 @@ impl State {
     /// Moves to the next live activity, keeping the current form.
     pub fn swipe(&mut self, forward: bool) {
         let Some(now) = self.expanded.or(self.main()) else { return };
-        let Some(at) = self.live.iter().position(|k| *k == now) else { return };
-        let n = self.live.len();
-        let next = self.live[(at + if forward { 1 } else { n - 1 }) % n];
-        self.picked = Some(next);
+        // An open island can also reach activities that are only ready.
+        let mut all = self.live.clone();
+        if self.expanded.is_some() {
+            all.extend(self.ready.iter().filter(|k| !self.live.contains(k)));
+            all.sort();
+        }
+        let Some(at) = all.iter().position(|k| *k == now) else { return };
+        let n = all.len();
+        let next = all[(at + if forward { 1 } else { n - 1 }) % n];
+        if self.live.contains(&next) {
+            self.picked = Some(next);
+        }
         if self.expanded.is_some() {
             self.expanded = Some(next);
         }
@@ -177,6 +204,23 @@ mod tests {
         assert_eq!(s.view(), View::Expanded(Notice));
         s.alert_over();
         assert_eq!(s.view(), View::Expanded(Music));
+    }
+
+    #[test]
+    fn ready_activity_opens_on_request_only() {
+        let mut s = State::default();
+        s.set_ready(Ai, true);
+        assert_eq!(s.view(), View::Idle);
+        s.expand(false);
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.close();
+        s.set_live(Music, true);
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+        s.expand(false);
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.close();
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
     }
 
     #[test]

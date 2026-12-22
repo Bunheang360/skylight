@@ -24,6 +24,48 @@ pub fn focus(id: &str) {
     }
 }
 
+/// Brings up the first visible window owned by one of `pids`, in order.
+pub fn focus_process(pids: &[u32]) {
+    let mut find = Owned { pids, best: None };
+    unsafe {
+        let _ = EnumWindows(Some(visit_owned), LPARAM(&mut find as *mut _ as isize));
+        if let Some((_, window)) = find.best {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+        }
+    }
+}
+
+/// True when the window in front belongs to one of `pids`.
+pub fn in_front(pids: &[u32]) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    pids.contains(&pid)
+}
+
+struct Owned<'a> {
+    pids: &'a [u32],
+    best: Option<(usize, HWND)>,
+}
+
+unsafe extern "system" fn visit_owned(window: HWND, l: LPARAM) -> BOOL {
+    unsafe {
+        let find = &mut *(l.0 as *mut Owned);
+        if IsWindowVisible(window).as_bool() && GetWindowTextLengthW(window) > 0 {
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            if let Some(rank) = find.pids.iter().position(|p| *p == pid) {
+                if find.best.is_none_or(|b| rank < b.0) {
+                    find.best = Some((rank, window));
+                }
+            }
+        }
+    }
+    true.into()
+}
+
 unsafe fn activate(id: &str) -> Result<()> {
     unsafe {
         let shell: IApplicationActivationManager =

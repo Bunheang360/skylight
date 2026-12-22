@@ -1,5 +1,6 @@
 //! Where activities get their data. Workers post events to the UI thread.
 
+pub mod ai;
 pub mod levels;
 pub mod lyrics;
 pub mod media;
@@ -14,6 +15,8 @@ pub enum Event {
     Media(Option<Box<media::Track>>),
     Levels([f32; levels::BANDS]),
     Lyrics(String, Vec<lyrics::Line>),
+    /// Tool index and what changed.
+    Ai(usize, ai::Update),
     /// Master volume or output device changed.
     Volume,
 }

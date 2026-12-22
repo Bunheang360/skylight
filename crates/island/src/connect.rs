@@ -1,0 +1,127 @@
+//! Adds this app's hooks to the hooked AI tool's settings, and removes them.
+
+use crate::sources::ai::{home, HOOKED};
+use serde_json::{json, Map, Value};
+use std::{fs, io, path::PathBuf};
+
+const MARK: &str = "island-hook";
+const EVENTS: [&str; 8] = [
+    "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure",
+    "Interrupt", "SessionEnd",
+];
+
+fn settings() -> PathBuf {
+    home().join(HOOKED).join("settings.json")
+}
+
+/// False when the tool is not installed, so there is nothing to connect.
+pub fn available() -> bool {
+    home().join(HOOKED).is_dir()
+}
+
+pub fn connected() -> bool {
+    fs::read_to_string(settings()).is_ok_and(|s| s.contains(MARK))
+}
+
+pub fn set(on: bool) -> io::Result<()> {
+    let path = settings();
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => "{}".into(),
+        Err(e) => return Err(e),
+    };
+    // Refuse to touch a file we cannot fully understand.
+    let mut all: Map<String, Value> = serde_json::from_str(&text)?;
+    remove(&mut all);
+    if on {
+        add(&mut all, &place()?)?;
+        if path.exists() {
+            fs::write(path.with_extension("json.before-islet"), &text)?;
+        }
+    }
+    let new = path.with_extension("json.islet-new");
+    fs::write(&new, serde_json::to_string_pretty(&all)? + "\n")?;
+    fs::rename(new, path)
+}
+
+/// Copies the hook program somewhere stable and returns its path.
+fn place() -> io::Result<String> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("DynamicIslet");
+    fs::create_dir_all(&base)?;
+    let to = base.join("island-hook.exe");
+    let from = std::env::current_exe()?.with_file_name("island-hook.exe");
+    if from != to {
+        fs::copy(from, &to)?;
+    }
+    Ok(to.to_string_lossy().replace('\\', "/"))
+}
+
+fn add(all: &mut Map<String, Value>, exe: &str) -> io::Result<()> {
+    let odd = || io::Error::other("unexpected settings layout");
+    let hooks = all.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or_else(odd)?;
+    for event in EVENTS {
+        let list = hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().ok_or_else(odd)?;
+        list.push(json!({ "hooks": [{ "type": "command", "command": exe, "args": ["event"], "async": true }] }));
+    }
+    // Never replace a status line the user made.
+    if !all.contains_key("statusLine") {
+        all.insert("statusLine".into(), json!({ "type": "command", "command": if exe.contains(' ') { format!("\"{exe}\" status") } else { format!("{exe} status") } }));
+    }
+    Ok(())
+}
+
+fn remove(all: &mut Map<String, Value>) {
+    let ours = |v: &Value| v["command"].as_str().is_some_and(|c| c.contains(MARK));
+    if let Some(hooks) = all.get_mut("hooks").and_then(Value::as_object_mut) {
+        let before = hooks.len();
+        hooks.retain(|_, list| {
+            let Some(list) = list.as_array_mut() else { return true };
+            let had = list.len();
+            list.retain(|group| !group["hooks"].as_array().is_some_and(|h| !h.is_empty() && h.iter().all(ours)));
+            !list.is_empty() || had == 0
+        });
+        if hooks.is_empty() && before > 0 {
+            all.shift_remove("hooks");
+        }
+    }
+    if all.get("statusLine").is_some_and(ours) {
+        all.shift_remove("statusLine");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn adding_then_removing_restores_everything() {
+        let mine = object(json!({
+            "theme": "dark",
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "my-own" }] }] },
+            "statusLine": { "type": "command", "command": "my-line" }
+        }));
+        let mut all = mine.clone();
+        add(&mut all, "C:/x/island-hook.exe").unwrap();
+        assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(all["statusLine"]["command"], "my-line");
+        remove(&mut all);
+        assert_eq!(all, mine);
+    }
+
+    #[test]
+    fn works_on_empty_settings_and_never_doubles() {
+        let mut all = Map::new();
+        for _ in 0..2 {
+            remove(&mut all);
+            add(&mut all, "C:/x/island-hook.exe").unwrap();
+        }
+        assert_eq!(all["hooks"].as_object().unwrap().len(), EVENTS.len());
+        assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        remove(&mut all);
+        assert!(all.is_empty());
+    }
+}

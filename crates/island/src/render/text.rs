@@ -69,6 +69,7 @@ impl Text {
     /// One line, vertically centred in `height`, cut with an ellipsis.
     pub fn layout(&self, text: &str, s: Style, width: f32, height: f32) -> Result<IDWriteTextLayout> {
         let axis = |tag, value| DWRITE_FONT_AXIS_VALUE { axisTag: tag, value };
+        let clock = text.chars().all(|c| c.is_ascii_digit() || ":-%".contains(c));
         let text: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             let format = self.factory.CreateTextFormat(
@@ -95,6 +96,9 @@ impl Text {
             format.SetTrimming(&trim, &self.factory.CreateEllipsisTrimmingSign(&format)?)?;
             let layout = self.factory.CreateTextLayout(&text, &format, width, height)?;
             // Equal-width digits keep timers from jittering.
+            if !clock {
+                return Ok(layout);
+            }
             let digits = self.factory.CreateTypography()?;
             digits.AddFontFeature(DWRITE_FONT_FEATURE {
                 nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,

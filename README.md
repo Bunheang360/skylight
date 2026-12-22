@@ -2,7 +2,7 @@
 
 A lightweight, native island for the top of your Windows 11 desktop.
 
-**Status:** early development. Music works; AI usage limits and notifications
+**Status:** early development. Music and AI usage work; notifications
 from the apps you choose are next.
 
 ## Use
@@ -16,6 +16,16 @@ from the apps you choose are next.
 | Click | Go to the app that is playing |
 | Right-click | Settings and quit |
 
+## AI usage
+
+Rings show how much of the 5-hour and weekly limits is used. The island also
+tells you when a session needs permission or finishes a long task. Turn on
+"Connect AI tools" in the right-click menu to start. This adds a few entries to
+the tool's own settings file, after saving a copy, and turning it off removes
+them. Prompts, code and account tokens are never read or passed on.
+
+## Privacy
+
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in the right-click menu.
 
@@ -23,4 +33,5 @@ service. Turn them off in the right-click menu.
 
 Needs Rust (MSVC toolchain) and the Windows 11 SDK.
 
-    cargo run --release -p island
+    cargo build --release --workspace
+    target\release\island.exe
