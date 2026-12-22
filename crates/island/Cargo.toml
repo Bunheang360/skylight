@@ -8,6 +8,8 @@ version = "0.101"
 features = [
     "Foundation",
     "Foundation_Numerics",
+    "Foundation_Collections",
+    "Graphics_DirectX",
     "Graphics_Effects",
     "System",
     "UI_Composition",
@@ -17,10 +19,12 @@ features = [
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
@@ -31,3 +35,6 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[dependencies]
+windows-core = "0.101"
