@@ -4,7 +4,7 @@ use super::parts::tinted;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons::{self, Icon};
-use crate::render::text::{style, Align};
+use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
 use crate::sources::ai::{self, Limit, Limits, Phase, Update, HOOKED, LOGGED};
 use crate::ui::{ms, Canvas, Layer, Ui};
@@ -16,6 +16,10 @@ const ROW: f32 = 84.0;
 const TOP: f32 = 8.0;
 const COMPACT: f32 = 204.0;
 const TOOLS: usize = 2;
+/// Most room one tool can need in the wide bar.
+const GAUGE: f32 = 120.0;
+/// Older readings are dimmed.
+const OLD: i64 = 3600;
 /// Finished work stays on the island this long.
 const LINGER: i64 = 20;
 /// Work with no sign of life for this long has probably crashed.
@@ -46,6 +50,12 @@ struct Tool {
 }
 
 impl Tool {
+    /// The limit closest to running out.
+    fn tightest(&self, now: i64) -> Option<f32> {
+        let l = self.limits?;
+        [l.short, l.week].into_iter().flatten().map(|l| l.now(now)).max_by(f32::total_cmp)
+    }
+
     /// The session most worth showing: waiting, then working, then newest.
     fn top(&self) -> Option<&Session> {
         self.sessions.iter().max_by_key(|s| {
@@ -144,6 +154,9 @@ pub struct Ai {
     rows: Layer,
     banner: Layer,
     bubble: Layer,
+    gauges: [Layer; TOOLS],
+    /// Room each gauge needs for its text.
+    widths: [f32; TOOLS],
 }
 
 impl Ai {
@@ -158,6 +171,8 @@ impl Ai {
             rows: blank((W, TOP * 2.0 + ROW * TOOLS as f32))?,
             banner: blank((W, 84.0))?,
             bubble: blank((PILL, PILL))?,
+            gauges: [blank((GAUGE, PILL))?, blank((GAUGE, PILL))?],
+            widths: [0.0; TOOLS],
         };
         let put = main.content.Children()?;
         for (layer, x) in [
@@ -168,6 +183,9 @@ impl Ai {
         ] {
             layer.visual.SetOffset(ui.v3((x, 0.0)))?;
             put.InsertAtTop(&layer.visual)?;
+        }
+        for gauge in &me.gauges {
+            put.InsertAtTop(&gauge.visual)?;
         }
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
         Ok(me)
@@ -211,8 +229,11 @@ impl Ai {
         !self.model.known().is_empty()
     }
 
-    fn draw(&self, ui: &Ui) -> Result<()> {
+    fn draw(&mut self, ui: &Ui) -> Result<()> {
         let now = ai::now();
+        for i in self.model.known() {
+            self.widths[i] = gauge(ui, i, &self.model.tools[i], now)?.2;
+        }
         let middle = (PILL / 2.0, PILL / 2.0);
         let (glyph, tint) = match self.model.top().map(|s| s.phase) {
             Some(Phase::Waiting) => (&icons::ALERT, ORANGE),
@@ -232,6 +253,12 @@ impl Ai {
                     Some(used) => ring(c, middle, 9.0, 3.2, used),
                     None => Ok(()),
                 })
+            }
+            Form::Bar(_) => {
+                for i in self.model.known() {
+                    self.gauges[i].redraw(ui, |c| draw_gauge(c, i, &self.model.tools[i], now, &gauge(ui, i, &self.model.tools[i], now)?))?;
+                }
+                Ok(())
             }
             Form::Expanded => match &self.news {
                 Some(news) => self.banner.redraw(ui, |c| draw_news(c, news)),
@@ -271,6 +298,7 @@ impl Activity for Ai {
         match form {
             Form::Expanded if self.news.is_some() => (W, 84.0),
             Form::Expanded => (W, TOP * 2.0 + ROW * self.model.known().len().max(1) as f32),
+            Form::Bar(_) => (10.0 + self.model.known().iter().map(|i| self.widths[*i]).sum::<f32>(), PILL),
             _ => (COMPACT, PILL),
         }
     }
@@ -283,6 +311,19 @@ impl Activity for Ai {
         self.ring.show(ui, form == Form::Compact)?;
         self.rows.show(ui, open && self.news.is_none())?;
         self.banner.show(ui, open && self.news.is_some())?;
+        let known = self.model.known();
+        for (i, gauge) in self.gauges.iter().enumerate() {
+            let on = known.contains(&i);
+            let before: f32 = known.iter().filter(|k| **k < i).map(|k| self.widths[*k]).sum();
+            let Form::Bar(x) = form else {
+                gauge.show(ui, false)?;
+                continue;
+            };
+            gauge.show(ui, on)?;
+            gauge.visual.SetOffset(ui.v3((x + 4.0 + before, 0.0)))?;
+            let busy = self.model.tools[i].top().is_some_and(|s| s.phase == Phase::Working);
+            breathe(ui, &gauge.visual, busy && on && ui.motion)?;
+        }
         let working = self.model.top().is_some_and(|s| s.phase == Phase::Working);
         breathe(ui, &self.mark.visual, form == Form::Compact && working && ui.motion)
     }
@@ -317,6 +358,36 @@ fn draw_news(c: &Canvas, news: &News) -> Result<()> {
     let title = format!("{} {title}", label(news.tool));
     c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
     c.text.draw(c.dc, &news.folder, style(14.0, 450.0, Align::Left), (x, 42.0, w, 20.0), &c.white(0.6)?)
+}
+
+const GAUGE_NAME: Style = style(12.0, 500.0, Align::Left);
+const GAUGE_NUMBER: Style = style(12.5, 640.0, Align::Left);
+
+/// Percentage text, where it starts, and the width of the whole gauge.
+fn gauge(ui: &Ui, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
+    let number = tool.tightest(now).map_or("\u{2013}".into(), |u| format!("{:.0}%", u * 100.0));
+    let x = 27.0 + ui.text.width(&label(i), GAUGE_NAME)?.ceil() + 4.5;
+    let wide = x + ui.text.width(&number, GAUGE_NUMBER)?.ceil() + 10.0;
+    Ok((number, x, wide.min(GAUGE)))
+}
+
+/// Ring, short name and percentage.
+fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(String, f32, f32)) -> Result<()> {
+    let at = (14.0, PILL / 2.0);
+    let used = tool.tightest(now);
+    let phase = tool.top().map(|s| s.phase);
+    let old = phase.is_none() && tool.limits.is_none_or(|l| now - l.at > OLD);
+    match phase {
+        Some(Phase::Waiting) => {
+            c.disc(at, 8.5, &c.color(ORANGE, 0.25)?);
+            tinted(c, &icons::ALERT, at, 15.0, ORANGE, 1.0)?;
+        }
+        Some(Phase::Done) => tinted(c, &icons::CHECK, at, 18.0, GREEN, 1.0)?,
+        _ => ring(c, at, 7.0, 2.8, used.unwrap_or(0.0))?,
+    }
+    let shade = if old { 0.6 } else { 1.0 };
+    c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
+    c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.white(shade)?)
 }
 
 fn dial(c: &Canvas, at: (f32, f32), limit: Option<Limit>, name: &str, now: i64) -> Result<()> {
@@ -432,6 +503,14 @@ mod tests {
         assert_eq!(m.fullest(10), Some(0.9));
         assert_eq!(m.fullest(60), Some(0.4));
         assert_eq!(m.known(), [0, 1]);
+    }
+
+    #[test]
+    fn gauge_shows_the_limit_closest_to_running_out() {
+        let limit = |used, resets| Some(Limit { used, resets });
+        let t = Tool { limits: Some(Limits { short: limit(0.9, 50), week: limit(0.4, 500), at: 0 }), sessions: vec![] };
+        assert_eq!((t.tightest(10), t.tightest(60)), (Some(0.9), Some(0.4)));
+        assert_eq!(Tool::default().tightest(0), None);
     }
 
     #[test]

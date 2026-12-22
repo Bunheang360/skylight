@@ -56,6 +56,8 @@ enum Timer {
     Rest,
     /// Clears finished AI sessions.
     Tidy,
+    /// Keeps limits and their age honest while nothing happens.
+    Minute,
 }
 
 pub struct App {
@@ -65,7 +67,7 @@ pub struct App {
     bubble: Shape,
     views: Views,
     state: State,
-    shown: Option<View>,
+    shown: Option<(View, (f32, f32))>,
     config: Config,
     events: Receiver<Event>,
     player: Sender<media::Command>,
@@ -113,7 +115,10 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
-    with(|a| a.refresh());
+    with(|a| {
+        a.start(Timer::Minute, Duration::from_secs(60));
+        a.refresh()
+    });
     // After the island is up, so the first readings have somewhere to go.
     ai::start();
     unsafe {
@@ -159,9 +164,10 @@ impl App {
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
-            ui, windows, main, bubble, config,
+            ui, windows, main, bubble,
             views: Views::default(),
-            state: State::default(),
+            state: State::new(config.wide, config.hide_when_idle),
+            config,
             shown: None,
             hover: false,
             pressed: false,
@@ -175,12 +181,26 @@ impl App {
         })
     }
 
+    /// Widths of the music and AI parts of the wide bar.
+    fn parts(&mut self, view: View) -> (f32, f32) {
+        let View::Bar { music, ai, .. } = view else { return (0.0, 0.0) };
+        let mut wide = |on: bool, kind| {
+            let part = self.views.get(kind).filter(|_| on);
+            part.map_or(0.0, |a| a.size(Form::Bar(0.0)).0)
+        };
+        (wide(music, Kind::Music), wide(ai, Kind::Ai))
+    }
+
     fn size(&mut self, view: View) -> (f32, f32) {
         match view {
             View::Hidden => (IDLE.0, 0.0),
             View::Idle if self.config.hide_when_idle => (IDLE.0, 0.0),
             View::Idle => IDLE,
             View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
+            View::Bar { .. } => {
+                let (music, ai) = self.parts(view);
+                if music + ai > 0.0 { (music + ai, PILL) } else { IDLE }
+            }
             View::Expanded(kind) => self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded)),
         }
     }
@@ -189,17 +209,23 @@ impl App {
     fn refresh(&mut self) -> Result<()> {
         let view = self.state.view();
         let size = self.size(view);
-        let changed = self.shown != Some(view);
+        let parts = self.parts(view);
+        let changed = self.shown != Some((view, parts));
         if changed {
-            self.shown = Some(view);
+            self.shown = Some((view, parts));
             let (shown, bubble) = match view {
                 View::Hidden | View::Idle => (None, None),
                 View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
+                View::Bar { bubble, .. } => (None, bubble),
             };
             for kind in [Kind::Music, Kind::Ai, Kind::Notice] {
                 if let Some(a) = self.views.get(kind) {
-                    let form = shown.filter(|s| s.0 == kind).map_or(Form::Hidden, |s| s.1);
+                    let form = match (view, kind) {
+                        (View::Bar { music: true, .. }, Kind::Music) => Form::Bar(left(size.0)),
+                        (View::Bar { ai: true, .. }, Kind::Ai) => Form::Bar(left(size.0) + parts.0),
+                        _ => shown.filter(|s| s.0 == kind).map_or(Form::Hidden, |s| s.1),
+                    };
                     a.arrange(&self.ui, form)?;
                     a.bubble().show(&self.ui, bubble == Some(kind))?;
                 }
@@ -218,7 +244,7 @@ impl App {
         let drawn = if size.1 > 0.0 { (size.0 + grow, size.1 + grow / 2.0) } else { size };
         self.main.morph(&self.ui, drawn)?;
         let middle = CANVAS.0 / 2.0;
-        let out = matches!(view, View::Compact { bubble: Some(_), .. });
+        let out = matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
         let reach = if out { size.0 / 2.0 + GAP + PILL / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + reach)?;
         // Smaller while hidden, so its outline never peeks out.
@@ -355,12 +381,20 @@ impl App {
         }
         if playing {
             self.stop(Timer::Rest);
+            self.rest(false);
             self.state.set_live(Kind::Music, true);
         } else {
             self.start(Timer::Rest, REST);
         }
         self.start(Timer::Trim, Duration::from_secs(3));
         self.refresh()
+    }
+
+    fn rest(&mut self, resting: bool) {
+        if let Some(m) = &mut self.views.music {
+            m.rest(resting);
+        }
+        self.shown = None;
     }
 
     /// New resolution, scale or wake from sleep.
@@ -386,10 +420,19 @@ impl App {
         let _ = unsafe { KillTimer(Some(self.windows.input), timer as usize) };
     }
 
-    /// True when input-window x (in DIPs) falls on the bubble.
-    fn on_bubble(&mut self, x: f32) -> bool {
+    /// Activity at input-window x (in DIPs) while closed.
+    fn under(&mut self, x: f32) -> Option<Kind> {
         let view = self.state.view();
-        matches!(view, View::Compact { bubble: Some(_), .. }) && x > self.size(view).0 + GAP / 2.0
+        let beyond = x > self.size(view).0 + GAP / 2.0;
+        match view {
+            View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } if beyond => Some(kind),
+            View::Compact { main, .. } => Some(main),
+            View::Bar { music, ai, .. } => match self.parts(view).0 {
+                edge if music && (x < edge || !ai) => Some(Kind::Music),
+                _ => ai.then_some(Kind::Ai),
+            },
+            _ => None,
+        }
     }
 
     /// Offers a pointer event to the open view.
@@ -439,11 +482,8 @@ impl App {
         self.pressed = false;
         if tapped {
             let kind = match self.state.view() {
-                View::Hidden | View::Idle => None,
                 View::Expanded(kind) => Some(kind),
-                View::Compact { main, bubble } => {
-                    if self.on_bubble(x) { bubble } else { Some(main) }
-                }
+                _ => self.under(x),
             };
             if let Some(a) = kind.and_then(|k| self.views.get(k)) {
                 a.open();
@@ -470,6 +510,7 @@ impl App {
                 self.start(Timer::Rest, REST);
             } else {
                 self.state.set_live(Kind::Music, false);
+                self.rest(true);
                 self.refresh()?;
             }
         } else if id == Timer::Open as usize {
@@ -477,8 +518,8 @@ impl App {
             if self.state.view() == View::Hidden {
                 self.state.reveal();
             }
-            let bubble = self.cursor().is_some_and(|x| self.on_bubble(x));
-            self.state.expand(bubble);
+            let under = self.cursor().and_then(|x| self.under(x));
+            self.state.expand(under);
             self.refresh()?;
         } else if id == Timer::Close as usize {
             // A slider being dragged keeps the island open.
@@ -494,7 +535,7 @@ impl App {
             } else {
                 self.end_alert()?;
             }
-        } else if id == Timer::Tidy as usize {
+        } else if id == Timer::Tidy as usize || id == Timer::Minute as usize {
             if let Some(view) = &mut self.views.ai {
                 view.expire(&self.ui)?;
             }
@@ -600,6 +641,7 @@ const MENU_LYRICS: usize = 3;
 const MENU_FILE: usize = 4;
 const MENU_QUIT: usize = 5;
 const MENU_AI: usize = 6;
+const MENU_WIDE: usize = 7;
 /// First of the notification apps.
 const MENU_APPS: usize = 100;
 
@@ -611,6 +653,7 @@ fn menu(window: HWND) -> Result<()> {
         let add = |id: usize, text: PCWSTR, on: bool| {
             AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, text)
         };
+        add(MENU_WIDE, w!("Wide bar"), config.wide)?;
         add(MENU_IDLE, w!("Hide when nothing is active"), config.hide_when_idle)?;
         add(MENU_LYRICS, w!("Synced lyrics"), config.lyrics)?;
         if connect::available() {
@@ -660,10 +703,14 @@ fn menu(window: HWND) -> Result<()> {
         }
         MENU_START => autostart::set(!autostart::enabled()),
         MENU_QUIT => unsafe { PostQuitMessage(0) },
-        MENU_IDLE | MENU_LYRICS => {
+        MENU_IDLE | MENU_LYRICS | MENU_WIDE => {
             with(|a| {
                 if picked == MENU_IDLE {
                     a.config.hide_when_idle ^= true;
+                    a.state.quiet = a.config.hide_when_idle;
+                } else if picked == MENU_WIDE {
+                    a.config.wide ^= true;
+                    a.state.wide = a.config.wide;
                 } else {
                     a.config.lyrics ^= true;
                 }

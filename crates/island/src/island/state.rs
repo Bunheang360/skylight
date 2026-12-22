@@ -16,6 +16,9 @@ pub enum View {
     Idle,
     /// Main pill, plus a detached bubble when a second activity is live.
     Compact { main: Kind, bubble: Option<Kind> },
+    /// Wide bar with a part for music and one for AI usage. The bubble holds
+    /// anything else that is live.
+    Bar { music: bool, ai: bool, bubble: Option<Kind> },
     Expanded(Kind),
 }
 
@@ -31,15 +34,32 @@ pub struct State {
     /// Briefly expanded without the user asking.
     alert: Option<Kind>,
     hidden: bool,
+    /// Show the wide bar instead of the small pill.
+    pub wide: bool,
+    /// Leave parts out of the bar unless they are live.
+    pub quiet: bool,
 }
 
 impl State {
+    pub fn new(wide: bool, quiet: bool) -> Self {
+        Self { wide, quiet, ..Default::default() }
+    }
+
     pub fn view(&self) -> View {
         if let Some(kind) = self.alert.or(self.expanded) {
             return View::Expanded(kind);
         }
         if self.hidden {
             return View::Hidden;
+        }
+        if self.wide {
+            let on = |k| self.live.contains(&k) || (!self.quiet && self.ready.contains(&k));
+            let (music, ai) = (on(Kind::Music), on(Kind::Ai));
+            let bubble = self.live.iter().copied().find(|k| !matches!(k, Kind::Music | Kind::Ai));
+            if music || ai || bubble.is_some() {
+                return View::Bar { music, ai, bubble };
+            }
+            return View::Idle;
         }
         match self.main() {
             None => View::Idle,
@@ -81,11 +101,13 @@ impl State {
         }
     }
 
-    /// Opens the main activity, or the bubble when `bubble` is set.
-    pub fn expand(&mut self, bubble: bool) {
+    /// Opens the activity under the pointer.
+    pub fn expand(&mut self, under: Option<Kind>) {
         match self.view() {
-            View::Compact { main, bubble: other } => {
-                self.expanded = if bubble { other.or(Some(main)) } else { Some(main) };
+            View::Compact { main, .. } => self.expanded = under.or(Some(main)),
+            View::Bar { music, ai, bubble } => {
+                let first = if music { Some(Kind::Music) } else if ai { Some(Kind::Ai) } else { bubble };
+                self.expanded = under.or(first);
             }
             View::Idle => self.expanded = self.ready.first().copied(),
             _ => {}
@@ -114,6 +136,10 @@ impl State {
 
     /// Moves to the next live activity, keeping the current form.
     pub fn swipe(&mut self, forward: bool) {
+        if self.wide && self.expanded.is_none() {
+            // The bar already shows everything.
+            return;
+        }
         let Some(now) = self.expanded.or(self.main()) else { return };
         // An open island can also reach activities that are only ready.
         let mut all = self.live.clone();
@@ -157,7 +183,7 @@ mod tests {
     fn idle_until_something_is_live() {
         let mut s = State::default();
         assert_eq!(s.view(), View::Idle);
-        s.expand(false);
+        s.expand(None);
         s.swipe(true);
         assert_eq!(s.view(), View::Idle);
     }
@@ -177,17 +203,17 @@ mod tests {
     #[test]
     fn bubble_and_main_expand_separately() {
         let mut s = with(&[Music, Ai]);
-        s.expand(true);
+        s.expand(Some(Ai));
         assert_eq!(s.view(), View::Expanded(Ai));
         s.collapse();
-        s.expand(false);
+        s.expand(None);
         assert_eq!(s.view(), View::Expanded(Music));
     }
 
     #[test]
     fn swipe_wraps_and_survives_collapse() {
         let mut s = with(&[Music, Ai]);
-        s.expand(false);
+        s.expand(None);
         s.swipe(true);
         assert_eq!(s.view(), View::Expanded(Ai));
         s.collapse();
@@ -199,7 +225,7 @@ mod tests {
     #[test]
     fn alert_returns_to_what_was_open() {
         let mut s = with(&[Music]);
-        s.expand(false);
+        s.expand(None);
         s.alert(Notice);
         assert_eq!(s.view(), View::Expanded(Notice));
         s.alert_over();
@@ -211,12 +237,12 @@ mod tests {
         let mut s = State::default();
         s.set_ready(Ai, true);
         assert_eq!(s.view(), View::Idle);
-        s.expand(false);
+        s.expand(None);
         assert_eq!(s.view(), View::Expanded(Ai));
         s.close();
         s.set_live(Music, true);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
-        s.expand(false);
+        s.expand(None);
         s.swipe(true);
         assert_eq!(s.view(), View::Expanded(Ai));
         s.close();
@@ -224,12 +250,41 @@ mod tests {
     }
 
     #[test]
+    fn bar_shows_what_is_ready_and_opens_the_part_under_the_pointer() {
+        let mut s = State { wide: true, ..Default::default() };
+        assert_eq!(s.view(), View::Idle);
+        s.set_ready(Ai, true);
+        assert_eq!(s.view(), View::Bar { music: false, ai: true, bubble: None });
+        s.set_live(Music, true);
+        assert_eq!(s.view(), View::Bar { music: true, ai: true, bubble: None });
+        s.expand(Some(Ai));
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Music));
+        s.close();
+        s.swipe(true);
+        assert_eq!(s.view(), View::Bar { music: true, ai: true, bubble: None });
+        s.expand(None);
+        assert_eq!(s.view(), View::Expanded(Music));
+    }
+
+    #[test]
+    fn quiet_bar_keeps_only_live_parts() {
+        let mut s = State { wide: true, quiet: true, ..Default::default() };
+        s.set_ready(Music, true);
+        s.set_ready(Ai, true);
+        assert_eq!(s.view(), View::Idle);
+        s.set_live(Ai, true);
+        assert_eq!(s.view(), View::Bar { music: false, ai: true, bubble: None });
+    }
+
+    #[test]
     fn hidden_survives_new_activity_but_not_reveal() {
         let mut s = with(&[Music]);
-        s.expand(false);
+        s.expand(None);
         s.hide();
         s.set_live(Ai, true);
-        s.expand(false);
+        s.expand(None);
         assert_eq!(s.view(), View::Hidden);
         s.alert(Notice);
         assert_eq!(s.view(), View::Expanded(Notice));
@@ -243,7 +298,7 @@ mod tests {
     fn ending_an_activity_clears_every_trace() {
         let mut s = with(&[Music, Ai]);
         s.swipe(true);
-        s.expand(false);
+        s.expand(None);
         s.set_live(Ai, false);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
         s.set_live(Music, false);

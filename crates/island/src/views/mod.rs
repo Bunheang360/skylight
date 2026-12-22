@@ -14,10 +14,12 @@ use windows::core::Result;
 pub const PILL: f32 = 36.67;
 pub const EXPANDED_WIDTH: f32 = 371.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Form {
     Hidden,
     Compact,
+    /// Part of the wide bar, starting at this canvas x.
+    Bar(f32),
     Expanded,
 }
 
