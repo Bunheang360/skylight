@@ -5,7 +5,7 @@ use crate::sources::levels::BANDS;
 use crate::sources::media::Art;
 use crate::ui::{ms, Canvas, Ui};
 use windows::core::Result;
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Color;
 use windows::UI::Composition::*;
 
@@ -45,10 +45,17 @@ impl Slider {
         outline.SetCornerRadius(ui.v2((size.1 / 2.0, size.1 / 2.0)))?;
         let root = ui.c.CreateContainerVisual()?;
         root.SetSize(ui.v2(size))?;
+        root.SetCenterPoint(ui.v3((size.0 / 2.0, size.1 / 2.0)))?;
         root.SetClip(&ui.c.CreateGeometricClipWithGeometry(&outline)?)?;
         root.Children()?.InsertAtTop(&track)?;
         root.Children()?.InsertAtTop(&fill)?;
         Ok(Self { root, fill, size })
+    }
+
+    /// Gets thicker while it is held.
+    pub fn hold(&self, ui: &Ui, on: bool) -> Result<()> {
+        let (long, thick) = if on { (1.015, 1.8) } else { (1.0, 1.0) };
+        ui.spring_v3(&self.root, "Scale", Vector3 { x: long, y: thick, z: 1.0 })
     }
 
     pub fn set(&self, ui: &Ui, part: f32) -> Result<()> {

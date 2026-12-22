@@ -1,6 +1,7 @@
 //! Focus timer: work, break, and round again.
 
 use super::parts::icon;
+use super::touch::Ripple;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -91,6 +92,7 @@ pub struct Focus {
     card: Layer,
     pill: Layer,
     bubble: Layer,
+    ripple: Ripple,
 }
 
 impl Focus {
@@ -103,6 +105,7 @@ impl Focus {
             card: ui.layer((W, TALL), |_| Ok(()))?,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
+            ripple: Ripple::new(ui, &main.content)?,
         };
         for (layer, w) in [(&me.card, W), (&me.pill, COMPACT)] {
             layer.visual.SetOffset(ui.v3((left(w), 0.0)))?;
@@ -192,6 +195,10 @@ impl Activity for Focus {
 
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, _: f32) -> Result<bool> {
         if what == Pointer::Down {
+            let near = [(PLAY_X, 25.0), (SKIP_X, 21.0), (STOP_X, 21.0)].into_iter().find(|b| (x - b.0).abs() <= 24.0);
+            if let Some((middle, radius)) = near {
+                self.ripple.press(ui, (left(W) + middle, TALL / 2.0), radius)?;
+            }
             if (x - PLAY_X).abs() <= 25.0 {
                 let fresh = !self.live();
                 self.toggle(ui)?;

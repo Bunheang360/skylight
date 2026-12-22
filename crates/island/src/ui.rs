@@ -195,6 +195,14 @@ impl Layer {
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
 
+    /// Like `show`, but smaller and quicker, for signs that replace each other.
+    pub fn swap(&self, ui: &Ui, show: bool) -> Result<()> {
+        let (opacity, blur, zoom) = if show { (1.0, 0.0, 1.0) } else { (0.0, HIDDEN_BLUR * 0.6, 0.4) };
+        ui.ease(&self.visual, "Opacity", opacity, 170)?;
+        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, 170)?;
+        ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
+    }
+
     /// Quick blur-through for content that changed in place.
     pub fn pulse(&self, ui: &Ui) -> Result<()> {
         let run = |on: &CompositionObject, what: &str, from: f32, to: f32| -> Result<()> {

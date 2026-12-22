@@ -158,6 +158,9 @@ impl Activity for Call {
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
         if what == Pointer::Down {
             self.grab = self.sound.is_some() && x >= LOUD_X - 10.0 && (y - LOUD_Y).abs() <= 14.0;
+            if self.grab {
+                self.loud.hold(ui, true)?;
+            }
             let (bx, by, bw, bh) = MUTE;
             if self.mic.found() && (bx..=bx + bw).contains(&x) && (by..=by + bh).contains(&y) {
                 let on = !self.mic.muted();
@@ -171,6 +174,9 @@ impl Activity for Call {
             self.loud.set(ui, to)?;
             sound.set(to);
             self.grab = what != Pointer::Up;
+            if !self.grab {
+                self.loud.hold(ui, false)?;
+            }
             return Ok(true);
         }
         // Only the app itself leads to its window, not a missed button.

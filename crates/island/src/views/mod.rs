@@ -11,6 +11,7 @@ pub mod notice;
 pub mod parts;
 pub mod run;
 pub mod tick;
+pub mod touch;
 
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;

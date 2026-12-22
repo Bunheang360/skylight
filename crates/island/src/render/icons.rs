@@ -23,9 +23,6 @@ pub const PAUSE: Icon = Icon {
 pub const NEXT: Icon = Icon {
     fill: "M3.4 7 L11.2 12 L3.4 17 Z M12.8 7 L20.6 12 L12.8 17 Z", line: "", pen: (2.0, 0.0),
 };
-pub const PREVIOUS: Icon = Icon {
-    fill: "M20.6 7 L12.8 12 L20.6 17 Z M11.2 7 L3.4 12 L11.2 17 Z", line: "", pen: (2.0, 0.0),
-};
 pub const SPEAKER: Icon = Icon {
     fill: "M3.5 9.8 L6.5 9.8 L10.8 6 L10.8 18 L6.5 14.2 L3.5 14.2 Z",
     line: "M14.4 9 C16 10.7 16 13.3 14.4 15 M17.2 6.6 C20.3 9.6 20.3 14.4 17.2 17.4",

@@ -1,5 +1,6 @@
 //! Now playing: artwork and waveform when compact, full controls when open.
 
+use super::touch::{pop, slide, Ripple, Skip, Toggle};
 use super::parts::{icon, Bars, Cover, Slider, BARS};
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
@@ -13,13 +14,19 @@ use crate::sources::media::{Art, Command, Player, Track};
 use crate::sources::mixer::{self, Sound};
 use crate::sources::volume::{Output, Volume};
 use crate::ui::{Canvas, Layer, Ui};
+use crate::window::CANVAS;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
-use windows::core::Result;
+use std::time::{Duration, Instant};
+use windows::core::{Interface, Result};
+use windows::UI::Composition::ContainerVisual;
 
 const PAD: f32 = 22.0;
 const COVER: f32 = 60.0;
+/// Title and artist, on the canvas.
+const HEADER: (f32, f32) = ((CANVAS.0 - W) / 2.0 + PAD + COVER + 14.0, 26.0);
+/// Time a player gets to follow a press.
+const ANSWER: Duration = Duration::from_millis(1500);
 const TIME_Y: f32 = 104.0;
 const SEEK: (f32, f32) = (W - PAD * 2.0 - 96.0, 6.0);
 const SEEK_X: f32 = PAD + 48.0;
@@ -124,7 +131,15 @@ pub struct Music {
     resting: bool,
     time: Layer,
     seek: Slider,
-    controls: Layer,
+    controls: ContainerVisual,
+    back: Skip,
+    toggle: Toggle,
+    next: Skip,
+    ripple: Ripple,
+    /// The button already shows what a press will do; the player answers later.
+    guess: Option<Instant>,
+    /// Direction of the last skip.
+    way: f32,
     loud: Slider,
     loud_icons: Layer,
     lyrics: Layer,
@@ -145,7 +160,13 @@ impl Music {
             resting: false,
             time: ui.layer((W - PAD * 2.0, 18.0), |_| Ok(()))?,
             seek: Slider::new(ui, SEEK)?,
-            controls: ui.layer((W, 48.0), |_| Ok(()))?,
+            controls: ui.c.CreateContainerVisual()?,
+            back: Skip::new(ui, -1.0)?,
+            toggle: Toggle::new(ui, track.playing)?,
+            next: Skip::new(ui, 1.0)?,
+            ripple: Ripple::new(ui, &main.content)?,
+            guess: None,
+            way: 1.0,
             loud: Slider::new(ui, LOUD)?,
             loud_icons: ui.layer((W, 30.0), |c| {
                 icon(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, 0.65)?;
@@ -172,9 +193,8 @@ impl Music {
         let x = left(W);
         let put = main.content.Children()?;
         for (layer, at) in [
-            (&me.header, (PAD + COVER + 14.0, 26.0)),
+            (&me.header, (HEADER.0 - x, HEADER.1)),
             (&me.time, (PAD, TIME_Y - 9.0)),
-            (&me.controls, (0.0, CONTROLS_Y - 24.0)),
             (&me.loud_icons, (0.0, VOLUME_Y - 15.0)),
             (&me.lyrics, (PAD, LYRICS_Y)),
             (&me.list, (0.0, LIST_Y)),
@@ -183,6 +203,16 @@ impl Music {
             layer.visual.SetOffset(ui.v3((x + at.0, at.1)))?;
             put.InsertAtTop(&layer.visual)?;
         }
+        for (root, middle, side) in [
+            (&me.back.root, W / 2.0 - STEP, 32.0),
+            (&me.toggle.root, W / 2.0, 48.0),
+            (&me.next.root, W / 2.0 + STEP, 32.0),
+        ] {
+            root.SetOffset(ui.v3((x + middle - side / 2.0, CONTROLS_Y - side / 2.0)))?;
+            me.controls.Children()?.InsertAtTop(root)?;
+        }
+        me.controls.SetOpacity(0.0)?;
+        put.InsertAtTop(&me.controls)?;
         me.seek.root.SetOffset(ui.v3((x + SEEK_X, TIME_Y - 3.0)))?;
         me.loud.root.SetOffset(ui.v3((x + LOUD_X, VOLUME_Y - 3.0)))?;
         for (i, level) in me.levels.iter().enumerate() {
@@ -197,7 +227,6 @@ impl Music {
         put.InsertAtTop(&me.bars.root)?;
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
         me.draw_song(ui)?;
-        me.draw_controls(ui)?;
         Ok(me)
     }
 
@@ -220,12 +249,16 @@ impl Music {
             self.draw_song(ui)?;
             if new_song && self.form == Form::Expanded {
                 self.header.pulse(ui)?;
+                slide(ui, &self.header.visual.cast()?, HEADER, self.way)?;
+                self.cover.visual.SetCenterPoint(ui.v3((COVER / 2.0, COVER / 2.0)))?;
+                pop(ui, &self.cover.visual.cast()?, 0.84)?;
+                self.way = 1.0;
             }
         }
         if toggled {
-            self.draw_controls(ui)?;
             self.place_cover(ui)?;
         }
+        self.settle(ui)?;
         if !self.track.playing {
             self.bars.set(ui, &[0.0; BANDS])?;
         }
@@ -287,6 +320,7 @@ impl Music {
 
     /// Redraws the clock and returns when to call again, if it is running.
     pub fn tick(&mut self, ui: &Ui) -> Result<()> {
+        self.settle(ui)?;
         if self.form == Form::Expanded && self.page == Page::Sounds {
             return self.refresh_sounds(ui);
         }
@@ -391,13 +425,18 @@ impl Music {
         })
     }
 
-    fn draw_controls(&self, ui: &Ui) -> Result<()> {
-        let play = if self.track.playing { &icons::PAUSE } else { &icons::PLAY };
-        self.controls.redraw(ui, |c| {
-            icon(c, &icons::PREVIOUS, (W / 2.0 - STEP, 24.0), 32.0, 1.0)?;
-            icon(c, play, (W / 2.0, 24.0), 40.0, 1.0)?;
-            icon(c, &icons::NEXT, (W / 2.0 + STEP, 24.0), 32.0, 1.0)
-        })
+    /// Shows what the player really does, once it had time to follow a press.
+    fn settle(&mut self, ui: &Ui) -> Result<()> {
+        if self.guess.is_some_and(|g| self.track.playing != self.toggle.playing && g.elapsed() < ANSWER) {
+            return Ok(());
+        }
+        self.guess = None;
+        self.toggle.set(ui, self.track.playing)
+    }
+
+    /// Answers a press at once with a soft circle.
+    fn touch(&self, ui: &Ui, x: f32, y: f32, radius: f32) -> Result<()> {
+        self.ripple.press(ui, (left(W) + x, y), radius)
     }
 
     fn draw_list(&self, ui: &Ui) -> Result<()> {
@@ -470,7 +509,12 @@ impl Music {
         let player = row.player.and_then(|p| self.players.get(p));
         if row.sound.is_some() && x >= LEVEL_X - 8.0 && x <= LEVEL_X + LEVEL.0 + 8.0 {
             self.grab = Some((Grab::App(at as usize), 0.0));
+            self.levels[at as usize].hold(ui, true)?;
             return self.pointer(ui, Pointer::Move, x, y).map(|_| ());
+        }
+        if player.is_some() && x > PLAY_X - 16.0 {
+            let middle = if x > (PLAY_X + STAR_X) / 2.0 { STAR_X } else { PLAY_X };
+            self.touch(ui, middle, LIST_Y + (at + 0.5) * SOUND_ROW, 17.0)?;
         }
         match player {
             Some(p) if x > (PLAY_X + STAR_X) / 2.0 => self.command(Command::Favour(p.id.clone())),
@@ -572,15 +616,16 @@ impl Activity for Music {
         let normal = open && self.page == Page::Controls;
         self.header.show(ui, open)?;
         self.strap.show(ui, matches!(form, Form::Bar(_)) && !self.resting)?;
-        for layer in [&self.time, &self.controls, &self.loud_icons, &self.strip] {
+        for layer in [&self.time, &self.loud_icons, &self.strip] {
             layer.show(ui, normal)?;
         }
         self.lyrics.show(ui, normal && self.has_lyrics())?;
         self.list.show(ui, open && !normal)?;
         self.show_levels(ui)?;
         let fade = |on: bool| if on { (1.0, 280) } else { (0.0, 140) };
+        let (to, time) = fade(normal);
+        ui.ease(&self.controls, "Opacity", to, time)?;
         for slider in [&self.seek, &self.loud] {
-            let (to, time) = fade(normal);
             ui.ease(&slider.root, "Opacity", to, time)?;
         }
         let (to, time) = fade(form != Form::Hidden);
@@ -621,6 +666,9 @@ impl Activity for Music {
             self.grab = Some((grab, at));
             if what == Pointer::Up {
                 self.grab = None;
+                for slider in [&self.seek, &self.loud].into_iter().chain(&self.levels) {
+                    slider.hold(ui, false)?;
+                }
                 if grab == Grab::Seek {
                     let to = at as f64 * self.track.length;
                     self.track.moved_to(to);
@@ -653,27 +701,43 @@ impl Activity for Music {
         let near = |cx: f32, cy: f32, reach: f32| (x - cx).abs() <= reach && (y - cy).abs() <= reach;
         let on = |from: f32, width: f32, cy: f32| x >= from - 8.0 && x <= from + width + 8.0 && (y - cy).abs() <= 12.0;
         if near(W / 2.0, CONTROLS_Y, 24.0) {
+            self.touch(ui, W / 2.0, CONTROLS_Y, 27.0)?;
+            pop(ui, &self.toggle.root.cast()?, 0.8)?;
+            let playing = !self.toggle.playing;
+            self.toggle.set(ui, playing)?;
+            self.guess = Some(Instant::now());
             self.command(Command::Toggle);
         } else if near(W / 2.0 - STEP, CONTROLS_Y, 24.0) {
+            self.touch(ui, W / 2.0 - STEP, CONTROLS_Y, 24.0)?;
+            self.back.play(ui)?;
+            self.way = -1.0;
             self.command(Command::Previous);
         } else if near(W / 2.0 + STEP, CONTROLS_Y, 24.0) {
+            self.touch(ui, W / 2.0 + STEP, CONTROLS_Y, 24.0)?;
+            self.next.play(ui)?;
+            self.way = 1.0;
             self.command(Command::Next);
         } else if near(OUTPUT_X, VOLUME_Y, 18.0) {
+            self.touch(ui, OUTPUT_X, VOLUME_Y, 19.0)?;
             self.outputs = self.volume.as_ref().and_then(|v| v.outputs().ok()).unwrap_or_default();
             self.outputs.truncate(MAX_ROWS);
             self.turn(ui, Page::Outputs)?;
         } else if near(OUTPUT_X, STRIP_Y, 18.0) {
+            self.touch(ui, OUTPUT_X, STRIP_Y, 19.0)?;
             self.turn(ui, Page::Sounds)?;
         } else if (y - STRIP_Y).abs() <= 18.0 {
             let at = ((x - PAD + (FACE_STEP - FACE) / 2.0) / FACE_STEP).floor();
             let player = (at >= 0.0).then(|| self.players.iter().take(MAX_FACES).nth(at as usize)).flatten();
             let Some(player) = player else { return Ok(true) };
+            self.touch(ui, PAD + FACE / 2.0 + at * FACE_STEP, STRIP_Y, 19.0)?;
             self.command(Command::Show(player.id.clone()));
         } else if on(SEEK_X, SEEK.0, TIME_Y) && self.track.seekable && self.track.length > 0.0 {
             self.grab = Some((Grab::Seek, 0.0));
+            self.seek.hold(ui, true)?;
             return self.pointer(ui, Pointer::Move, x, y);
         } else if on(LOUD_X, LOUD.0, VOLUME_Y) {
             self.grab = Some((Grab::Volume, 0.0));
+            self.loud.hold(ui, true)?;
             return self.pointer(ui, Pointer::Move, x, y);
         } else {
             // Only the song itself leads to its app, not a missed button.
