@@ -112,6 +112,21 @@ impl Gpu {
         Ok(())
     }
 
+    /// Draws the image `size` wide around `(x, y)` with rounded corners.
+    pub fn rounded(
+        &self, dc: &ID2D1DeviceContext, pixels: &[u8], side: u32, (x, y): (f32, f32), size: f32, radius: f32,
+    ) -> Result<()> {
+        unsafe {
+            let brush = dc.CreateBitmapBrush(&bitmap(dc, pixels, side)?, None, None)?;
+            brush.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            let (zoom, left, top) = (size / side as f32, x - size / 2.0, y - size / 2.0);
+            brush.SetTransform(&Matrix3x2 { m11: zoom, m22: zoom, m31: left, m32: top, ..Default::default() });
+            let rect = D2D_RECT_F { left, top, right: left + size, bottom: top + size };
+            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
+        }
+        Ok(())
+    }
+
     /// Hands cached driver memory back. Call after drawing settles.
     pub fn trim(&self) {
         unsafe { self.dxgi.Trim() }

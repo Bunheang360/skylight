@@ -2,8 +2,8 @@
 
 A lightweight, native island for the top of your Windows 11 desktop.
 
-**Status:** early development. Music and AI usage work; notifications
-from the apps you choose are next.
+**Status:** early development. Music, AI usage and notifications
+work. An installer is next.
 
 ## Use
 
@@ -22,7 +22,13 @@ Rings show how much of the 5-hour and weekly limits is used. The island also
 tells you when a session needs permission or finishes a long task. Turn on
 "Connect AI tools" in the right-click menu to start. This adds a few entries to
 the tool's own settings file, after saving a copy, and turning it off removes
-them. Prompts, code and account tokens are never read or passed on.
+them. Prompts and code are never stored or passed on, and account tokens are never
+read.
+
+## Notifications
+
+Nothing is shown until you pick apps under "Notifications from" in the
+right-click menu. The system may still show its own banner as well.
 
 ## Privacy
 

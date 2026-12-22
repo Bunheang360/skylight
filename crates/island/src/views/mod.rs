@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod music;
+pub mod notice;
 pub mod parts;
 
 use crate::ui::{Layer, Ui};

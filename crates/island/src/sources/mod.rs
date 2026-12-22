@@ -4,6 +4,7 @@ pub mod ai;
 pub mod levels;
 pub mod lyrics;
 pub mod media;
+pub mod notices;
 pub mod volume;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -17,6 +18,7 @@ pub enum Event {
     Lyrics(String, Vec<lyrics::Line>),
     /// Tool index and what changed.
     Ai(usize, ai::Update),
+    Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,
 }
