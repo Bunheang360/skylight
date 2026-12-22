@@ -6,8 +6,10 @@ use crate::launch;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
-use crate::sources::ai::{self, Limit, Limits, Phase, Update, HOOKED, LOGGED};
+use crate::sources::ai::{self, Ask, Limit, Limits, Phase, Update, HOOKED, LOGGED};
 use crate::ui::{ms, Canvas, Layer, Ui};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::UI::Composition::{AnimationIterationBehavior, SpriteVisual};
 
@@ -30,6 +32,13 @@ const MAX_LIST: usize = 4;
 const HEAD: f32 = 54.0;
 const PAGE: f32 = 256.0;
 const BODY: Style = style(14.0, 450.0, Align::Left);
+const ASK_TOP: f32 = 64.0;
+const ASK_PAGE: f32 = 108.0;
+const BUTTON: f32 = 36.0;
+/// Hand the question back to the tool's own prompt after this long.
+const PATIENCE: i64 = 60;
+/// Clicks this soon were meant for something else.
+const SETTLE: Duration = Duration::from_millis(500);
 const NEWS_X: f32 = PAD + 56.0;
 
 type Rgb = (f32, f32, f32);
@@ -184,9 +193,38 @@ impl Model {
     }
 }
 
+/// A question on screen or in line for it.
+struct Card {
+    ask: Ask,
+    since: i64,
+    /// When it came to the front.
+    shown: Option<Instant>,
+    long: f32,
+    from: f32,
+    /// The end of the text has been on screen.
+    read: bool,
+}
+
+impl Card {
+    fn page(&self) -> f32 {
+        self.long.clamp(18.0, ASK_PAGE)
+    }
+
+    fn height(&self) -> f32 {
+        ASK_TOP + self.page() + 14.0 + BUTTON + 16.0
+    }
+
+    /// Allow needs the whole text to have been shown.
+    fn can_allow(&self) -> bool {
+        self.ask.whole && self.read
+    }
+}
+
 pub struct Ai {
     model: Model,
     news: Option<News>,
+    /// Questions waiting for an answer; the first is on screen.
+    asks: VecDeque<Card>,
     /// Session whose reply is open, and how far down it is scrolled.
     reading: Option<(usize, String, f32)>,
     /// Height of the open reply and lines of the preview.
@@ -211,6 +249,7 @@ impl Ai {
         let me = Self {
             model: Model::default(),
             news: None,
+            asks: VecDeque::new(),
             reading: None,
             long: 0.0,
             preview: 0,
@@ -242,7 +281,13 @@ impl Ai {
     }
 
     pub fn apply(&mut self, ui: &Ui, tool: usize, update: Update) -> Result<Option<News>> {
+        if let Update::Activity(a) = &update {
+            self.settle(a);
+        }
         let news = self.model.apply(tool, update, ai::now());
+        if let Some(card) = self.asks.front_mut() {
+            card.shown.get_or_insert_with(Instant::now);
+        }
         self.draw(ui)?;
         Ok(news)
     }
@@ -274,9 +319,56 @@ impl Ai {
         self.model.live(ai::now())
     }
 
+    /// Puts a question on screen, or in line behind the first.
+    pub fn ask(&mut self, ui: &Ui, ask: Ask) -> Result<()> {
+        let long = ui.text.height(&ask.detail, BODY, W - PAD * 2.0)?;
+        self.asks.push_back(Card { ask, since: ai::now(), shown: None, long, from: 0.0, read: long <= ASK_PAGE });
+        self.front(ui)
+    }
+
+    pub fn has_asks(&self) -> bool {
+        !self.asks.is_empty()
+    }
+
+    /// Lets go of questions that were answered elsewhere, ran out of time or
+    /// whose window is in front. True when one left.
+    pub fn sort_asks(&mut self, ui: &Ui) -> Result<bool> {
+        let (before, now) = (self.asks.len(), ai::now());
+        self.asks.retain(|c| now - c.since < PATIENCE && c.ask.waiting() && !launch::in_front(&c.ask.pids));
+        if self.asks.len() == before {
+            return Ok(false);
+        }
+        self.front(ui)?;
+        Ok(true)
+    }
+
+    /// Leaves every question to the tool's own prompt.
+    pub fn drop_asks(&mut self) {
+        self.asks.clear();
+    }
+
+    fn front(&mut self, ui: &Ui) -> Result<()> {
+        if let Some(card) = self.asks.front_mut() {
+            card.shown.get_or_insert_with(Instant::now);
+        }
+        self.draw(ui)
+    }
+
+    /// The call was made or the turn is over, so the question is settled.
+    fn settle(&mut self, a: &ai::Activity) {
+        self.asks.retain(|c| {
+            c.ask.session != a.session
+                || (a.phase == Phase::Waiting)
+                || (a.phase == Phase::Working && a.mark.is_some() && a.mark != c.ask.mark)
+        });
+    }
+
     /// Turns the preview on screen into the whole reply. False when there is
     /// none.
     pub fn read_news(&mut self, ui: &Ui) -> Result<bool> {
+        if self.has_asks() {
+            return Ok(false);
+        }
         let Some(news) = self.news.take_if(|n| n.reply.is_some()) else { return Ok(false) };
         self.read(ui, news.tool, news.session)?;
         Ok(true)
@@ -355,6 +447,7 @@ impl Ai {
                 }
                 Ok(())
             }
+            Form::Expanded if !self.asks.is_empty() => self.rows.redraw(ui, |c| draw_ask(c, &self.asks[0], self.asks.len())),
             Form::Expanded => match &self.news {
                 Some(news) => self.banner.redraw(ui, |c| draw_news(c, news, self.preview)),
                 None if self.reading.is_some() => self.rows.redraw(ui, |c| self.draw_reply(c)),
@@ -412,11 +505,7 @@ impl Ai {
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, W - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
         let h = self.page();
         c.text.page(c.dc, reply, BODY, (PAD, HEAD, W - PAD * 2.0, h), from, &c.white(0.85)?)?;
-        if self.long > h {
-            let tall = (h * h / self.long).max(18.0);
-            let y = HEAD + (h - tall) * from / (self.long - h);
-            c.line((W - 11.0, y + 1.5), (W - 11.0, y + tall - 1.5), 3.0, &c.white(0.3)?)?;
-        }
+        thumb(c, HEAD, h, self.long, from)?;
         Ok(())
     }
 }
@@ -424,6 +513,7 @@ impl Ai {
 impl Activity for Ai {
     fn size(&self, form: Form) -> (f32, f32) {
         match form {
+            Form::Expanded if !self.asks.is_empty() => (W, self.asks[0].height()),
             Form::Expanded if self.news.as_ref().is_some_and(|n| n.reply.is_some()) => {
                 (W, 62.0 + self.preview as f32 * 19.0)
             }
@@ -447,8 +537,9 @@ impl Activity for Ai {
         let open = form == Form::Expanded;
         self.mark.show(ui, form == Form::Compact)?;
         self.ring.show(ui, form == Form::Compact)?;
-        self.rows.show(ui, open && self.news.is_none())?;
-        self.banner.show(ui, open && self.news.is_some())?;
+        let banner = self.news.is_some() && self.asks.is_empty();
+        self.rows.show(ui, open && !banner)?;
+        self.banner.show(ui, open && banner)?;
         let known = self.model.known();
         for (i, gauge) in self.gauges.iter().enumerate() {
             let on = known.contains(&i);
@@ -475,6 +566,30 @@ impl Activity for Ai {
             return Ok(false);
         }
         self.aim = None;
+        if let Some(card) = self.asks.front() {
+            let early = card.shown.is_none_or(|s| s.elapsed() < SETTLE);
+            let top = card.height() - 16.0 - BUTTON;
+            if y < ASK_TOP && x > W - PAD - 34.0 && !early {
+                // The question stays open in the terminal.
+                self.aim = Some(card.ask.pids.clone());
+                return Ok(false);
+            }
+            if early || y < top || y > top + BUTTON || !(PAD..=W - PAD).contains(&x) {
+                return Ok(true);
+            }
+            let allow = x > W / 2.0;
+            if allow && !card.can_allow() {
+                return Ok(true);
+            }
+            if let Some(card) = self.asks.pop_front() {
+                if let Some(s) = self.model.tools[0].sessions.iter_mut().find(|s| s.id == card.ask.session) {
+                    s.phase = Phase::Working;
+                }
+                card.ask.answer(allow);
+            }
+            self.front(ui)?;
+            return Ok(true);
+        }
         if self.news.is_some() {
             return Ok(false);
         }
@@ -506,6 +621,17 @@ impl Activity for Ai {
     }
 
     fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
+        if let Some(card) = self.asks.front_mut() {
+            let end = (card.long - card.page()).max(0.0);
+            let to = (card.from + by).clamp(0.0, end);
+            let moved = to != card.from;
+            card.from = to;
+            card.read |= to >= end - 1.0;
+            if moved {
+                self.draw(ui)?;
+            }
+            return Ok(moved);
+        }
         let end = (self.long - self.page()).max(0.0);
         let Some((_, _, from)) = &mut self.reading else { return Ok(false) };
         let to = (*from + by).clamp(0.0, end);
@@ -518,7 +644,7 @@ impl Activity for Ai {
     }
 
     fn open(&self) {
-        let pids = self.news.as_ref().map(|n| &n.pids).or(self.aim.as_ref()).or(self.model.top().map(|s| &s.pids));
+        let pids = self.aim.as_ref().or(self.news.as_ref().map(|n| &n.pids)).or(self.model.top().map(|s| &s.pids));
         if let Some(pids) = pids {
             launch::focus_process(pids);
         }
@@ -574,6 +700,47 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
     let shade = if old { 0.6 } else { 1.0 };
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
     c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.white(shade)?)
+}
+
+fn draw_ask(c: &Canvas, card: &Card, waiting: usize) -> Result<()> {
+    let ask = &card.ask;
+    let at = (PAD + 17.0, 34.0);
+    c.disc(at, 17.0, &c.color(ORANGE, 0.2)?);
+    tinted(c, &icons::ALERT, at, 21.0, ORANGE, 1.0)?;
+    let (x, w) = (PAD + 46.0, W - PAD * 2.0 - 46.0 - 30.0);
+    let more = if waiting > 1 { format!(" \u{b7} {} more", waiting - 1) } else { String::new() };
+    let title = format!("{} \u{b7} {}", label(0), ask.folder);
+    c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 14.0, w, 22.0), &c.white(1.0)?)?;
+    let what = format!("Wants to use {}{more}", ask.tool);
+    c.text.draw(c.dc, &what, style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
+    tinted(c, &icons::GO, (W - PAD - 8.0, 34.0), 22.0, WHITE, 0.8)?;
+    let h = card.page();
+    c.text.page(c.dc, &ask.detail, BODY, (PAD, ASK_TOP, W - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+    thumb(c, ASK_TOP, h, card.long, card.from)?;
+    let top = card.height() - 16.0 - BUTTON;
+    let wide = (W - PAD * 2.0 - 10.0) / 2.0;
+    let bold = style(15.0, 620.0, Align::Center);
+    let deny = (PAD, top, wide, BUTTON);
+    c.pill(deny, &c.white(0.16)?);
+    c.text.draw(c.dc, "Deny", bold, deny, &c.white(1.0)?)?;
+    let allow = (PAD + wide + 10.0, top, wide, BUTTON);
+    let (text, back, front) = match (card.can_allow(), ask.whole) {
+        (true, _) => ("Allow", 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
+        (_, true) => ("Scroll to allow", 0.1, c.white(0.5)?),
+        _ => ("Too long to allow", 0.1, c.white(0.5)?),
+    };
+    c.pill(allow, &c.white(back)?);
+    c.text.draw(c.dc, text, bold, allow, &front)
+}
+
+/// Scroll position of a text `long` DIPs tall in a box of height `h`.
+fn thumb(c: &Canvas, top: f32, h: f32, long: f32, from: f32) -> Result<()> {
+    if long <= h {
+        return Ok(());
+    }
+    let tall = (h * h / long).max(18.0);
+    let y = top + (h - tall) * from / (long - h);
+    c.line((W - 11.0, y + 1.5), (W - 11.0, y + tall - 1.5), 3.0, &c.white(0.3)?)
 }
 
 fn dial(c: &Canvas, at: (f32, f32), limit: Option<Limit>, name: &str, now: i64) -> Result<()> {
@@ -660,7 +827,7 @@ mod tests {
     use super::*;
 
     fn act(session: &str, phase: Phase) -> Update {
-        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![], owner: None,
+        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![], owner: None, mark: None,
             reply: (phase == Phase::Done).then(|| "ok".into()),
         })
     }

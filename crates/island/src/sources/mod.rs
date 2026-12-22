@@ -21,6 +21,8 @@ pub enum Event {
     Lyrics(String, Vec<lyrics::Line>),
     /// Tool index and what changed.
     Ai(usize, ai::Update),
+    /// A tool call waiting for the user's answer.
+    Ask(Box<ai::Ask>),
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,

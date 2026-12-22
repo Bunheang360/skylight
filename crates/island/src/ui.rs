@@ -122,6 +122,12 @@ impl Canvas<'_> {
         let area = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillEllipse(&area, brush) };
     }
+    /// Box (x, y, width, height) with fully round ends.
+    pub fn pill(&self, (x, y, w, h): (f32, f32, f32, f32), brush: &ID2D1SolidColorBrush) {
+        let rect = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        let shape = D2D1_ROUNDED_RECT { rect, radiusX: h / 2.0, radiusY: h / 2.0 };
+        unsafe { self.dc.FillRoundedRectangle(&shape, brush) };
+    }
     /// Straight line with round ends.
     pub fn line(&self, a: (f32, f32), b: (f32, f32), pen: f32, brush: &ID2D1SolidColorBrush) -> Result<()> {
         unsafe { self.dc.DrawLine(Vector2 { x: a.0, y: a.1 }, Vector2 { x: b.0, y: b.1 }, brush, pen, &self.round()?) };

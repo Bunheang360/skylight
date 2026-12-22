@@ -56,6 +56,8 @@ enum Timer {
     Rest,
     /// Clears finished AI sessions.
     Tidy,
+    /// Watches questions waiting for an answer.
+    Asks,
     /// Keeps limits and their age honest while nothing happens.
     Minute,
 }
@@ -288,6 +290,7 @@ impl App {
                 }
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
+                Event::Ask(ask) => self.ask(*ask)?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
                         m.volume_changed(&self.ui)?;
@@ -322,9 +325,36 @@ impl App {
         self.refresh()
     }
 
+    fn ask(&mut self, ask: ai::Ask) -> Result<()> {
+        // With its window in front the tool's own prompt is right there.
+        // Not keeping the question leaves the decision to that prompt.
+        if launch::in_front(&ask.pids) {
+            return Ok(());
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        view.ask(&self.ui, ask)?;
+        self.start(Timer::Asks, Duration::from_secs(1));
+        self.alert(Kind::Ai)
+    }
+
+    /// Follows questions that were answered here or elsewhere.
+    fn asked(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let changed = view.sort_asks(&self.ui)?;
+        if !view.has_asks() {
+            self.stop(Timer::Asks);
+            return self.end_alert();
+        }
+        if changed {
+            self.shown = None;
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
     fn notice(&mut self, notice: notices::Notice) -> Result<()> {
         // A permission request matters more and must stay up.
-        if self.views.ai.as_ref().is_some_and(Ai::asking) {
+        if self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks()) {
             return Ok(());
         }
         match &mut self.views.notice {
@@ -447,7 +477,12 @@ impl App {
 
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
         self.pressed = true;
+        let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
+        if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            // That was the last question.
+            return self.asked();
+        }
         self.refresh()
     }
 
@@ -543,9 +578,11 @@ impl App {
                 self.state.close();
                 self.refresh()?;
             }
+        } else if id == Timer::Asks as usize {
+            self.asked()?;
         } else if id == Timer::Alert as usize {
-            // While being read, look again shortly.
-            if self.hover {
+            // While being read or waiting for an answer, look again shortly.
+            if self.hover || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
                 self.start(Timer::Alert, Duration::from_secs(1));
             } else {
                 self.end_alert()?;
@@ -609,6 +646,9 @@ impl App {
         }
         if self.scroll.1 >= SWIPE {
             self.stop(Timer::Open);
+            if let Some(view) = &mut self.views.ai {
+                view.drop_asks();
+            }
             self.state.hide();
             self.swiped = true;
             return self.end_alert();

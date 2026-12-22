@@ -29,7 +29,13 @@ removes it again, including anything it added to other tools' settings.
 
 The bar shows the limit closest to running out for each tool. Open it for the
 5-hour and weekly limits and a list of sessions. When a session finishes, a
-preview of its reply appears. Hover to read it all. Turn on
+preview of its reply appears. Hover to read it all.
+
+When a session asks for permission, you can allow or deny it from the island or in
+the terminal, whichever you reach first. The whole command is shown, and nothing is
+ever allowed without your click. Without an answer, the terminal's prompt stays.
+
+Turn on
 "Connect AI tools" in the right-click menu to start. This adds a few entries to
 the tool's own settings file, after saving a copy, and turning it off removes
 them.
@@ -50,7 +56,8 @@ right-click menu. The system may still show its own banner as well.
 ## Privacy
 
 The reply of a finished session goes from the tool to the island on this PC only.
-It is kept in memory, never saved. Prompts and account tokens are never read or
+It is kept in memory, never saved. So do
+commands waiting for your permission. Prompts and account tokens are never
 passed on. The menu can turn reply text off, or hide the island from screen
 sharing.
 

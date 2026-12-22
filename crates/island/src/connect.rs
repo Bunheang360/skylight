@@ -66,7 +66,13 @@ fn add(all: &mut Map<String, Value>, exe: &str) -> io::Result<()> {
     let hooks = all.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or_else(odd)?;
     for event in EVENTS {
         let list = hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().ok_or_else(odd)?;
-        list.push(json!({ "hooks": [{ "type": "command", "command": exe, "args": ["event"], "async": true }] }));
+        // Only this one waits for an answer.
+        let entry = if event == "PermissionRequest" {
+            json!({ "type": "command", "command": exe, "args": ["ask"], "timeout": 90 })
+        } else {
+            json!({ "type": "command", "command": exe, "args": ["event"], "async": true })
+        };
+        list.push(json!({ "hooks": [entry] }));
     }
     // Never replace a status line the user made.
     if !all.contains_key("statusLine") {

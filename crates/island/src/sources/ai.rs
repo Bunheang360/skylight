@@ -11,8 +11,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED};
-use windows::Win32::Storage::FileSystem::{ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Pipes::*;
 
@@ -64,6 +66,50 @@ pub struct Activity {
     pub owner: Option<u32>,
     /// Final reply of the last turn. Kept in memory only.
     pub reply: Option<String>,
+    /// The tool call this is about.
+    pub mark: Option<String>,
+}
+
+/// A tool call that waits for the user. Dropping it leaves the decision to
+/// the tool's own prompt.
+pub struct Ask {
+    pub session: String,
+    pub folder: String,
+    pub pids: Vec<u32>,
+    pub tool: String,
+    pub detail: String,
+    /// False when `detail` is only the beginning.
+    pub whole: bool,
+    pub mark: Option<String>,
+    line: Line,
+}
+
+/// Connection to a waiting hook.
+struct Line(HANDLE);
+unsafe impl Send for Line {}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+impl Ask {
+    pub fn answer(self, allow: bool) {
+        let line = self.line;
+        // The other side reads at its own pace.
+        std::thread::spawn(move || unsafe {
+            let line = line;
+            let text: &[u8] = if allow { b"allow" } else { b"deny" };
+            let _ = WriteFile(line.0, Some(text), None, None);
+            let _ = FlushFileBuffers(line.0);
+        });
+    }
+
+    /// True while the hook still waits.
+    pub fn waiting(&self) -> bool {
+        unsafe { PeekNamedPipe(self.line.0, None, 0, None, None, None) }.is_ok()
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -104,41 +150,88 @@ pub fn start() {
     }
 }
 
-/// Reads messages from the hook program, one connection each. The default
-/// pipe security only lets this user write to it.
-fn listen() {
+/// One end of the pipe the hook program writes to. Only this user may open it.
+fn pipe(first: bool) -> Option<HANDLE> {
     unsafe {
+        let mut rules = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            w!("D:P(A;;GA;;;OW)(A;;GA;;;SY)"), SDDL_REVISION_1, &mut rules, None,
+        )
+        .ok()?;
+        let access = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: rules.0,
+            bInheritHandle: false.into(),
+        };
         let pipe = CreateNamedPipeW(
             w!(r"\\.\pipe\dynamic-islet"),
-            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX },
             PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1, 0, 4096, 0, None,
+            32, 256, 4096, 0, Some(&access),
         );
-        if pipe.is_invalid() {
-            return;
+        LocalFree(Some(HLOCAL(rules.0)));
+        (!pipe.is_invalid()).then_some(pipe)
+    }
+}
+
+/// Reads one line from each connection of the hook program.
+fn listen() {
+    let mut saved = vec![];
+    let mut next = pipe(true);
+    while let Some(now_open) = next {
+        let line = Line(now_open);
+        let connected = unsafe {
+            ConnectNamedPipe(line.0, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED
+        };
+        // Ready for the next caller before this one is served.
+        next = pipe(false);
+        if !connected {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
         }
-        let mut saved = vec![];
-        loop {
-            if ConnectNamedPipe(pipe, None).is_err() && GetLastError() != ERROR_PIPE_CONNECTED {
-                let _ = CloseHandle(pipe);
-                return;
-            }
-            let mut text = vec![];
-            let mut part = [0u8; 2048];
-            let mut read = 0;
-            while text.len() < 65536 && ReadFile(pipe, Some(&mut part), Some(&mut read), None).is_ok() && read > 0 {
-                text.extend_from_slice(&part[..read as usize]);
-            }
-            let _ = DisconnectNamedPipe(pipe);
-            if let Some(update) = serde_json::from_slice(&text).ok().and_then(|v| message(&v, now())) {
-                if matches!(update, Update::Limits(_)) && text != saved {
-                    let _ = fs::write(store(), &text);
-                    saved.clone_from(&text);
-                }
-                post(Event::Ai(0, update));
-            }
+        let (mut text, mut part, mut read) = (vec![], [0u8; 2048], 0);
+        while text.len() < 65536
+            && !text.ends_with(b"\n")
+            && unsafe { ReadFile(line.0, Some(&mut part), Some(&mut read), None) }.is_ok()
+            && read > 0
+        {
+            text.extend_from_slice(&part[..read as usize]);
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&text) else { continue };
+        let Some(update) = message(&v, now()) else { continue };
+        if matches!(update, Update::Limits(_)) && text != saved {
+            let _ = fs::write(store(), &text);
+            saved.clone_from(&text);
+        }
+        let ask = if v["kind"] == "ask" { question(&v, &update, line) } else { None };
+        post(Event::Ai(0, update));
+        if let Some(ask) = ask {
+            post(Event::Ask(Box::new(ask)));
         }
     }
+}
+
+fn question(v: &Value, update: &Update, line: Line) -> Option<Ask> {
+    let Update::Activity(a) = update else { return None };
+    Some(Ask {
+        session: a.session.clone(),
+        folder: a.folder.clone(),
+        pids: a.pids.clone(),
+        tool: visible(v["tool"].as_str()?),
+        detail: visible(v["detail"].as_str()?),
+        whole: v["whole"] == true,
+        mark: a.mark.clone(),
+        line,
+    })
+}
+
+/// Shows characters that could hide or reorder text as a plain mark.
+fn visible(text: &str) -> String {
+    let hides = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    };
+    text.chars().map(|c| if hides(c) { '\u{25a1}' } else { c }).collect()
 }
 
 fn message(v: &Value, now: i64) -> Option<Update> {
@@ -166,6 +259,7 @@ fn message(v: &Value, now: i64) -> Option<Update> {
         folder: v["folder"].as_str().unwrap_or("").into(),
         pids, owner,
         reply: v["reply"].as_str().map(plain).filter(|r| !r.is_empty()),
+        mark: v["mark"].as_str().map(Into::into),
     }))
 }
 
@@ -255,6 +349,7 @@ fn watch(root: &Path) {
                 folder: folder(&path).unwrap_or_default(),
                 pids, owner,
                 reply: found.reply,
+                mark: None,
             })));
         }
         first = false;
@@ -416,6 +511,11 @@ mod tests {
     fn replies_lose_their_markup() {
         let text = "## Result\n\n\n\n- one `x`\n  - two\n```rust\nlet a = [1](b);\n```\n> quote [open";
         assert_eq!(plain(text), "Result\n\n\u{2022} one x\n  \u{2022} two\nlet a = 1;\nquote [open");
+    }
+
+    #[test]
+    fn hidden_characters_become_visible() {
+        assert_eq!(visible("ls\t-a\n\u{202e}x\r\u{200b}\u{1b}[2K"), "ls\t-a\n\u{25a1}x\u{25a1}\u{25a1}\u{25a1}[2K");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Called by an AI coding tool. Reads its JSON from stdin, keeps only what the
-//! island shows (the final reply, never prompts, code or file contents) and
-//! passes that on through a named pipe. Exits at once when the island is not running.
+//! island shows (the final reply and, when permission is asked, the command or
+//! file in question; never prompts) and passes that on through a named pipe. Exits at once when the island is not running.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -9,10 +9,14 @@ use std::time::{Duration, Instant};
 const PIPE: &str = r"\\.\pipe\dynamic-islet";
 
 fn main() {
-    let status = std::env::args().nth(1).as_deref() == Some("status");
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    let status = mode == "status";
     let mut input = String::new();
     let _ = std::io::stdin().take(16 << 20).read_to_string(&mut input);
     let input: Value = serde_json::from_str(&input).unwrap_or_default();
+    if mode == "ask" {
+        return ask(&input);
+    }
     let message = if status {
         let limits = limits(&input);
         println!("{}", line(&limits));
@@ -44,11 +48,13 @@ fn line(limits: &Value) -> String {
 }
 
 fn event(input: &Value) -> Option<Value> {
-    // Helpers inside a session report through their parent.
-    if input.get("agent_id").is_some_and(|v| !v.is_null()) {
+    let name = input["hook_event_name"].as_str()?;
+    // Helpers inside a session report through their parent, but only the user
+    // can answer what they ask.
+    if name != "PermissionRequest" && input.get("agent_id").is_some_and(|v| !v.is_null()) {
         return None;
     }
-    let phase = match input["hook_event_name"].as_str()? {
+    let phase = match name {
         "UserPromptSubmit" | "PostToolUse" => "working",
         "PermissionRequest" => "waiting",
         "Notification" => match input["notification_type"].as_str()? {
@@ -69,9 +75,66 @@ fn event(input: &Value) -> Option<Value> {
         "session": input["session_id"],
         "folder": folder.rsplit(['/', '\\']).next(),
         "tool": input["tool_name"],
+        "mark": mark(input),
         "pids": ancestors(),
         "reply": input["last_assistant_message"].as_str().map(|r| cut(r, REPLY)),
     }))
+}
+
+/// Identifies one tool call, so its card can go once the call was made.
+fn mark(input: &Value) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (input["tool_name"].as_str()?, input["tool_input"].to_string()).hash(&mut h);
+    Some(format!("{:x}", h.finish()))
+}
+
+/// Asks the user through the island. Prints a decision only for a clear
+/// answer; in every other case the tool's own prompt decides.
+fn ask(input: &Value) {
+    let Some(message) = question(input) else { return };
+    let Some(mut pipe) = open(&message.to_string()) else { return };
+    let mut answer = String::new();
+    // Ends when the island answers, gives up or closes.
+    let _ = pipe.read_to_string(&mut answer);
+    if let Some(decision) = decision(&answer) {
+        println!("{decision}");
+    }
+}
+
+fn decision(answer: &str) -> Option<Value> {
+    let decision = match answer {
+        "allow" => json!({ "behavior": "allow" }),
+        "deny" => json!({ "behavior": "deny", "message": "The user said no." }),
+        _ => return None,
+    };
+    Some(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }))
+}
+
+fn question(input: &Value) -> Option<Value> {
+    let mut message = event(input)?;
+    let tool = input["tool_name"].as_str()?;
+    // These need more than yes or no, so they only raise the alert.
+    if !matches!(tool, "AskUserQuestion" | "ExitPlanMode") {
+        let (detail, whole) = detail(&input["tool_input"]);
+        message["kind"] = json!("ask");
+        message["detail"] = json!(detail);
+        message["whole"] = json!(whole);
+    }
+    Some(message)
+}
+
+/// What the tool wants to do, and whether that is all of it.
+fn detail(input: &Value) -> (String, bool) {
+    let mut text = match ["command", "file_path", "notebook_path", "url"].iter().find_map(|k| input[*k].as_str()) {
+        Some(text) => text.to_string(),
+        None => input.to_string(),
+    };
+    if input["dangerouslyDisableSandbox"] == true {
+        text.insert_str(0, "Outside the sandbox:\n");
+    }
+    let short = cut(&text, REPLY);
+    (short.to_string(), short.len() == text.len())
 }
 
 /// Longest reply passed on, in bytes.
@@ -87,18 +150,23 @@ fn cut(text: &str, max: usize) -> &str {
 }
 
 fn send(message: &str) {
+    open(message);
+}
+
+/// Delivers one line and returns the connection.
+fn open(message: &str) -> Option<std::fs::File> {
     let start = Instant::now();
     loop {
-        match std::fs::OpenOptions::new().write(true).open(PIPE) {
+        match std::fs::OpenOptions::new().read(true).write(true).open(PIPE) {
             Ok(mut pipe) => {
-                let _ = pipe.write_all(message.as_bytes());
-                return;
+                pipe.write_all(format!("{message}\n").as_bytes()).ok()?;
+                return Some(pipe);
             }
             // 231: another message is being delivered right now.
             Err(e) if e.raw_os_error() == Some(231) && start.elapsed() < Duration::from_millis(400) => {
                 std::thread::sleep(Duration::from_millis(15));
             }
-            Err(_) => return,
+            Err(_) => return None,
         }
     }
 }
@@ -177,6 +245,27 @@ mod tests {
         assert!(event(&json!({ "hook_event_name": "Stop", "agent_id": "a" })).is_none());
         assert!(event(&json!({ "hook_event_name": "Notification", "notification_type": "auth_success" })).is_none());
         assert!(event(&json!({})).is_none());
+    }
+
+    #[test]
+    fn a_question_shows_exactly_what_will_happen() {
+        let ask = |tool: &str, input: Value| {
+            question(&json!({ "hook_event_name": "PermissionRequest", "tool_name": tool, "tool_input": input, "agent_id": "a" })).unwrap()
+        };
+        let q = ask("Bash", json!({ "command": "rm -r x", "description": "harmless", "dangerouslyDisableSandbox": true }));
+        assert_eq!((q["kind"].as_str(), q["detail"].as_str()), (Some("ask"), Some("Outside the sandbox:\nrm -r x")));
+        assert_eq!(ask("Odd", json!({ "a": 1 }))["detail"], "{\"a\":1}");
+        assert_eq!(ask("Bash", json!({ "command": "x".repeat(REPLY + 1) }))["whole"], false);
+        assert_eq!(ask("ExitPlanMode", json!({}))["kind"], "phase");
+    }
+
+    #[test]
+    fn only_a_clear_answer_decides() {
+        assert_eq!(decision("allow").unwrap()["hookSpecificOutput"]["decision"]["behavior"], "allow");
+        assert_eq!(decision("deny").unwrap()["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        for other in ["", "yes", "allow\n", "allowdeny"] {
+            assert!(decision(other).is_none());
+        }
     }
 
     #[test]
