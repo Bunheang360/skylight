@@ -1,15 +1,18 @@
 //! AI tools: limits as rings, and what each session is doing.
 
+use super::mascot::{self, Mascot};
 use super::parts::tinted;
+use super::tick::Tick;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
-use crate::render::icons::{self, Icon};
+use crate::render::icons;
 use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
-use crate::sources::ai::{self, Limit, Limits, Phase, Update, HOOKED, LOGGED};
-use crate::ui::{ms, Canvas, Layer, Ui};
+use crate::sources::ai::{self, Ask, Limit, Limits, Phase, Update, HOOKED, LOGGED};
+use crate::ui::{Canvas, Layer, Ui};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use windows::core::Result;
-use windows::UI::Composition::{AnimationIterationBehavior, SpriteVisual};
 
 const PAD: f32 = 22.0;
 const ROW: f32 = 84.0;
@@ -18,14 +21,32 @@ const COMPACT: f32 = 204.0;
 const TOOLS: usize = 2;
 /// Most room one tool can need in the wide bar.
 const GAUGE: f32 = 120.0;
+/// Sizes of the figures.
+const SMALL: f32 = 18.0;
+const LARGE: f32 = 22.0;
+const HERO: f32 = 38.0;
+/// The mark stays this long before it turns into a tick.
+const TURN: u64 = 520;
 /// Older readings are dimmed.
 const OLD: i64 = 3600;
 /// Finished work stays on the island this long.
 const LINGER: i64 = 20;
 /// Work with no sign of life for this long has probably crashed.
 const LOST: i64 = 900;
-/// Only announce the end of turns that took at least this long.
-const LONG: i64 = 20;
+const LIST: f32 = 40.0;
+const MAX_LIST: usize = 4;
+/// Reply page: a bar on top, then at most this much text.
+const HEAD: f32 = 54.0;
+const PAGE: f32 = 256.0;
+const BODY: Style = style(14.0, 450.0, Align::Left);
+const ASK_TOP: f32 = 64.0;
+const ASK_PAGE: f32 = 108.0;
+const BUTTON: f32 = 36.0;
+/// Hand the question back to the tool's own prompt after this long.
+const PATIENCE: i64 = 60;
+/// Clicks this soon were meant for something else.
+const SETTLE: Duration = Duration::from_millis(500);
+const NEWS_X: f32 = PAD + 56.0;
 
 type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
@@ -38,9 +59,26 @@ struct Session {
     phase: Phase,
     folder: String,
     pids: Vec<u32>,
+    owner: Option<u32>,
+    reply: Option<String>,
     /// Start of the current turn, and the last event.
     began: i64,
     at: i64,
+}
+
+impl Session {
+    /// Phase as far as the bar is concerned: old news is no news.
+    fn current(&self, now: i64) -> Option<Phase> {
+        match self.phase {
+            Phase::Done if now - self.at >= LINGER => None,
+            Phase::Idle | Phase::Gone => None,
+            phase => Some(phase),
+        }
+    }
+
+    fn rank(&self) -> (u8, i64) {
+        (match self.phase { Phase::Waiting => 2, Phase::Working => 1, _ => 0 }, self.at)
+    }
 }
 
 #[derive(Default)]
@@ -50,17 +88,15 @@ struct Tool {
 }
 
 impl Tool {
-    /// The limit closest to running out.
-    fn tightest(&self, now: i64) -> Option<f32> {
+    /// Use of the short limit, or of the week if there is no short one.
+    fn used(&self, now: i64) -> Option<f32> {
         let l = self.limits?;
-        [l.short, l.week].into_iter().flatten().map(|l| l.now(now)).max_by(f32::total_cmp)
+        l.short.or(l.week).map(|l| l.now(now))
     }
 
     /// The session most worth showing: waiting, then working, then newest.
     fn top(&self) -> Option<&Session> {
-        self.sessions.iter().max_by_key(|s| {
-            (match s.phase { Phase::Waiting => 2, Phase::Working => 1, _ => 0 }, s.at)
-        })
+        self.sessions.iter().max_by_key(|s| s.rank())
     }
 }
 
@@ -68,9 +104,11 @@ impl Tool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct News {
     tool: usize,
-    waiting: bool,
+    pub waiting: bool,
     folder: String,
     pub pids: Vec<u32>,
+    session: String,
+    reply: Option<String>,
 }
 
 /// Everything known, without any drawing.
@@ -100,7 +138,8 @@ impl Model {
             _ => now,
         };
         let new = Session {
-            id: a.session, phase: a.phase, folder: a.folder.clone(), pids: a.pids.clone(), began, at: now,
+            id: a.session.clone(), phase: a.phase, folder: a.folder.clone(), pids: a.pids.clone(),
+            owner: a.owner, reply: a.reply.clone(), began, at: now,
         };
         match at {
             Some(i) => sessions[i] = new,
@@ -109,33 +148,54 @@ impl Model {
         let changed = before.map(|b| b.0) != Some(a.phase);
         let tell = match a.phase {
             Phase::Waiting => changed,
-            Phase::Done => changed && now - began >= LONG,
+            Phase::Done => changed,
             _ => false,
         };
-        tell.then_some(News { tool, waiting: a.phase == Phase::Waiting, folder: a.folder, pids: a.pids })
+        tell.then_some(News {
+            tool, waiting: a.phase == Phase::Waiting, folder: a.folder, pids: a.pids,
+            session: a.session, reply: a.reply,
+        })
     }
 
-    fn expire(&mut self, now: i64) {
+    /// Drops sessions that closed. `open` tells whether a process still runs.
+    fn expire(&mut self, now: i64, open: impl Fn(u32) -> bool) {
         for t in &mut self.tools {
-            t.sessions.retain(|s| match s.phase {
-                Phase::Done => now - s.at < LINGER,
-                Phase::Waiting => true,
+            t.sessions.retain(|s| match (s.owner, s.phase) {
+                (Some(owner), _) => open(owner),
+                (None, Phase::Waiting) => true,
                 _ => now - s.at < LOST,
             });
         }
     }
 
-    fn live(&self) -> bool {
-        self.tools.iter().any(|t| !t.sessions.is_empty())
+    fn live(&self, now: i64) -> bool {
+        self.tools.iter().flat_map(|t| &t.sessions).any(|s| s.current(now).is_some())
+    }
+
+    /// Sessions with their tool, most urgent first.
+    fn list(&self) -> Vec<(usize, &Session)> {
+        let tools = self.tools.iter().enumerate();
+        let mut all: Vec<_> = tools.flat_map(|(i, t)| t.sessions.iter().map(move |s| (i, s))).collect();
+        all.sort_by_key(|(_, s)| std::cmp::Reverse(s.rank()));
+        all.truncate(MAX_LIST);
+        all
+    }
+
+    fn session(&self, tool: usize, id: &str) -> Option<&Session> {
+        self.tools[tool].sessions.iter().find(|s| s.id == id)
     }
 
     fn known(&self) -> Vec<usize> {
         (0..TOOLS).filter(|i| self.tools[*i].limits.is_some() || !self.tools[*i].sessions.is_empty()).collect()
     }
 
+    /// Tool with the most urgent session.
+    fn front(&self) -> usize {
+        self.list().first().map(|l| l.0).or(self.known().first().copied()).unwrap_or(0)
+    }
+
     fn top(&self) -> Option<&Session> {
-        let order = |s: &Session| match s.phase { Phase::Waiting => 2, Phase::Working => 1, _ => 0 };
-        self.tools.iter().filter_map(Tool::top).max_by_key(|s| (order(s), s.at))
+        self.tools.iter().filter_map(Tool::top).max_by_key(|s| s.rank())
     }
 
     /// Fullest short limit, for the small ring.
@@ -145,16 +205,63 @@ impl Model {
     }
 }
 
+/// A question on screen or in line for it.
+struct Card {
+    ask: Ask,
+    since: i64,
+    /// When it came to the front.
+    shown: Option<Instant>,
+    long: f32,
+    from: f32,
+    /// The end of the text has been on screen.
+    read: bool,
+}
+
+impl Card {
+    fn page(&self) -> f32 {
+        self.long.clamp(18.0, ASK_PAGE)
+    }
+
+    fn height(&self) -> f32 {
+        ASK_TOP + self.page() + 14.0 + BUTTON + 16.0
+    }
+
+    /// Allow needs the whole text to have been shown.
+    fn can_allow(&self) -> bool {
+        self.ask.whole && self.read
+    }
+}
+
 pub struct Ai {
     model: Model,
     news: Option<News>,
+    /// Questions waiting for an answer; the first is on screen.
+    asks: VecDeque<Card>,
+    /// Session whose reply is open, and how far down it is scrolled.
+    reading: Option<(usize, String, f32)>,
+    /// Height of the open reply and lines of the preview.
+    long: f32,
+    preview: u32,
+    /// Window belonging to the pressed row.
+    aim: Option<Vec<u32>>,
     form: Form,
+    /// Usage in the bar as a number instead of a circle.
+    pub numbers: bool,
     mark: Layer,
     ring: Layer,
     rows: Layer,
     banner: Layer,
     bubble: Layer,
     gauges: [Layer; TOOLS],
+    /// Figures for the bar and pill, and for the open view.
+    small: [Mascot; TOOLS],
+    large: [Mascot; TOOLS],
+    /// Finished work: the mark turns into a tick, big in the preview.
+    hero: [Mascot; TOOLS],
+    done: Tick,
+    ticks: [Tick; TOOLS],
+    /// False when the preview still has to play that.
+    cheered: bool,
     /// Room each gauge needs for its text.
     widths: [f32; TOOLS],
 }
@@ -165,13 +272,25 @@ impl Ai {
         let me = Self {
             model: Model::default(),
             news: None,
+            asks: VecDeque::new(),
+            reading: None,
+            long: 0.0,
+            preview: 0,
+            aim: None,
             form: Form::Hidden,
+            numbers: false,
             mark: blank((PILL, PILL))?,
             ring: blank((PILL, PILL))?,
-            rows: blank((W, TOP * 2.0 + ROW * TOOLS as f32))?,
-            banner: blank((W, 84.0))?,
+            rows: blank((W, HEAD + PAGE + 40.0))?,
+            banner: blank((W, 142.0))?,
             bubble: blank((PILL, PILL))?,
             gauges: [blank((GAUGE, PILL))?, blank((GAUGE, PILL))?],
+            small: [Mascot::new(ui, main, 0, SMALL)?, Mascot::new(ui, main, 1, SMALL)?],
+            large: [Mascot::new(ui, main, 0, LARGE)?, Mascot::new(ui, main, 1, LARGE)?],
+            hero: [Mascot::new(ui, main, 0, HERO)?, Mascot::new(ui, main, 1, HERO)?],
+            done: Tick::new(ui, &main.content, HERO, true)?,
+            ticks: [Tick::new(ui, &main.content, SMALL, false)?, Tick::new(ui, &main.content, SMALL, false)?],
+            cheered: false,
             widths: [0.0; TOOLS],
         };
         let put = main.content.Children()?;
@@ -192,7 +311,13 @@ impl Ai {
     }
 
     pub fn apply(&mut self, ui: &Ui, tool: usize, update: Update) -> Result<Option<News>> {
+        if let Update::Activity(a) = &update {
+            self.settle(a);
+        }
         let news = self.model.apply(tool, update, ai::now());
+        if let Some(card) = self.asks.front_mut() {
+            card.shown.get_or_insert_with(Instant::now);
+        }
         self.draw(ui)?;
         Ok(news)
     }
@@ -210,18 +335,110 @@ impl Ai {
     }
 
     /// Shows `news` instead of the overview while the alert lasts.
+    pub fn has_news(&self) -> bool {
+        self.news.is_some() || self.has_asks()
+    }
+
     pub fn announce(&mut self, ui: &Ui, news: Option<News>) -> Result<()> {
         self.news = news;
+        self.cheered = false;
+        self.done.again();
         self.draw(ui)
     }
 
     pub fn expire(&mut self, ui: &Ui) -> Result<()> {
-        self.model.expire(ai::now());
+        self.model.expire(ai::now(), |pid| crate::sources::apps::exe(pid).is_some());
         self.draw(ui)
     }
 
     pub fn live(&self) -> bool {
-        self.model.live()
+        self.model.live(ai::now())
+    }
+
+    /// Puts a question on screen, or in line behind the first.
+    pub fn ask(&mut self, ui: &Ui, ask: Ask) -> Result<()> {
+        let long = ui.text.height(&ask.detail, BODY, W - PAD * 2.0)?;
+        self.asks.push_back(Card { ask, since: ai::now(), shown: None, long, from: 0.0, read: long <= ASK_PAGE });
+        self.front(ui)
+    }
+
+    pub fn has_asks(&self) -> bool {
+        !self.asks.is_empty()
+    }
+
+    /// Lets go of questions that were answered elsewhere, ran out of time or
+    /// whose window is in front. True when one left.
+    pub fn sort_asks(&mut self, ui: &Ui) -> Result<bool> {
+        let (before, now) = (self.asks.len(), ai::now());
+        self.asks.retain(|c| now - c.since < PATIENCE && c.ask.waiting() && !launch::in_front(&c.ask.pids));
+        if self.asks.len() == before {
+            return Ok(false);
+        }
+        self.front(ui)?;
+        Ok(true)
+    }
+
+    /// Leaves every question to the tool's own prompt.
+    pub fn drop_asks(&mut self) {
+        self.asks.clear();
+    }
+
+    fn front(&mut self, ui: &Ui) -> Result<()> {
+        if let Some(card) = self.asks.front_mut() {
+            card.shown.get_or_insert_with(Instant::now);
+        }
+        self.draw(ui)
+    }
+
+    /// The call was made or the turn is over, so the question is settled.
+    fn settle(&mut self, a: &ai::Activity) {
+        self.asks.retain(|c| {
+            c.ask.session != a.session
+                || (a.phase == Phase::Waiting)
+                || (a.phase == Phase::Working && a.mark.is_some() && a.mark != c.ask.mark)
+        });
+    }
+
+    /// Turns the preview on screen into the whole reply. False when there is
+    /// none.
+    pub fn read_news(&mut self, ui: &Ui) -> Result<bool> {
+        if self.has_asks() {
+            return Ok(false);
+        }
+        let Some(news) = self.news.take_if(|n| n.reply.is_some()) else { return Ok(false) };
+        self.read(ui, news.tool, news.session)?;
+        Ok(true)
+    }
+
+    fn read(&mut self, ui: &Ui, tool: usize, id: String) -> Result<()> {
+        let reply = self.model.session(tool, &id).and_then(|s| s.reply.as_deref());
+        self.long = ui.text.height(reply.unwrap_or(""), BODY, W - PAD * 2.0)?;
+        self.reading = Some((tool, id, 0.0));
+        self.draw(ui)
+    }
+
+    pub fn forget_replies(&mut self) {
+        self.reading = None;
+        self.news = None;
+        for s in self.model.tools.iter_mut().flat_map(|t| &mut t.sessions) {
+            s.reply = None;
+        }
+    }
+
+    /// The open reply, unless its session went away or moved on.
+    fn open_reply(&self) -> Option<(usize, &Session, &str, f32)> {
+        let (tool, id, from) = self.reading.as_ref()?;
+        let session = self.model.session(*tool, id)?;
+        Some((*tool, session, session.reply.as_deref()?, *from))
+    }
+
+    fn page(&self) -> f32 {
+        self.long.clamp(20.0, PAGE)
+    }
+
+    /// Top of the session list.
+    fn list_top(&self) -> f32 {
+        TOP + ROW * self.model.known().len() as f32
     }
 
     /// Worth opening even when no session is running.
@@ -231,24 +448,39 @@ impl Ai {
 
     fn draw(&mut self, ui: &Ui) -> Result<()> {
         let now = ai::now();
-        for i in self.model.known() {
-            self.widths[i] = gauge(ui, i, &self.model.tools[i], now)?.2;
+        if self.open_reply().is_none() {
+            self.reading = None;
         }
+        if let Some(reply) = self.news.as_ref().and_then(|n| n.reply.as_deref()) {
+            self.preview = ui.text.lines(&reply.replace("\n\n", "\n"), BODY, W - NEWS_X - PAD)?.min(3);
+        }
+        for i in self.model.known() {
+            self.widths[i] = gauge(ui, self.numbers, i, &self.model.tools[i], now)?.2;
+        }
+        self.place_mascots(ui)?;
         let middle = (PILL / 2.0, PILL / 2.0);
-        let (glyph, tint) = match self.model.top().map(|s| s.phase) {
-            Some(Phase::Waiting) => (&icons::ALERT, ORANGE),
-            Some(Phase::Done) => (&icons::CHECK, GREEN),
-            _ => (&icons::SPARK, WHITE),
+        let glyph = match self.model.top().and_then(|s| s.current(now)) {
+            Some(Phase::Waiting) => Some((&icons::ALERT, ORANGE)),
+            Some(Phase::Done) => Some((&icons::CHECK, GREEN)),
+            _ => None,
         };
+        let front = self.model.front();
         let used = self.model.fullest(now);
         match self.form {
             // Only the bubble can be on screen while hidden.
             Form::Hidden => self.bubble.redraw(ui, |c| {
                 ring(c, middle, 11.5, 2.6, used.unwrap_or(0.0))?;
-                tinted(c, glyph, middle, 14.0, tint, 1.0)
+                match glyph {
+                    Some((glyph, tint)) => tinted(c, glyph, middle, 14.0, tint, 1.0),
+                    None => mascot::draw(c, front, middle, 13.0, 1.0),
+                }
             }),
             Form::Compact => {
-                self.mark.redraw(ui, |c| tinted(c, glyph, middle, 21.0, tint, 1.0))?;
+                self.mark.redraw(ui, |c| match glyph {
+                    // The tick draws itself.
+                    Some((glyph, tint)) if tint != GREEN => tinted(c, glyph, middle, 21.0, tint, 1.0),
+                    _ => Ok(()),
+                })?;
                 self.ring.redraw(ui, |c| match used {
                     Some(used) => ring(c, middle, 9.0, 3.2, used),
                     None => Ok(()),
@@ -256,12 +488,14 @@ impl Ai {
             }
             Form::Bar(_) => {
                 for i in self.model.known() {
-                    self.gauges[i].redraw(ui, |c| draw_gauge(c, i, &self.model.tools[i], now, &gauge(ui, i, &self.model.tools[i], now)?))?;
+                    self.gauges[i].redraw(ui, |c| draw_gauge(c, i, &self.model.tools[i], now, &gauge(ui, self.numbers, i, &self.model.tools[i], now)?))?;
                 }
                 Ok(())
             }
+            Form::Expanded if !self.asks.is_empty() => self.rows.redraw(ui, |c| draw_ask(c, &self.asks[0], self.asks.len())),
             Form::Expanded => match &self.news {
-                Some(news) => self.banner.redraw(ui, |c| draw_news(c, news)),
+                Some(news) => self.banner.redraw(ui, |c| draw_news(c, news, self.preview)),
+                None if self.reading.is_some() => self.rows.redraw(ui, |c| self.draw_reply(c)),
                 None => self.rows.redraw(ui, |c| self.draw_rows(c, now)),
             },
         }
@@ -272,12 +506,11 @@ impl Ai {
             let y = TOP + row as f32 * ROW;
             let tool = &self.model.tools[i];
             let wide = W - PAD * 2.0 - 136.0;
-            c.text.draw(c.dc, &label(i), style(17.0, 620.0, Align::Left), (PAD, y + 13.0, wide, 24.0), &c.white(1.0)?)?;
+            c.text.draw(c.dc, &label(i), style(17.0, 620.0, Align::Left), (PAD + LARGE + 8.0, y + 13.0, wide - LARGE - 8.0, 24.0), &c.white(1.0)?)?;
             let (what, tint) = match tool.top() {
                 Some(s) if s.phase == Phase::Waiting => (format!("Needs you \u{b7} {}", s.folder), ORANGE),
                 Some(s) if s.phase == Phase::Working => (format!("Working \u{b7} {}", s.folder), GREEN),
-                Some(s) => (format!("Finished \u{b7} {}", s.folder), WHITE),
-                None => (age(tool.limits.map_or(0, |l| l.at), now), WHITE),
+                _ => (age(tool.limits.map_or(0, |l| l.at), now), WHITE),
             };
             let alpha = if tint == WHITE { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
@@ -289,6 +522,92 @@ impl Ai {
             dial(c, (W - PAD - 92.0, y + 34.0), limits.short, "5 h", now)?;
             dial(c, (W - PAD - 24.0, y + 34.0), limits.week, "Week", now)?;
         }
+        for (i, (tool, s)) in self.model.list().into_iter().enumerate() {
+            let y = self.list_top() + (i as f32 + 0.5) * LIST;
+            let (what, tint) = match s.phase {
+                Phase::Waiting => ("Needs you".into(), ORANGE),
+                Phase::Working => (format!("Working {}", span(now - s.began)), GREEN),
+                Phase::Done => (format!("Finished {} ago", span(now - s.at)), WHITE),
+                _ => ("Open".into(), WHITE),
+            };
+            let alpha = if tint == WHITE { 0.5 } else { 1.0 };
+            c.disc((PAD + 5.0, y), 3.5, &c.color(tint, alpha)?);
+            let (x, mid) = (PAD + 20.0, W - PAD - 150.0);
+            let name = if s.folder.is_empty() { label(tool) } else { s.folder.clone() };
+            c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0, mid - x, 22.0), &c.white(0.95)?)?;
+            c.text.draw(c.dc, &what, style(12.5, 500.0, Align::Right), (mid, y - 11.0, 126.0, 22.0), &c.color(tint, alpha)?)?;
+            let mark = if s.reply.is_some() { &icons::MORE } else { &icons::GO };
+            tinted(c, mark, (W - PAD - 8.0, y), 16.0, WHITE, 0.45)?;
+        }
+        Ok(())
+    }
+
+    fn draw_reply(&self, c: &Canvas) -> Result<()> {
+        let Some((tool, s, reply, from)) = self.open_reply() else { return Ok(()) };
+        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, WHITE, 0.8)?;
+        tinted(c, &icons::GO, (W - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
+        let title = format!("{} \u{b7} {}", label(tool), s.folder);
+        c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, W - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
+        let h = self.page();
+        c.text.page(c.dc, reply, BODY, (PAD, HEAD, W - PAD * 2.0, h), from, &c.white(0.85)?)?;
+        thumb(c, HEAD, h, self.long, from)?;
+        Ok(())
+    }
+}
+
+impl Ai {
+    fn place_mascots(&mut self, ui: &Ui) -> Result<()> {
+        let (now, form, known) = (ai::now(), self.form, self.model.known());
+        let front = self.model.front();
+        let mut x = 0.0;
+        for i in 0..TOOLS {
+            let on = known.contains(&i);
+            let tool = &self.model.tools[i];
+            let busy = tool.top().is_some_and(|s| s.phase == Phase::Working);
+            // A sign takes its place when the tool needs or finished something.
+            let phase = tool.top().and_then(|s| s.current(now));
+            let sign = phase.is_some_and(|p| p != Phase::Working);
+            let small = match form {
+                Form::Bar(from) => Some((from + 4.0 + x + 14.0, PILL / 2.0)),
+                Form::Compact if i == front => Some((left(COMPACT) + 1.0 + PILL / 2.0, PILL / 2.0)),
+                _ => None,
+            }
+            .filter(|_| on);
+            let tick = small.filter(|_| phase == Some(Phase::Done));
+            if let Some(at) = tick {
+                self.ticks[i].place(ui, at)?;
+            }
+            self.ticks[i].show(ui, tick.is_some(), 120)?;
+            let small = small.filter(|_| !sign);
+            if let Some(at) = small {
+                self.small[i].place(ui, at)?;
+            }
+            self.small[i].dim(!busy && tool.limits.is_none_or(|l| now - l.at > OLD))?;
+            self.small[i].layer.show(ui, small.is_some())?;
+            self.small[i].work(ui, small.is_some() && busy)?;
+            let list = form == Form::Expanded && self.news.is_none() && self.asks.is_empty() && self.reading.is_none();
+            let row = known.iter().position(|k| *k == i).filter(|_| list);
+            if let Some(row) = row {
+                self.large[i].place(ui, (left(W) + PAD + LARGE / 2.0, TOP + row as f32 * ROW + 25.0))?;
+            }
+            self.large[i].layer.show(ui, row.is_some())?;
+            self.large[i].work(ui, row.is_some() && busy)?;
+            x += if on { self.widths[i] } else { 0.0 };
+        }
+        let news = self.news.as_ref().filter(|n| form == Form::Expanded && self.asks.is_empty() && !n.waiting);
+        let place = news.map(|n| (n.tool, (left(W) + PAD + 21.0, news_y(n))));
+        for i in 0..TOOLS {
+            self.hero[i].layer.show(ui, place.is_some_and(|p| p.0 == i))?;
+        }
+        if let Some((tool, at)) = place {
+            if !self.cheered {
+                self.cheered = true;
+                self.hero[tool].place(ui, at)?;
+                self.hero[tool].leave(ui, TURN)?;
+                self.done.place(ui, at)?;
+            }
+        }
+        self.done.show(ui, place.is_some(), TURN + 120)?;
         Ok(())
     }
 }
@@ -296,8 +615,16 @@ impl Ai {
 impl Activity for Ai {
     fn size(&self, form: Form) -> (f32, f32) {
         match form {
+            Form::Expanded if !self.asks.is_empty() => (W, self.asks[0].height()),
+            Form::Expanded if self.news.as_ref().is_some_and(|n| n.reply.is_some()) => {
+                (W, 62.0 + self.preview as f32 * 19.0)
+            }
             Form::Expanded if self.news.is_some() => (W, 84.0),
-            Form::Expanded => (W, TOP * 2.0 + ROW * self.model.known().len().max(1) as f32),
+            Form::Expanded if self.open_reply().is_some() => (W, HEAD + self.page() + 20.0),
+            Form::Expanded => {
+                let list = self.model.list().len() as f32 * LIST;
+                (W, self.list_top().max(TOP + ROW) + list + if list > 0.0 { 12.0 } else { TOP })
+            }
             Form::Bar(_) => (10.0 + self.model.known().iter().map(|i| self.widths[*i]).sum::<f32>(), PILL),
             _ => (COMPACT, PILL),
         }
@@ -305,12 +632,16 @@ impl Activity for Ai {
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
         self.form = form;
+        if form != Form::Expanded {
+            self.reading = None;
+        }
         self.draw(ui)?;
         let open = form == Form::Expanded;
         self.mark.show(ui, form == Form::Compact)?;
         self.ring.show(ui, form == Form::Compact)?;
-        self.rows.show(ui, open && self.news.is_none())?;
-        self.banner.show(ui, open && self.news.is_some())?;
+        let banner = self.news.is_some() && self.asks.is_empty();
+        self.rows.show(ui, open && !banner)?;
+        self.banner.show(ui, open && banner)?;
         let known = self.model.known();
         for (i, gauge) in self.gauges.iter().enumerate() {
             let on = known.contains(&i);
@@ -321,73 +652,206 @@ impl Activity for Ai {
             };
             gauge.show(ui, on)?;
             gauge.visual.SetOffset(ui.v3((x + 4.0 + before, 0.0)))?;
-            let busy = self.model.tools[i].top().is_some_and(|s| s.phase == Phase::Working);
-            breathe(ui, &gauge.visual, busy && on && ui.motion)?;
         }
-        let working = self.model.top().is_some_and(|s| s.phase == Phase::Working);
-        breathe(ui, &self.mark.visual, form == Form::Compact && working && ui.motion)
+        Ok(())
     }
 
     fn bubble(&self) -> &Layer {
         &self.bubble
     }
 
-    fn pointer(&mut self, _: &Ui, _: Pointer, _: f32, _: f32) -> Result<bool> {
-        Ok(false)
+    fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
+        if what != Pointer::Down {
+            return Ok(false);
+        }
+        self.aim = None;
+        if let Some(card) = self.asks.front() {
+            let early = card.shown.is_none_or(|s| s.elapsed() < SETTLE);
+            let top = card.height() - 16.0 - BUTTON;
+            if y < ASK_TOP && x > W - PAD - 34.0 && !early {
+                // The question stays open in the terminal.
+                self.aim = Some(card.ask.pids.clone());
+                return Ok(false);
+            }
+            if early || y < top || y > top + BUTTON || !(PAD..=W - PAD).contains(&x) {
+                return Ok(true);
+            }
+            let allow = x > W / 2.0;
+            if allow && !card.can_allow() {
+                return Ok(true);
+            }
+            if let Some(card) = self.asks.pop_front() {
+                if let Some(s) = self.model.tools[0].sessions.iter_mut().find(|s| s.id == card.ask.session) {
+                    s.phase = Phase::Working;
+                }
+                card.ask.answer(allow);
+            }
+            self.front(ui)?;
+            return Ok(true);
+        }
+        if self.news.is_some() {
+            return Ok(false);
+        }
+        if let Some((_, s, ..)) = self.open_reply() {
+            if y < HEAD && x < W / 2.0 {
+                self.reading = None;
+                self.draw(ui)?;
+                return Ok(true);
+            }
+            // The arrow opens the window; the text itself does nothing.
+            self.aim = Some(s.pids.clone());
+            return Ok(y >= HEAD);
+        }
+        let row = ((y - self.list_top()) / LIST).floor();
+        let list = self.model.list();
+        let picked = (row >= 0.0).then(|| list.get(row as usize)).flatten();
+        let picked = picked.map(|(tool, s)| (*tool, s.id.clone(), s.pids.clone(), s.reply.is_some()));
+        match picked {
+            Some((tool, id, _, true)) => {
+                self.read(ui, tool, id)?;
+                Ok(true)
+            }
+            Some((_, _, pids, false)) => {
+                self.aim = Some(pids);
+                Ok(false)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
+        if let Some(card) = self.asks.front_mut() {
+            let end = (card.long - card.page()).max(0.0);
+            let to = (card.from + by).clamp(0.0, end);
+            let moved = to != card.from;
+            card.from = to;
+            card.read |= to >= end - 1.0;
+            if moved {
+                self.draw(ui)?;
+            }
+            return Ok(moved);
+        }
+        let end = (self.long - self.page()).max(0.0);
+        let Some((_, _, from)) = &mut self.reading else { return Ok(false) };
+        let to = (*from + by).clamp(0.0, end);
+        if to == *from {
+            return Ok(false);
+        }
+        *from = to;
+        self.draw(ui)?;
+        Ok(true)
     }
 
     fn open(&self) {
-        let pids = self.news.as_ref().map(|n| &n.pids).or(self.model.top().map(|s| &s.pids));
+        let pids = self.aim.as_ref().or(self.news.as_ref().map(|n| &n.pids)).or(self.model.top().map(|s| &s.pids));
         if let Some(pids) = pids {
             launch::focus_process(pids);
         }
     }
 }
 
-fn draw_news(c: &Canvas, news: &News) -> Result<()> {
-    let (glyph, tint, title): (&Icon, _, _) = if news.waiting {
-        (&icons::ALERT, ORANGE, "needs your permission")
-    } else {
-        (&icons::CHECK, GREEN, "finished")
-    };
-    let brush = c.color(tint, 0.2)?;
-    let at = (PAD + 21.0, 42.0);
-    c.disc(at, 21.0, &brush);
-    tinted(c, glyph, at, 24.0, tint, 1.0)?;
-    let (x, w) = (PAD + 56.0, W - PAD * 2.0 - 56.0);
+/// Height of the sign beside a piece of news.
+fn news_y(news: &News) -> f32 {
+    if news.reply.is_some() { 38.0 } else { 42.0 }
+}
+
+fn draw_news(c: &Canvas, news: &News, lines: u32) -> Result<()> {
+    let title = if news.waiting { "needs your permission" } else { "finished" };
+    if news.waiting {
+        let at = (PAD + 21.0, news_y(news));
+        c.disc(at, 21.0, &c.color(ORANGE, 0.2)?);
+        tinted(c, &icons::ALERT, at, 24.0, ORANGE, 1.0)?;
+    }
+    let (x, w) = (NEWS_X, W - NEWS_X - PAD);
+    if let Some(reply) = &news.reply {
+        let title = format!("{} \u{b7} {}", label(news.tool), news.folder);
+        c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 16.0, w, 24.0), &c.white(1.0)?)?;
+        return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, 41.0, w, lines as f32 * 19.0), &c.white(0.7)?);
+    }
     let title = format!("{} {title}", label(news.tool));
     c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
     c.text.draw(c.dc, &news.folder, style(14.0, 450.0, Align::Left), (x, 42.0, w, 20.0), &c.white(0.6)?)
 }
 
+/// Radius of the circle in the bar.
+const DIAL: f32 = 7.5;
 const GAUGE_NAME: Style = style(12.0, 500.0, Align::Left);
 const GAUGE_NUMBER: Style = style(12.5, 640.0, Align::Left);
 
 /// Percentage text, where it starts, and the width of the whole gauge.
-fn gauge(ui: &Ui, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
-    let number = tool.tightest(now).map_or("\u{2013}".into(), |u| format!("{:.0}%", u * 100.0));
+fn gauge(ui: &Ui, numbers: bool, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
+    let number = match (numbers, tool.used(now)) {
+        (false, _) => String::new(),
+        (_, None) => "\u{2013}".into(),
+        (_, Some(u)) => format!("{:.0}%", u * 100.0),
+    };
     let x = 27.0 + ui.text.width(&label(i), GAUGE_NAME)?.ceil() + 4.5;
-    let wide = x + ui.text.width(&number, GAUGE_NUMBER)?.ceil() + 10.0;
+    let wide = x + if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
     Ok((number, x, wide.min(GAUGE)))
 }
 
 /// Ring, short name and percentage.
 fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(String, f32, f32)) -> Result<()> {
     let at = (14.0, PILL / 2.0);
-    let used = tool.tightest(now);
-    let phase = tool.top().map(|s| s.phase);
+    let used = tool.used(now);
+    let phase = tool.top().and_then(|s| s.current(now));
     let old = phase.is_none() && tool.limits.is_none_or(|l| now - l.at > OLD);
     match phase {
         Some(Phase::Waiting) => {
             c.disc(at, 8.5, &c.color(ORANGE, 0.25)?);
             tinted(c, &icons::ALERT, at, 15.0, ORANGE, 1.0)?;
         }
-        Some(Phase::Done) => tinted(c, &icons::CHECK, at, 18.0, GREEN, 1.0)?,
-        _ => ring(c, at, 7.0, 2.8, used.unwrap_or(0.0))?,
+        // The mark and the tick are layers of their own.
+        _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
+    if number.is_empty() {
+        ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
+    }
+    let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
-    c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.white(shade)?)
+    c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
+}
+
+fn draw_ask(c: &Canvas, card: &Card, waiting: usize) -> Result<()> {
+    let ask = &card.ask;
+    let at = (PAD + 17.0, 34.0);
+    c.disc(at, 17.0, &c.color(ORANGE, 0.2)?);
+    tinted(c, &icons::ALERT, at, 21.0, ORANGE, 1.0)?;
+    let (x, w) = (PAD + 46.0, W - PAD * 2.0 - 46.0 - 30.0);
+    let more = if waiting > 1 { format!(" \u{b7} {} more", waiting - 1) } else { String::new() };
+    let title = format!("{} \u{b7} {}", label(0), ask.folder);
+    c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 14.0, w, 22.0), &c.white(1.0)?)?;
+    let what = format!("Wants to use {}{more}", ask.tool);
+    c.text.draw(c.dc, &what, style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
+    tinted(c, &icons::GO, (W - PAD - 8.0, 34.0), 22.0, WHITE, 0.8)?;
+    let h = card.page();
+    c.text.page(c.dc, &ask.detail, BODY, (PAD, ASK_TOP, W - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+    thumb(c, ASK_TOP, h, card.long, card.from)?;
+    let top = card.height() - 16.0 - BUTTON;
+    let wide = (W - PAD * 2.0 - 10.0) / 2.0;
+    let bold = style(15.0, 620.0, Align::Center);
+    let deny = (PAD, top, wide, BUTTON);
+    c.pill(deny, &c.white(0.16)?);
+    c.text.draw(c.dc, "Deny", bold, deny, &c.white(1.0)?)?;
+    let allow = (PAD + wide + 10.0, top, wide, BUTTON);
+    let (text, back, front) = match (card.can_allow(), ask.whole) {
+        (true, _) => ("Allow", 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
+        (_, true) => ("Scroll to allow", 0.1, c.white(0.5)?),
+        _ => ("Too long to allow", 0.1, c.white(0.5)?),
+    };
+    c.pill(allow, &c.white(back)?);
+    c.text.draw(c.dc, text, bold, allow, &front)
+}
+
+/// Scroll position of a text `long` DIPs tall in a box of height `h`.
+fn thumb(c: &Canvas, top: f32, h: f32, long: f32, from: f32) -> Result<()> {
+    if long <= h {
+        return Ok(());
+    }
+    let tall = (h * h / long).max(18.0);
+    let y = top + (h - tall) * from / (long - h);
+    c.line((W - 11.0, y + 1.5), (W - 11.0, y + tall - 1.5), 3.0, &c.white(0.3)?)
 }
 
 fn dial(c: &Canvas, at: (f32, f32), limit: Option<Limit>, name: &str, now: i64) -> Result<()> {
@@ -398,30 +862,30 @@ fn dial(c: &Canvas, at: (f32, f32), limit: Option<Limit>, name: &str, now: i64) 
     c.text.draw(c.dc, name, style(11.0, 550.0, Align::Center), (at.0 - 30.0, at.1 + 25.0, 60.0, 16.0), &c.white(0.5)?)
 }
 
-fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<()> {
-    let tint = if used >= 0.9 { RED } else if used >= 0.7 { ORANGE } else { GREEN };
-    c.arc(at, radius, pen, 1.0, &c.color(tint, 0.25)?)?;
-    if used > 0.005 { c.arc(at, radius, pen, used, &c.color(tint, 1.0)?) } else { Ok(()) }
+/// Colour for how full a limit is.
+fn strain(used: f32) -> Rgb {
+    if used >= 0.9 { RED } else if used >= 0.7 { ORANGE } else { GREEN }
 }
 
-/// Slow pulse run entirely by the compositor.
-fn breathe(ui: &Ui, on: &SpriteVisual, yes: bool) -> Result<()> {
-    if !yes {
-        return Ok(());
-    }
-    let a = ui.c.CreateScalarKeyFrameAnimation()?;
-    a.InsertKeyFrame(0.0, 1.0)?;
-    a.InsertKeyFrame(0.5, 0.35)?;
-    a.InsertKeyFrame(1.0, 1.0)?;
-    a.SetDuration(ms(1900))?;
-    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-    on.StartAnimation(&"Opacity".into(), &a)
+fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<()> {
+    let tint = strain(used);
+    c.arc(at, radius, pen, 1.0, &c.color(tint, 0.25)?)?;
+    if used > 0.005 { c.arc(at, radius, pen, used, &c.color(tint, 1.0)?) } else { Ok(()) }
 }
 
 /// Tool name as the user knows it, taken from its own folder.
 fn label(tool: usize) -> String {
     let name = [HOOKED, LOGGED][tool].trim_start_matches('.');
     name[..1].to_uppercase() + &name[1..]
+}
+
+/// Short length of time, such as "45 s" or "2 h".
+fn span(seconds: i64) -> String {
+    match seconds.max(0) {
+        s @ 0..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
 }
 
 fn age(at: i64, now: i64) -> String {
@@ -465,33 +929,49 @@ mod tests {
     use super::*;
 
     fn act(session: &str, phase: Phase) -> Update {
-        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![] })
+        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![], owner: None, mark: None,
+            reply: (phase == Phase::Done).then(|| "ok".into()),
+        })
     }
 
     #[test]
-    fn announces_waiting_once_and_only_long_turns() {
+    fn announces_waiting_once_and_every_finished_turn() {
         let mut m = Model::default();
         assert_eq!(m.apply(0, act("a", Phase::Working), 0), None);
         assert!(m.apply(0, act("a", Phase::Waiting), 5).unwrap().waiting);
         assert_eq!(m.apply(0, act("a", Phase::Waiting), 6), None);
         m.apply(0, act("a", Phase::Working), 7);
         assert!(!m.apply(0, act("a", Phase::Done), 30).unwrap().waiting);
-        m.apply(0, act("a", Phase::Working), 31);
         assert_eq!(m.apply(0, act("a", Phase::Done), 33), None);
+        // A new turn makes the old reply go away.
+        assert_eq!(m.session(0, "a").unwrap().reply.as_deref(), Some("ok"));
+        m.apply(0, act("a", Phase::Working), 34);
+        assert_eq!(m.session(0, "a").unwrap().reply, None);
+        assert_eq!(m.apply(1, act("b", Phase::Idle), 35), None);
     }
 
     #[test]
-    fn sessions_leave_when_done_gone_or_lost() {
+    fn sessions_stay_listed_until_they_close() {
         let mut m = Model::default();
-        m.apply(0, act("a", Phase::Done), 0);
-        m.apply(0, act("b", Phase::Working), 0);
+        let owned = |id: &str, phase, owner| match act(id, phase) {
+            Update::Activity(a) => Update::Activity(ai::Activity { owner: Some(owner), ..a }),
+            u => u,
+        };
+        m.apply(0, owned("a", Phase::Done, 1), 0);
+        m.apply(0, owned("b", Phase::Working, 2), 0);
         m.apply(1, act("c", Phase::Waiting), 0);
-        m.expire(LINGER);
-        assert_eq!(m.top().unwrap().id, "c");
+        let ids = |m: &Model| m.list().iter().map(|(_, s)| s.id.clone()).collect::<Vec<_>>();
+        m.expire(LOST * 9, |_| true);
+        assert_eq!(ids(&m), ["c", "b", "a"]);
+        m.expire(LOST * 9, |pid| pid != 2);
         m.apply(1, act("c", Phase::Gone), 21);
-        assert_eq!(m.top().unwrap().id, "b");
-        m.expire(LOST);
-        assert!(!m.live());
+        assert_eq!(ids(&m), ["a"]);
+        // Finished long ago: listed, but the bar is calm.
+        assert!(m.live(LINGER - 1) && !m.live(LINGER));
+        // Without a known process, silence ends it.
+        m.apply(1, act("d", Phase::Idle), 0);
+        m.expire(LOST, |_| true);
+        assert_eq!(ids(&m), ["a"]);
     }
 
     #[test]
@@ -506,11 +986,11 @@ mod tests {
     }
 
     #[test]
-    fn gauge_shows_the_limit_closest_to_running_out() {
+    fn gauge_follows_the_short_limit() {
         let limit = |used, resets| Some(Limit { used, resets });
         let t = Tool { limits: Some(Limits { short: limit(0.9, 50), week: limit(0.4, 500), at: 0 }), sessions: vec![] };
-        assert_eq!((t.tightest(10), t.tightest(60)), (Some(0.9), Some(0.4)));
-        assert_eq!(Tool::default().tightest(0), None);
+        assert_eq!((t.used(10), t.used(60)), (Some(0.9), Some(0.0)));
+        assert_eq!(Tool::default().used(0), None);
     }
 
     #[test]

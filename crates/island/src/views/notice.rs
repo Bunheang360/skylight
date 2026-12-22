@@ -8,6 +8,7 @@ use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::notices::Notice as Data;
 use crate::ui::{Layer, Ui};
+use std::time::{Duration, Instant};
 use windows::core::Result;
 
 const PAD: f32 = 22.0;
@@ -16,9 +17,14 @@ const TALL: f32 = 104.0;
 const TEXT_X: f32 = PAD + ICON + 14.0;
 const TEXT_W: f32 = W - TEXT_X - PAD;
 const LINE: f32 = 19.0;
+/// Messages this close together share one preview.
+const TOGETHER: Duration = Duration::from_secs(300);
 
 pub struct Notice {
     data: Data,
+    /// Messages in a row with the same sender, and when the last came.
+    count: u32,
+    at: Instant,
     lines: u32,
     card: Layer,
     bubble: Layer,
@@ -29,12 +35,15 @@ impl Notice {
         let card = ui.layer((W, TALL), |_| Ok(()))?;
         card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
         main.content.Children()?.InsertAtTop(&card.visual)?;
-        let mut me = Self { data, lines: 1, card, bubble: ui.layer((PILL, PILL), |_| Ok(()))? };
+        let mut me = Self { data, count: 1, at: Instant::now(), lines: 1, card, bubble: ui.layer((PILL, PILL), |_| Ok(()))? };
         me.draw(ui)?;
         Ok(me)
     }
 
     pub fn replace(&mut self, ui: &Ui, data: Data) -> Result<()> {
+        let same = data.id == self.data.id && data.title == self.data.title;
+        self.count = if same && self.at.elapsed() < TOGETHER { self.count + 1 } else { 1 };
+        self.at = Instant::now();
         self.data = data;
         self.draw(ui)
     }
@@ -43,7 +52,7 @@ impl Notice {
         let d = &self.data;
         let body = style(14.0, 450.0, Align::Left);
         self.lines = if d.body.is_empty() { 0 } else { ui.text.lines(&d.body, body, TEXT_W)?.min(2) };
-        let (height, lines) = (self.height(), self.lines);
+        let (height, lines, count) = (self.height(), self.lines, self.count);
         self.card.redraw(ui, |c| {
             let middle = (PAD + ICON / 2.0, height / 2.0);
             match &d.icon {
@@ -52,7 +61,12 @@ impl Notice {
             }
             let top = (height - 22.0 - lines as f32 * LINE) / 2.0;
             let title = style(16.0, 620.0, Align::Left);
-            c.text.draw(c.dc, &d.title, title, (TEXT_X, top, TEXT_W, 22.0), &c.white(1.0)?)?;
+            let more = if count > 1 { 64.0 } else { 0.0 };
+            c.text.draw(c.dc, &d.title, title, (TEXT_X, top, TEXT_W - more, 22.0), &c.white(1.0)?)?;
+            if count > 1 {
+                let area = (W - PAD - more, top, more, 22.0);
+                c.text.draw(c.dc, &format!("{count} new"), style(13.0, 560.0, Align::Right), area, &c.white(0.5)?)?;
+            }
             let area = (TEXT_X, top + 22.0, TEXT_W, lines as f32 * LINE);
             if lines > 0 { c.text.wrap(c.dc, &d.body, body, area, &c.white(0.65)?) } else { Ok(()) }
         })

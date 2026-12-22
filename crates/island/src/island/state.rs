@@ -6,6 +6,14 @@ pub enum Kind {
     Music,
     Ai,
     Notice,
+    /// An app using the microphone.
+    Call,
+    /// A build or test.
+    Run,
+    /// The focus timer.
+    Focus,
+    /// Settings.
+    Menu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +171,17 @@ impl State {
         self.alert = Some(kind);
     }
 
+    /// Opens `kind`, wherever it is now.
+    pub fn open(&mut self, kind: Kind) {
+        self.hidden = false;
+        self.expanded = Some(kind);
+    }
+
+    /// Keeps what an alert shows open, as if the user had opened it.
+    pub fn adopt(&mut self) {
+        self.expanded = self.alert.take().or(self.expanded);
+    }
+
     pub fn alert_over(&mut self) {
         self.alert = None;
     }
@@ -233,6 +252,17 @@ mod tests {
     }
 
     #[test]
+    fn adopted_alert_stays_until_closed() {
+        let mut s = with(&[Music]);
+        s.alert(Ai);
+        s.adopt();
+        s.alert_over();
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.close();
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+    }
+
+    #[test]
     fn ready_activity_opens_on_request_only() {
         let mut s = State::default();
         s.set_ready(Ai, true);
@@ -266,6 +296,20 @@ mod tests {
         assert_eq!(s.view(), View::Bar { music: true, ai: true, bubble: None });
         s.expand(None);
         assert_eq!(s.view(), View::Expanded(Music));
+    }
+
+    #[test]
+    fn builds_and_timers_live_in_the_bubble() {
+        let mut s = State { wide: true, ..Default::default() };
+        s.set_ready(Focus, true);
+        s.set_live(Music, true);
+        s.set_live(Focus, true);
+        assert_eq!(s.view(), View::Bar { music: true, ai: false, bubble: Some(Focus) });
+        s.set_live(Run, true);
+        assert_eq!(s.view(), View::Bar { music: true, ai: false, bubble: Some(Run) });
+        s.expand(Some(Run));
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Focus));
     }
 
     #[test]

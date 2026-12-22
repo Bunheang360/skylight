@@ -9,15 +9,27 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Canvas in DIPs. Large enough for the biggest view plus spring overshoot.
-pub const CANVAS: (f32, f32) = (640.0, 400.0);
+pub const CANVAS: (f32, f32) = (820.0, 400.0);
 const TOP: f32 = 8.0;
 /// Sent by the shell when a fullscreen app opens or closes.
 pub const WM_SHELL: u32 = WM_USER + 1;
+
+/// Tallest an island may get: down to the taskbar, with some air.
+pub fn tallest(scale: f32) -> f32 {
+    let mut area = RECT::default();
+    let read = unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
+    };
+    let bottom = if read.is_ok() && area.bottom > 0 { area.bottom as f32 / scale } else { 640.0 };
+    (bottom - TOP - 24.0).max(CANVAS.1 - 40.0)
+}
 
 pub struct Windows {
     pub visual: HWND,
     pub input: HWND,
     pub scale: f32,
+    /// Height of the canvas now, in DIPs. Grows only for a tall view.
+    pub room: f32,
 }
 
 impl Windows {
@@ -49,7 +61,7 @@ impl Windows {
             // Alpha 1 is invisible but still receives the mouse.
             SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
 
-            let me = Self { visual, input, scale: GetDpiForWindow(visual) as f32 / 96.0 };
+            let me = Self { visual, input, scale: GetDpiForWindow(visual) as f32 / 96.0, room: CANVAS.1 };
             me.join();
             me.place()?;
             me.show(true);
@@ -79,7 +91,7 @@ impl Windows {
 
     /// Puts the canvas at the top centre of the main display.
     pub fn place(&self) -> Result<()> {
-        let (w, h) = (self.px(CANVAS.0), self.px(CANVAS.1));
+        let (w, h) = (self.px(CANVAS.0), self.px(self.room));
         unsafe {
             SetWindowPos(
                 self.visual, Some(HWND_TOPMOST), self.origin(), self.px(TOP), w, h, SWP_NOACTIVATE,
@@ -99,6 +111,12 @@ impl Windows {
                 SWP_NOACTIVATE,
             )
         }
+    }
+
+    /// Leaves the island out of screenshots and screen sharing.
+    pub fn private(&self, on: bool) {
+        let what = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        let _ = unsafe { SetWindowDisplayAffinity(self.visual, what) };
     }
 
     pub fn show(&self, show: bool) {
