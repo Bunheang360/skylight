@@ -35,6 +35,8 @@ use windows::UI::Composition::Compositor;
 pub const AGAIN: &str = "--again";
 const IDLE: (f32, f32) = (126.0, PILL);
 const GAP: f32 = 8.0;
+/// Canvas below the island, for springs that overshoot.
+const SPARE: f32 = 40.0;
 /// Pause before opening, so passing over does not count.
 const OPEN: Duration = Duration::from_millis(110);
 /// Pause before closing, so slipping off the edge does not count.
@@ -307,6 +309,11 @@ impl App {
         let wide = if open { size.0.max(self.rested) } else { size.0 };
         let grow = if self.hover && !open { 6.0 } else { 0.0 };
         let drawn = if size.1 > 0.0 { (wide + grow, size.1 + grow / 2.0) } else { size };
+        if size.1 + SPARE > self.windows.room {
+            self.make_room(size.1 + SPARE)?;
+        } else if size.1 != self.drawn.2 && self.windows.room > CANVAS.1 {
+            self.start(Timer::Trim, Duration::from_secs(3));
+        }
         self.main.morph(&self.ui, drawn)?;
         let middle = CANVAS.0 / 2.0;
         let out = matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
@@ -322,6 +329,13 @@ impl App {
         self.drawn = (left(wide), end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.fit()
+    }
+
+    /// Height of the canvas. The large one costs memory, so it is never kept.
+    fn make_room(&mut self, height: f32) -> Result<()> {
+        self.windows.room = height;
+        self.main.reach(&self.ui, (CANVAS.0, height))?;
+        self.windows.place()
     }
 
     fn fit(&self) -> Result<()> {
@@ -768,7 +782,7 @@ impl App {
             self.state.set_live(Kind::Music, false);
             return self.refresh();
         };
-        let (playing, key) = (track.playing, lyrics_key(&track));
+        let (playing, key, public) = (track.playing, lyrics_key(&track), track.public);
         let known = self.views.music.as_ref().is_some_and(|m| lyrics_key(m.track()) == key);
         if self.config.lyrics && track.public && !known && track.length > 0.0 && !track.artist.is_empty() {
             lyrics::find(key, track.title.clone(), track.artist.clone(), track.length);
@@ -782,6 +796,10 @@ impl App {
             }
         }
         if let Some(m) = &mut self.views.music {
+            if !known && !(self.config.lyrics && public) {
+                // Nothing was looked up, so nothing will arrive.
+                m.set_lyrics(&self.ui, vec![])?;
+            }
             m.set_players(&self.ui, players)?;
         }
         if playing {
@@ -966,11 +984,21 @@ impl App {
                     menu.remove(&self.main)?;
                 }
             }
+            if let Some(m) = &mut self.views.music {
+                m.trim()?;
+            }
+            if self.drawn.2 + SPARE <= CANVAS.1 && self.windows.room > CANVAS.1 {
+                self.make_room(CANVAS.1)?;
+            }
             self.ui.gpu.trim();
         } else if id == Timer::Tick as usize {
             self.stop(Timer::Tick);
             if let Some(m) = &mut self.views.music {
+                let before = m.size(Form::Expanded);
                 m.tick(&self.ui)?;
+                if m.size(Form::Expanded) != before {
+                    return self.refresh();
+                }
             }
             self.follow_music();
         } else if id == Timer::Rest as usize {

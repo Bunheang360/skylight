@@ -65,6 +65,12 @@ impl Shape {
         Ok(Self { geometry, place, root, content, pinned })
     }
 
+    /// Makes room for a taller or shorter canvas.
+    pub fn reach(&self, ui: &Ui, canvas: (f32, f32)) -> Result<()> {
+        self.root.SetSize(ui.v2(canvas))?;
+        self.content.SetSize(ui.v2(canvas))
+    }
+
     pub fn morph(&self, ui: &Ui, size: (f32, f32)) -> Result<()> {
         ui.spring_v2(&self.geometry, "Size", ui.v2(size))
     }

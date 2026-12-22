@@ -58,6 +58,14 @@ pub const MORE: Icon = Icon { fill: "", line: "M9.4 5.6 L15.8 12 L9.4 18.4", pen
 pub const GO: Icon = Icon {
     fill: "", line: "M7 17 L17 7 M9 7 L17 7 L17 15", pen: (0.0, 2.2),
 };
+/// Speech bubble with quotation marks, for lyrics.
+pub const QUOTE: Icon = Icon {
+    fill: "M7.9 8.4 L10.6 8.4 L10.6 10.9 C10.6 12.3 9.8 13.2 8.5 13.5 L8.5 12.4 C9.1 12.1 9.3 11.7 9.3 11.1 L7.9 11.1 Z \
+           M13.4 8.4 L16.1 8.4 L16.1 10.9 C16.1 12.3 15.3 13.2 14 13.5 L14 12.4 C14.6 12.1 14.8 11.7 14.8 11.1 L13.4 11.1 Z",
+    line: "M7 4 L17 4 C19.3 4 20.8 5.5 20.8 7.8 L20.8 13.6 C20.8 15.9 19.3 17.4 17 17.4 L12.4 17.4 L8.4 20.8 \
+           L8.4 17.4 L7 17.4 C4.7 17.4 3.2 15.9 3.2 13.6 L3.2 7.8 C3.2 5.5 4.7 4 7 4 Z",
+    pen: (0.5, 1.8),
+};
 pub const MIC: Icon = Icon { fill: MIC_BODY, line: MIC_STAND, pen: (0.6, 1.9) };
 pub const MIC_OFF: Icon = Icon {
     fill: MIC_BODY,

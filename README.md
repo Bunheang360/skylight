@@ -26,6 +26,12 @@ removes it again, including anything it added to other tools' settings.
 | Click the song title | Go to the app that is playing |
 | Right-click | Settings and quit |
 
+## Lyrics
+
+When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
+the two lines at the bottom, for the whole song over the colours of the artwork.
+Scroll to read ahead and it returns to the song by itself. Click a line to jump there.
+
 ## AI usage
 
 The bar shows how much of the 5-hour limit each tool has used. Open it for the

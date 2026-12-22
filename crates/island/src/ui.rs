@@ -195,6 +195,13 @@ impl Layer {
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
 
+    /// Eases to any look. `blur` is in DIPs.
+    pub fn look(&self, ui: &Ui, opacity: f32, blur: f32, zoom: f32, time: u64) -> Result<()> {
+        ui.ease(&self.visual, "Opacity", opacity, time)?;
+        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)?;
+        ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
+    }
+
     /// Like `show`, but smaller and quicker, for signs that replace each other.
     pub fn swap(&self, ui: &Ui, show: bool) -> Result<()> {
         let (opacity, blur, zoom) = if show { (1.0, 0.0, 1.0) } else { (0.0, HIDDEN_BLUR * 0.6, 0.4) };

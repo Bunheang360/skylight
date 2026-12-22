@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod call;
 pub mod focus;
+pub mod lyrics;
 pub mod mascot;
 pub mod menu;
 pub mod music;
