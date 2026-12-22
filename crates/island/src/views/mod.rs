@@ -1,0 +1,41 @@
+//! One module per activity. Coordinates are DIPs on the shared canvas, where
+//! the island hangs from the top and is centred horizontally.
+
+use crate::ui::{Layer, Ui};
+use crate::window::CANVAS;
+use windows::core::Result;
+
+/// Height of the resting pill.
+pub const PILL: f32 = 36.67;
+pub const EXPANDED_WIDTH: f32 = 371.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Hidden,
+    Compact,
+    Expanded,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pointer {
+    Down,
+    Move,
+    Up,
+}
+
+pub trait Activity {
+    fn size(&self, form: Form) -> (f32, f32);
+    /// Moves content to its place for `form`.
+    fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()>;
+    /// Content of the detached circle.
+    fn bubble(&self) -> &Layer;
+    /// Expanded view only, relative to its top-left. True if used.
+    fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool>;
+    /// Opens whatever this activity belongs to.
+    fn open(&self);
+}
+
+/// Canvas x of the left edge of an island this wide.
+pub fn left(width: f32) -> f32 {
+    (CANVAS.0 - width) / 2.0
+}
