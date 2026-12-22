@@ -3,15 +3,20 @@
 use crate::config::Config;
 use crate::island::state::{Kind, State, View};
 use crate::shape::Shape;
+use crate::sources::levels::Levels;
+use crate::sources::{self, lyrics, media, Event};
 use crate::ui::Ui;
+use crate::views::music::Music;
 use crate::views::{left, Activity, Form, Pointer, PILL};
 use crate::window::{self, Windows, CANVAS};
 use crate::autostart;
 use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use windows::core::{w, Interface, Result, BOOL, HSTRING, PCWSTR};
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Registry::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -22,15 +27,27 @@ use windows::UI::Composition::Compositor;
 
 const IDLE: (f32, f32) = (126.0, PILL);
 const GAP: f32 = 8.0;
-const HOLD: Duration = Duration::from_millis(300);
+/// Pause before opening, so passing over does not count.
+const OPEN: Duration = Duration::from_millis(110);
+/// Pause before closing, so slipping off the edge does not count.
+const CLOSE: Duration = Duration::from_millis(300);
+/// Scroll distance that counts as a deliberate swipe (a wheel notch is 120).
+const SWIPE: f32 = 80.0;
+/// Paused music leaves the island after this long.
+const REST: Duration = Duration::from_secs(90);
 const ALERT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum Timer {
-    Hold = 1,
+    Open = 1,
+    Close,
     Alert,
     Trim,
+    /// Clock and lyrics while music is open.
+    Tick,
+    /// Music paused for a while.
+    Rest,
 }
 
 pub struct App {
@@ -42,11 +59,18 @@ pub struct App {
     state: State,
     shown: Option<View>,
     config: Config,
+    events: Receiver<Event>,
+    player: Sender<media::Command>,
+    levels: Levels,
     hover: bool,
     pressed: bool,
     /// The current press already did something, so its release must not.
     spent: bool,
     fullscreen: bool,
+    /// Scroll distance gathered during this hover: sideways, up.
+    scroll: (f32, f32),
+    /// This hover already hid or switched something.
+    swiped: bool,
     _target: DesktopWindowTarget,
     _queue: DispatcherQueueController,
 }
@@ -54,11 +78,16 @@ pub struct App {
 /// Every activity the app knows, separate from `App` so views and drawing
 /// tools can be borrowed at the same time.
 #[derive(Default)]
-struct Views {}
+struct Views {
+    music: Option<Music>,
+}
 
 impl Views {
-    fn get(&mut self, _kind: Kind) -> Option<&mut dyn Activity> {
-        None
+    fn get(&mut self, kind: Kind) -> Option<&mut dyn Activity> {
+        match kind {
+            Kind::Music => self.music.as_mut().map(|v| v as _),
+            _ => None,
+        }
     }
 }
 
@@ -111,6 +140,9 @@ impl App {
         root.Children()?.InsertAtTop(&main.root)?;
         target.SetRoot(&root)?;
         Ok(Self {
+            events: sources::connect(windows.input),
+            player: media::start((60.0 * windows.scale) as u32),
+            levels: Levels::start(),
             ui, windows, main, bubble, config,
             views: Views::default(),
             state: State::default(),
@@ -119,6 +151,8 @@ impl App {
             pressed: false,
             spent: false,
             fullscreen: false,
+            scroll: (0.0, 0.0),
+            swiped: false,
             _target: target,
             _queue: queue,
         })
@@ -126,6 +160,7 @@ impl App {
 
     fn size(&mut self, view: View) -> (f32, f32) {
         match view {
+            View::Hidden => (IDLE.0, 0.0),
             View::Idle if self.config.hide_when_idle => (IDLE.0, 0.0),
             View::Idle => IDLE,
             View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
@@ -141,7 +176,7 @@ impl App {
         if changed {
             self.shown = Some(view);
             let (shown, bubble) = match view {
-                View::Idle => (None, None),
+                View::Hidden | View::Idle => (None, None),
                 View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
             };
@@ -152,7 +187,6 @@ impl App {
                     a.bubble().show(&self.ui, bubble == Some(kind))?;
                 }
             }
-            self.windows.watch_clicks(matches!(view, View::Expanded(_)));
             self.start(Timer::Trim, Duration::from_secs(3));
         }
 
@@ -172,9 +206,76 @@ impl App {
         let ball = if out { PILL } else { (size.1 - 10.0).clamp(0.0, PILL - 10.0) };
         self.bubble.morph(&self.ui, (ball, ball))?;
 
+        self.follow_music();
+
         let width = size.0 + if out { GAP + PILL } else { 0.0 };
-        // Keep a sliver when hidden so the pointer can still find the island.
-        self.windows.fit_input(left(size.0), width, size.1.max(2.0))
+        self.windows.fit_input(left(size.0), width, size.1)
+    }
+
+    /// Runs the clock and the audio meter only while they are visible.
+    fn follow_music(&self) {
+        let music = self.views.music.as_ref();
+        self.levels.set(!self.fullscreen && music.is_some_and(Music::wants_levels));
+        match music.and_then(Music::next_tick) {
+            Some(after) if !self.fullscreen => self.start(Timer::Tick, after),
+            _ => self.stop(Timer::Tick),
+        }
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                Event::Media(track) => self.media(track.map(|t| *t))?,
+                Event::Levels(levels) => {
+                    if let Some(m) = &self.views.music {
+                        m.levels(&self.ui, &levels)?;
+                    }
+                }
+                Event::Lyrics(key, lines) => {
+                    if let Some(m) = &mut self.views.music {
+                        if lyrics_key(m.track()) == key {
+                            m.set_lyrics(&self.ui, lines)?;
+                            self.refresh()?;
+                        }
+                    }
+                }
+                Event::Volume => {
+                    if let Some(m) = &self.views.music {
+                        m.volume_changed(&self.ui)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn media(&mut self, track: Option<media::Track>) -> Result<()> {
+        let track = track.filter(|t| !t.title.is_empty());
+        let Some(track) = track else {
+            self.state.set_live(Kind::Music, false);
+            return self.refresh();
+        };
+        let (playing, key) = (track.playing, lyrics_key(&track));
+        let known = self.views.music.as_ref().is_some_and(|m| lyrics_key(m.track()) == key);
+        if self.config.lyrics && !known && track.length > 0.0 && !track.artist.is_empty() {
+            lyrics::find(key, track.title.clone(), track.artist.clone(), track.length);
+        }
+        match &mut self.views.music {
+            Some(m) => m.update(&self.ui, track)?,
+            None => {
+                let m = Music::new(&self.ui, &self.main, &self.bubble, track, self.player.clone())?;
+                self.views.music = Some(m);
+                self.shown = None;
+            }
+        }
+        if playing {
+            self.stop(Timer::Rest);
+            self.state.set_live(Kind::Music, true);
+        } else {
+            self.start(Timer::Rest, REST);
+        }
+        self.start(Timer::Trim, Duration::from_secs(3));
+        self.refresh()
     }
 
     fn start(&self, timer: Timer, after: Duration) {
@@ -200,9 +301,6 @@ impl App {
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
         self.pressed = true;
         self.spent = self.offer(Pointer::Down, x, y)?;
-        if !self.spent {
-            self.start(Timer::Hold, HOLD);
-        }
         self.refresh()
     }
 
@@ -219,19 +317,29 @@ impl App {
                 dwHoverTime: 0,
             };
             unsafe { TrackMouseEvent(&mut track)? };
+            self.stop(Timer::Close);
+            self.start(Timer::Open, OPEN);
             self.refresh()?;
         }
         Ok(())
     }
 
+    fn left_island(&mut self) -> Result<()> {
+        self.hover = false;
+        self.swiped = false;
+        self.scroll = (0.0, 0.0);
+        self.stop(Timer::Open);
+        self.start(Timer::Close, CLOSE);
+        self.refresh()
+    }
+
     fn up(&mut self, x: f32, y: f32) -> Result<()> {
-        self.stop(Timer::Hold);
         self.offer(Pointer::Up, x, y)?;
         let tapped = self.pressed && !self.spent;
         self.pressed = false;
         if tapped {
             let kind = match self.state.view() {
-                View::Idle => None,
+                View::Hidden | View::Idle => None,
                 View::Expanded(kind) => Some(kind),
                 View::Compact { main, bubble } => {
                     if self.on_bubble(x) { bubble } else { Some(main) }
@@ -248,13 +356,36 @@ impl App {
         if id == Timer::Trim as usize {
             self.stop(Timer::Trim);
             self.ui.gpu.trim();
-        } else if id == Timer::Hold as usize {
-            self.stop(Timer::Hold);
-            self.spent = true;
+        } else if id == Timer::Tick as usize {
+            self.stop(Timer::Tick);
+            if let Some(m) = &mut self.views.music {
+                m.tick(&self.ui)?;
+            }
+            self.follow_music();
+        } else if id == Timer::Rest as usize {
+            self.stop(Timer::Rest);
+            // Keep it while the user is looking at it.
+            if self.state.view() == View::Expanded(Kind::Music) {
+                self.start(Timer::Rest, REST);
+            } else {
+                self.state.set_live(Kind::Music, false);
+                self.refresh()?;
+            }
+        } else if id == Timer::Open as usize {
+            self.stop(Timer::Open);
+            if self.state.view() == View::Hidden {
+                self.state.reveal();
+            }
             let bubble = self.cursor().is_some_and(|x| self.on_bubble(x));
             self.state.expand(bubble);
-            self.pressed = false;
             self.refresh()?;
+        } else if id == Timer::Close as usize {
+            // A slider being dragged keeps the island open.
+            if !self.pressed && !self.hover {
+                self.stop(Timer::Close);
+                self.state.close();
+                self.refresh()?;
+            }
         } else if id == Timer::Alert as usize {
             self.stop(Timer::Alert);
             if self.hover {
@@ -287,19 +418,51 @@ impl App {
         inside.then(|| (p.x - r.left) as f32 / self.ui.scale)
     }
 
-    fn collapse(&mut self) -> Result<()> {
-        self.state.collapse();
-        self.refresh()
-    }
-
+    /// Two fingers or the wheel: up hides, sideways switches activity.
     fn wheel(&mut self, delta: f32, sideways: bool) -> Result<()> {
-        match (sideways, delta > 0.0) {
-            (true, right) => self.state.swipe(right),
-            (false, true) => self.state.collapse(),
-            (false, false) => self.state.expand(false),
+        if self.swiped {
+            // Ignore the rest of the gesture and its inertia.
+            return Ok(());
         }
+        if sideways {
+            self.scroll.0 += delta;
+        } else {
+            // Touchpads send fine steps and may be set to move content with
+            // the fingers, which flips the sign. Wheels send whole notches.
+            let touchpad = delta % 120.0 != 0.0;
+            self.scroll.1 += if touchpad && touchpad_flipped() { -delta } else { delta };
+        }
+        if self.scroll.1 >= SWIPE {
+            self.stop(Timer::Open);
+            self.state.hide();
+        } else if self.scroll.0.abs() >= SWIPE {
+            self.state.swipe(self.scroll.0 > 0.0);
+        } else {
+            return Ok(());
+        }
+        self.swiped = true;
         self.refresh()
     }
+}
+
+/// True when two fingers up scrolls down, the system default.
+fn touchpad_flipped() -> bool {
+    let mut value = 0u32;
+    let mut size = 4;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad"),
+            w!("ScrollDirection"), RRF_RT_REG_DWORD, None,
+            Some(&mut value as *mut _ as _), Some(&mut size),
+        )
+    };
+    read.is_err() || value == 0
+}
+
+/// Identifies a song across updates. Length matters because it arrives late.
+fn lyrics_key(t: &media::Track) -> String {
+    format!("{}\n{}\n{}", t.title, t.artist, t.length.round())
 }
 
 fn animations_on() -> bool {
@@ -387,21 +550,18 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             let _ = unsafe { ReleaseCapture() };
             done
         }
-        WM_MOUSELEAVE => with(|a| { a.hover = false; a.refresh() }),
+        WM_MOUSELEAVE => with(App::left_island),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = (w.0 >> 16) as i16 as f32;
             with(|a| a.wheel(delta, m == WM_MOUSEHWHEEL))
         }
+        WM_APP => with(App::drain),
         WM_RBUTTONUP => Some(menu(h)),
         WM_TIMER => with(|a| a.timer(w.0)),
-        WM_INPUT if window::is_click(l) => {
-            with(|a| if a.cursor().is_none() { a.collapse() } else { Ok(()) });
-            // The system still needs to free the input data.
-            return unsafe { DefWindowProcW(h, m, w, l) };
-        }
         window::WM_SHELL if w.0 as u32 == ABN_FULLSCREENAPP => with(|a| {
             a.fullscreen = l.0 != 0;
             a.windows.show(!a.fullscreen);
+            a.follow_music();
             Ok(())
         }),
         WM_DISPLAYCHANGE => with(|a| { a.windows.place()?; a.refresh() }),

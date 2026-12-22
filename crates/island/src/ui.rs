@@ -143,4 +143,17 @@ impl Layer {
         ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)?;
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
+
+    /// Quick blur-through for content that changed in place.
+    pub fn pulse(&self, ui: &Ui) -> Result<()> {
+        let run = |on: &CompositionObject, what: &str, from: f32, to: f32| -> Result<()> {
+            let a = ui.c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, from)?;
+            a.InsertKeyFrame(1.0, to)?;
+            a.SetDuration(ms(260))?;
+            on.StartAnimation(&HSTRING::from(what), &a)
+        };
+        run(&self.visual.cast()?, "Opacity", 0.2, 1.0)?;
+        run(&self.blur.Properties()?.cast()?, blur::AMOUNT, 6.0 * ui.scale, 0.0)
+    }
 }
