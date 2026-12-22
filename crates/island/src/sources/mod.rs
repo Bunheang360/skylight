@@ -7,6 +7,7 @@ pub mod lyrics;
 pub mod media;
 pub mod mixer;
 pub mod notices;
+pub mod run;
 pub mod volume;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -23,6 +24,7 @@ pub enum Event {
     Ai(usize, ai::Update),
     /// A tool call waiting for the user's answer.
     Ask(Box<ai::Ask>),
+    Run(run::Run),
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,

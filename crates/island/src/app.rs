@@ -7,11 +7,13 @@ use crate::sources::levels::Levels;
 use crate::sources::{self, ai, lyrics, media, notices, Event};
 use crate::ui::Ui;
 use crate::views::ai::Ai;
+use crate::views::focus::{Change, Focus};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
+use crate::views::run::Runs;
 use crate::views::{left, Activity, Form, Pointer, PILL};
 use crate::window::{self, Windows, CANVAS};
-use crate::{autostart, connect, launch};
+use crate::{autostart, connect, keys, launch};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -41,6 +43,8 @@ const PAUSE: Duration = Duration::from_millis(220);
 const SWIPE: f32 = 80.0;
 /// Paused music leaves the island after this long.
 const REST: Duration = Duration::from_secs(90);
+/// How long a shortcut keeps the island open.
+const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
@@ -58,6 +62,8 @@ enum Timer {
     Tidy,
     /// Watches questions waiting for an answer.
     Asks,
+    /// Builds and the focus timer.
+    Second,
     /// Keeps limits and their age honest while nothing happens.
     Minute,
 }
@@ -83,6 +89,22 @@ pub struct App {
     /// Scroll distance gathered during this hover: sideways, up.
     scroll: (f32, f32),
     scrolled: Option<Instant>,
+    /// Width of the island when it was last closed.
+    rested: f32,
+    /// What is drawn and what takes input, as canvas (left, right, bottom).
+    /// Input keeps covering what shrank away under the pointer.
+    drawn: Area,
+    area: Area,
+    /// Canvas x where the shown view starts.
+    start_x: f32,
+    /// Where the pointer was when the island closed under it.
+    parked: Option<(i32, i32)>,
+    /// Alerts waiting until the island is free.
+    later: Vec<Kind>,
+    /// Player the focus timer paused for a break.
+    hushed: Option<String>,
+    /// Shortcuts another app already has.
+    taken: Vec<String>,
     /// This gesture already hid or switched something.
     swiped: bool,
     _target: DesktopWindowTarget,
@@ -96,6 +118,8 @@ struct Views {
     music: Option<Music>,
     ai: Option<Ai>,
     notice: Option<Notice>,
+    runs: Option<Runs>,
+    focus: Option<Focus>,
 }
 
 impl Views {
@@ -104,6 +128,8 @@ impl Views {
             Kind::Music => self.music.as_mut().map(|v| v as _),
             Kind::Ai => self.ai.as_mut().map(|v| v as _),
             Kind::Notice => self.notice.as_mut().map(|v| v as _),
+            Kind::Run => self.runs.as_mut().map(|v| v as _),
+            Kind::Focus => self.focus.as_mut().map(|v| v as _),
         }
     }
 }
@@ -119,6 +145,9 @@ pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
     with(|a| {
         a.start(Timer::Minute, Duration::from_secs(60));
+        a.set_keys();
+        a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
+        a.state.set_ready(Kind::Focus, true);
         a.refresh()
     });
     // After the island is up, so the first readings have somewhere to go.
@@ -132,6 +161,20 @@ pub fn run() -> Result<()> {
     }
     APP.set(None);
     Ok(())
+}
+
+/// Canvas left, right and bottom.
+type Area = (f32, f32, f32);
+
+/// Input area of an open island, so shrinking never drops the pointer.
+fn cover(old: Area, new: Area) -> Area {
+    (old.0.min(new.0), old.1.max(new.1), old.2.max(new.2))
+}
+
+fn pointer() -> Option<(i32, i32)> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok()?;
+    Some((p.x, p.y))
 }
 
 impl App {
@@ -179,6 +222,14 @@ impl App {
             scroll: (0.0, 0.0),
             scrolled: None,
             swiped: false,
+            rested: 0.0,
+            drawn: (0.0, 0.0, 0.0),
+            area: (0.0, 0.0, 0.0),
+            start_x: 0.0,
+            parked: None,
+            later: vec![],
+            hushed: None,
+            taken: vec![],
             _target: target,
             _queue: queue,
         })
@@ -212,6 +263,7 @@ impl App {
     fn refresh(&mut self) -> Result<()> {
         let view = self.state.view();
         let size = self.size(view);
+        let old = self.area;
         let parts = self.parts(view);
         let changed = self.shown != Some((view, parts));
         if changed {
@@ -222,7 +274,7 @@ impl App {
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
                 View::Bar { bubble, .. } => (None, bubble),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Run, Kind::Focus] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => Form::Bar(left(size.0)),
@@ -238,13 +290,16 @@ impl App {
             self.windows.place()?;
         }
 
-        let grow = match (view, self.pressed, self.hover) {
-            (View::Expanded(_), ..) => 0.0,
-            (_, true, _) => -4.0,
-            (_, _, true) => 6.0,
-            _ => 0.0,
-        };
-        let drawn = if size.1 > 0.0 { (size.0 + grow, size.1 + grow / 2.0) } else { size };
+        let open = matches!(view, View::Expanded(_));
+        self.start_x = left(size.0);
+        if !open {
+            self.rested = size.0;
+        }
+        // Opening never makes it narrower, or its ends would slip away from
+        // under the pointer.
+        let wide = if open { size.0.max(self.rested) } else { size.0 };
+        let grow = if self.hover && !open { 6.0 } else { 0.0 };
+        let drawn = if size.1 > 0.0 { (wide + grow, size.1 + grow / 2.0) } else { size };
         self.main.morph(&self.ui, drawn)?;
         let middle = CANVAS.0 / 2.0;
         let out = matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
@@ -256,8 +311,15 @@ impl App {
 
         self.follow_music();
 
-        let width = size.0 + if out { GAP + PILL } else { 0.0 };
-        self.windows.fit_input(left(size.0), width, size.1)
+        let end = left(wide) + wide + if out { GAP + PILL } else { 0.0 };
+        self.drawn = (left(wide), end, size.1);
+        self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
+        self.fit()
+    }
+
+    fn fit(&self) -> Result<()> {
+        let (from, to, height) = self.area;
+        self.windows.fit_input(from, to - from, height)
     }
 
     /// Runs the clock and the audio meter only while they are visible.
@@ -288,6 +350,7 @@ impl App {
                         }
                     }
                 }
+                Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Ask(ask) => self.ask(*ask)?,
@@ -312,7 +375,8 @@ impl App {
         let news = view.apply(&self.ui, tool, update)?;
         self.sync_ai();
         // No need to announce what the user is already looking at.
-        if let Some(news) = news.filter(|n| !launch::in_front(&n.pids)) {
+        let reading = self.hover && self.state.view() == View::Expanded(Kind::Ai);
+        if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
             if let Some(view) = &mut self.views.ai {
                 view.announce(&self.ui, Some(news))?;
             }
@@ -352,11 +416,108 @@ impl App {
         Ok(())
     }
 
-    fn notice(&mut self, notice: notices::Notice) -> Result<()> {
-        // A permission request matters more and must stay up.
-        if self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks()) {
-            return Ok(());
+    fn run(&mut self, run: crate::sources::run::Run) -> Result<()> {
+        if self.views.runs.is_none() {
+            self.views.runs = Some(Runs::new(&self.ui, &self.main, &self.bubble)?);
         }
+        let Some(view) = &mut self.views.runs else { return Ok(()) };
+        let news = view.apply(&self.ui, run)?;
+        self.state.set_live(Kind::Run, true);
+        self.start(Timer::Second, Duration::from_secs(1));
+        self.shown = None;
+        if news { self.alert(Kind::Run) } else { self.refresh() }
+    }
+
+    /// Once a second while a build or the focus timer runs.
+    fn second(&mut self) -> Result<()> {
+        let mut busy = false;
+        if let Some(view) = &mut self.views.runs {
+            view.tick(&self.ui)?;
+            busy |= view.live();
+            self.state.set_live(Kind::Run, view.live());
+        }
+        let mut change = None;
+        if let Some(view) = &mut self.views.focus {
+            change = view.tick(&self.ui)?;
+            busy |= view.running();
+            self.state.set_live(Kind::Focus, view.live());
+        }
+        if !busy {
+            self.stop(Timer::Second);
+        }
+        if let Some(change) = change {
+            self.round(change);
+            return self.alert(Kind::Focus);
+        }
+        self.refresh()
+    }
+
+    /// Work or a break begins.
+    fn round(&mut self, change: Change) {
+        if change == Change::Work {
+            // Only what the timer paused itself, and only if still paused.
+            let still = |id: &String| {
+                self.views.music.as_ref().is_some_and(|m| m.track().app == *id && !m.track().playing)
+            };
+            if let Some(id) = self.hushed.take().filter(still) {
+                let _ = self.player.send(media::Command::ToggleIn(id));
+            }
+        } else if self.config.quiet_break {
+            let playing = self.views.music.as_ref().map(Music::track).filter(|t| t.playing);
+            if let Some(id) = playing.map(|t| t.app.clone()) {
+                let _ = self.player.send(media::Command::ToggleIn(id.clone()));
+                self.hushed = Some(id);
+            }
+        }
+    }
+
+    /// Follows the buttons of the focus timer.
+    fn focus_changed(&mut self) {
+        let Some(view) = &mut self.views.focus else { return };
+        let (live, running, change) = (view.live(), view.running(), view.take_change());
+        self.state.set_live(Kind::Focus, live);
+        if running {
+            self.start(Timer::Second, Duration::from_secs(1));
+        }
+        if let Some(change) = change {
+            self.round(change);
+        }
+    }
+
+    fn set_keys(&mut self) {
+        keys::clear(self.windows.input, self.config.keys.len());
+        self.taken = if self.config.shortcuts { keys::set(self.windows.input, &self.config.keys) } else { vec![] };
+    }
+
+    fn key(&mut self, id: usize) -> Result<()> {
+        let kind = match id {
+            1 if matches!(self.state.view(), View::Expanded(_)) => {
+                self.state.close();
+                return self.end_alert();
+            }
+            1 => {
+                self.state.reveal();
+                self.state.expand(None);
+                None
+            }
+            2 => {
+                let _ = self.player.send(media::Command::ShowNext);
+                self.views.music.as_ref().map(|_| Kind::Music)
+            }
+            _ => {
+                let _ = self.player.send(media::Command::Toggle);
+                return Ok(());
+            }
+        };
+        if let Some(kind) = kind {
+            self.state.open(kind);
+        }
+        // Closes by itself unless the pointer is on it by then.
+        self.start(Timer::Close, KEYED);
+        self.refresh()
+    }
+
+    fn notice(&mut self, notice: notices::Notice) -> Result<()> {
         match &mut self.views.notice {
             Some(view) => view.replace(&self.ui, notice)?,
             None => self.views.notice = Some(Notice::new(&self.ui, &self.main, notice)?),
@@ -380,7 +541,23 @@ impl App {
             view.announce(&self.ui, None)?;
         }
         self.shown = None;
-        self.refresh()
+        self.refresh()?;
+        self.next_alert()
+    }
+
+    /// Shows an alert that had to wait, unless it is out of date.
+    fn next_alert(&mut self) -> Result<()> {
+        while let Some(kind) = self.later.pop() {
+            let current = match kind {
+                Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
+                Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
+                _ => true,
+            };
+            if current {
+                return self.alert(kind);
+            }
+        }
+        Ok(())
     }
 
     fn media(
@@ -477,8 +654,17 @@ impl App {
 
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
         self.pressed = true;
+        if !matches!(self.state.view(), View::Expanded(_)) {
+            self.spent = true;
+            return self.open_now();
+        }
+        if !self.on_island(x, y) {
+            self.spent = true;
+            return Ok(());
+        }
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
+        self.focus_changed();
         if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
             // That was the last question.
             return self.asked();
@@ -489,6 +675,16 @@ impl App {
     fn moved(&mut self, x: f32, y: f32) -> Result<()> {
         if self.pressed {
             self.offer(Pointer::Move, x, y)?;
+        }
+        // Closing brings the bar back under a pointer that did not move.
+        let at = pointer();
+        if self.parked.is_some_and(|p| Some(p) == at) {
+            return Ok(());
+        }
+        self.parked = None;
+        if self.area != self.drawn && self.on_island(x, y) {
+            self.area = self.drawn;
+            self.fit()?;
         }
         if !self.hover {
             self.hover = true;
@@ -504,6 +700,12 @@ impl App {
             self.refresh()?;
         }
         Ok(())
+    }
+
+    /// True over the island itself, not over what it left behind.
+    fn on_island(&self, x: f32, y: f32) -> bool {
+        let x = x + self.start_x;
+        x >= self.drawn.0 && x <= self.drawn.1 && y <= self.drawn.2
     }
 
     fn left_island(&mut self) -> Result<()> {
@@ -532,6 +734,28 @@ impl App {
         self.refresh()
     }
 
+    /// Opens what is under the pointer.
+    fn open_now(&mut self) -> Result<()> {
+        self.stop(Timer::Open);
+        if self.state.view() == View::Hidden {
+            self.state.reveal();
+        }
+        // Hovering a preview opens the whole reply.
+        if self.state.view() == View::Expanded(Kind::Ai) {
+            if let Some(view) = &mut self.views.ai {
+                if view.read_news(&self.ui)? {
+                    self.stop(Timer::Alert);
+                    self.state.adopt();
+                    self.shown = None;
+                    return self.refresh();
+                }
+            }
+        }
+        let under = self.cursor().and_then(|x| self.under(x));
+        self.state.expand(under);
+        self.refresh()
+    }
+
     fn timer(&mut self, id: usize) -> Result<()> {
         if id == Timer::Trim as usize {
             self.stop(Timer::Trim);
@@ -553,31 +777,18 @@ impl App {
                 self.refresh()?;
             }
         } else if id == Timer::Open as usize {
-            self.stop(Timer::Open);
-            if self.state.view() == View::Hidden {
-                self.state.reveal();
-            }
-            // Hovering a preview opens the whole reply.
-            if self.state.view() == View::Expanded(Kind::Ai) {
-                if let Some(view) = &mut self.views.ai {
-                    if view.read_news(&self.ui)? {
-                        self.stop(Timer::Alert);
-                        self.state.adopt();
-                        self.shown = None;
-                        return self.refresh();
-                    }
-                }
-            }
-            let under = self.cursor().and_then(|x| self.under(x));
-            self.state.expand(under);
-            self.refresh()?;
+            self.open_now()?;
         } else if id == Timer::Close as usize {
             // A slider being dragged keeps the island open.
             if !self.pressed && !self.hover {
                 self.stop(Timer::Close);
+                self.parked = pointer();
                 self.state.close();
                 self.refresh()?;
+                self.next_alert()?;
             }
+        } else if id == Timer::Second as usize {
+            self.second()?;
         } else if id == Timer::Asks as usize {
             self.asked()?;
         } else if id == Timer::Alert as usize {
@@ -598,6 +809,15 @@ impl App {
     }
 
     fn alert(&mut self, kind: Kind) -> Result<()> {
+        // A permission request matters more and must stay up. Nothing else
+        // may replace what the user has the pointer on.
+        let asks = self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks());
+        let used = self.hover && matches!(self.state.view(), View::Expanded(k) if k != kind);
+        if if kind == Kind::Ai { used && !asks } else { used || asks } {
+            self.later.retain(|k| *k != kind);
+            self.later.push(kind);
+            return self.refresh();
+        }
         self.state.alert(kind);
         self.start(Timer::Alert, ALERT);
         self.shown = None;
@@ -709,17 +929,27 @@ const MENU_AI: usize = 6;
 const MENU_WIDE: usize = 7;
 const MENU_REPLIES: usize = 8;
 const MENU_PRIVATE: usize = 9;
+const MENU_FOCUS: usize = 10;
+const MENU_HUSH: usize = 11;
+const MENU_KEYS: usize = 12;
 /// First of the notification apps.
 const MENU_APPS: usize = 100;
 
 /// Runs outside any `with`, because the menu pumps messages itself.
 fn menu(window: HWND) -> Result<()> {
-    let Some((config, apps)) = with(|a| (a.config.clone(), a.notices.choices())) else { return Ok(()) };
+    let state = with(|a| {
+        let timing = a.views.focus.as_ref().is_some_and(Focus::live);
+        (a.config.clone(), a.notices.choices(), timing, a.taken.join(", "))
+    });
+    let Some((config, apps, timing, taken)) = state else { return Ok(()) };
     let picked = unsafe {
         let menu = CreatePopupMenu()?;
         let add = |id: usize, text: PCWSTR, on: bool| {
             AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, text)
         };
+        add(MENU_FOCUS, if timing { w!("Stop focus timer") } else { w!("Start focus timer") }, false)?;
+        add(MENU_HUSH, w!("Pause music on breaks"), config.quiet_break)?;
+        AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         add(MENU_WIDE, w!("Wide bar"), config.wide)?;
         add(MENU_IDLE, w!("Hide when nothing is active"), config.hide_when_idle)?;
         add(MENU_LYRICS, w!("Synced lyrics"), config.lyrics)?;
@@ -738,6 +968,9 @@ fn menu(window: HWND) -> Result<()> {
             AppendMenuW(list, MF_GRAYED, 0, w!("Apps appear here after they notify you"))?;
         }
         AppendMenuW(menu, MF_POPUP, list.0 as usize, w!("Notifications from"))?;
+        let keys = if taken.is_empty() { "Keyboard shortcuts".into() } else { format!("Keyboard shortcuts ({taken} in use elsewhere)") };
+        let keys = HSTRING::from(keys);
+        add(MENU_KEYS, PCWSTR(keys.as_ptr()), config.shortcuts)?;
         add(MENU_START, w!("Start with Windows"), autostart::enabled())?;
         AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         add(MENU_FILE, w!("Open settings file"), false)?;
@@ -770,9 +1003,18 @@ fn menu(window: HWND) -> Result<()> {
                 a.notices.allow(a.config.notify.clone());
             });
         }
+        MENU_FOCUS => {
+            with(|a| {
+                if let Some(view) = &mut a.views.focus {
+                    if view.live() { view.stop(&a.ui)? } else { view.toggle(&a.ui)? }
+                }
+                a.focus_changed();
+                a.refresh()
+            });
+        }
         MENU_START => autostart::set(!autostart::enabled()),
         MENU_QUIT => unsafe { PostQuitMessage(0) },
-        MENU_IDLE | MENU_LYRICS | MENU_WIDE | MENU_REPLIES | MENU_PRIVATE => {
+        MENU_IDLE | MENU_LYRICS | MENU_WIDE | MENU_REPLIES | MENU_PRIVATE | MENU_HUSH | MENU_KEYS => {
             with(|a| {
                 if picked == MENU_IDLE {
                     a.config.hide_when_idle ^= true;
@@ -780,6 +1022,11 @@ fn menu(window: HWND) -> Result<()> {
                 } else if picked == MENU_WIDE {
                     a.config.wide ^= true;
                     a.state.wide = a.config.wide;
+                } else if picked == MENU_HUSH {
+                    a.config.quiet_break ^= true;
+                } else if picked == MENU_KEYS {
+                    a.config.shortcuts ^= true;
+                    a.set_keys();
                 } else if picked == MENU_REPLIES {
                     a.config.replies ^= true;
                     if let Some(view) = a.views.ai.as_mut().filter(|_| !a.config.replies) {
@@ -811,7 +1058,7 @@ fn menu(window: HWND) -> Result<()> {
 unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = |a: &App| {
         let (x, y) = (l.0 as i16 as f32, (l.0 >> 16) as i16 as f32);
-        (x / a.ui.scale, y / a.ui.scale)
+        (x / a.ui.scale + a.area.0 - a.start_x, y / a.ui.scale)
     };
     let done = match m {
         WM_MOUSEMOVE => with(|a| { let (x, y) = at(a); a.moved(x, y) }),
@@ -830,6 +1077,7 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             with(|a| a.wheel(delta, m == WM_MOUSEHWHEEL))
         }
         WM_APP => with(App::drain),
+        WM_HOTKEY => with(|a| a.key(w.0)),
         WM_RBUTTONUP => Some(menu(h)),
         WM_TIMER => with(|a| a.timer(w.0)),
         window::WM_SHELL if w.0 as u32 == ABN_FULLSCREENAPP => with(|a| {
@@ -853,4 +1101,17 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         eprintln!("{_e:?}");
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinking_never_drops_the_pointer() {
+        let (bar, card, short) = ((90.0, 550.0, 37.0), (114.0, 526.0, 248.0), (114.0, 526.0, 84.0));
+        // The bubble beside the bar stays covered once the card is open.
+        assert_eq!(cover(bar, card), (90.0, 550.0, 248.0));
+        assert_eq!(cover(card, short), card);
+    }
 }

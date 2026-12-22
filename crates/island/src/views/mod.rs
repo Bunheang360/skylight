@@ -2,9 +2,11 @@
 //! the island hangs from the top and is centred horizontally.
 
 pub mod ai;
+pub mod focus;
 pub mod music;
 pub mod notice;
 pub mod parts;
+pub mod run;
 
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;

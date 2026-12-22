@@ -2,7 +2,8 @@
 
 A lightweight, native island for the top of your Windows 11 desktop.
 
-Shows your music with a live waveform and synced lyrics, AI usage limits, and
+One bar shows your music with a live waveform, and your AI usage limits. It opens
+for synced lyrics, AI sessions and replies, builds, a focus timer, and
 notifications from the apps you pick. Uses about 10 MB of memory.
 
 ## Install
@@ -22,7 +23,7 @@ removes it again, including anything it added to other tools' settings.
 | Two fingers up, or wheel up, while over it | Hide it |
 | Touch the top edge of the screen where it was | Bring it back |
 | Scroll sideways | Switch activity |
-| Click | Go to the app that is playing |
+| Click the song title | Go to the app that is playing |
 | Right-click | Settings and quit |
 
 ## AI usage
@@ -32,13 +33,12 @@ The bar shows the limit closest to running out for each tool. Open it for the
 preview of its reply appears. Hover to read it all.
 
 When a session asks for permission, you can allow or deny it from the island or in
-the terminal, whichever you reach first. The whole command is shown, and nothing is
-ever allowed without your click. Without an answer, the terminal's prompt stays.
+the terminal, whichever you reach first. The whole command is shown, and the island
+never allows anything without your click. Without an answer, the terminal's prompt stays.
 
-Turn on
-"Connect AI tools" in the right-click menu to start. This adds a few entries to
-the tool's own settings file, after saving a copy, and turning it off removes
-them.
+Turn on "Connect AI tools" in the right-click menu to start. This adds a few
+entries to the tool's own settings file, after saving a copy, and turning it off
+removes them.
 
 ## Players and sound
 
@@ -48,6 +48,33 @@ button lists everything that makes sound, with a volume for each app. The star
 marks your favourite, which wins whenever it plays. A browser counts as one
 player, however many tabs are playing.
 
+## Builds and tests
+
+Put `islet` in front of a command:
+
+    islet cargo test
+
+It runs as usual, with the same output and exit code, and the island shows when it
+passes or fails. Only the program and one plain word after it are shown, since
+arguments can hold secrets.
+
+## Focus timer
+
+Start it from the right-click menu: 25 minutes of work, then a 5 minute break, and
+round again. It can pause your music during breaks.
+
+## Shortcuts
+
+| Press | To |
+|---|---|
+| Ctrl+Alt+I | Open or close |
+| Ctrl+Alt+M | Show the next player |
+| Ctrl+Alt+P | Play or pause |
+
+Change them, and the timer lengths, in `%APPDATA%\Dynamic Islet\settings.txt`, then
+restart the island. The right-click menu can turn shortcuts off, and says when
+another app already uses one.
+
 ## Notifications
 
 Nothing is shown until you pick apps under "Notifications from" in the
@@ -55,11 +82,10 @@ right-click menu. The system may still show its own banner as well.
 
 ## Privacy
 
-The reply of a finished session goes from the tool to the island on this PC only.
-It is kept in memory, never saved. So do
-commands waiting for your permission. Prompts and account tokens are never
-passed on. The menu can turn reply text off, or hide the island from screen
-sharing.
+Replies of finished sessions, and commands waiting for your permission, go from the
+tool to the island on this PC only. They are kept in memory, never saved. Prompts
+and account tokens are never passed on. The menu can turn reply text off, or hide
+the island from screen sharing.
 
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in the right-click menu. Titles from a web

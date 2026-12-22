@@ -97,7 +97,7 @@ impl Tool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct News {
     tool: usize,
-    waiting: bool,
+    pub waiting: bool,
     folder: String,
     pub pids: Vec<u32>,
     session: String,
@@ -305,6 +305,10 @@ impl Ai {
     }
 
     /// Shows `news` instead of the overview while the alert lasts.
+    pub fn has_news(&self) -> bool {
+        self.news.is_some() || self.has_asks()
+    }
+
     pub fn announce(&mut self, ui: &Ui, news: Option<News>) -> Result<()> {
         self.news = news;
         self.draw(ui)

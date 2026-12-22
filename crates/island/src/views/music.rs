@@ -665,7 +665,7 @@ impl Activity for Music {
         } else if (y - STRIP_Y).abs() <= 18.0 {
             let at = ((x - PAD + (FACE_STEP - FACE) / 2.0) / FACE_STEP).floor();
             let player = (at >= 0.0).then(|| self.players.iter().take(MAX_FACES).nth(at as usize)).flatten();
-            let Some(player) = player else { return Ok(false) };
+            let Some(player) = player else { return Ok(true) };
             self.command(Command::Show(player.id.clone()));
         } else if on(SEEK_X, SEEK.0, TIME_Y) && self.track.seekable && self.track.length > 0.0 {
             self.grab = Some((Grab::Seek, 0.0));
@@ -674,7 +674,8 @@ impl Activity for Music {
             self.grab = Some((Grab::Volume, 0.0));
             return self.pointer(ui, Pointer::Move, x, y);
         } else {
-            return Ok(false);
+            // Only the song itself leads to its app, not a missed button.
+            return Ok(y > TIME_Y - 16.0);
         }
         Ok(true)
     }

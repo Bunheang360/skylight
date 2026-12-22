@@ -5,13 +5,15 @@ $ErrorActionPreference = 'Stop'
 $from = Join-Path $PSScriptRoot '..\target\release'
 $to = Join-Path $env:LOCALAPPDATA 'DynamicIslet'
 $exe = Join-Path $to 'island.exe'
-foreach ($f in 'island.exe', 'island-hook.exe') {
+$files = 'island.exe', 'island-hook.exe', 'islet.exe'
+foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $from $f))) { throw "$f is missing. Run: cargo build --release --workspace" }
 }
 Get-Process island -ErrorAction SilentlyContinue | Stop-Process
 Start-Sleep -Milliseconds 500
 New-Item -ItemType Directory -Force $to | Out-Null
-Copy-Item (Join-Path $from 'island.exe'), (Join-Path $from 'island-hook.exe') $to -Force
+foreach ($f in $files) { Copy-Item (Join-Path $from $f) $to -Force }
+& (Join-Path $PSScriptRoot 'path.ps1') -Add $to
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Dynamic Islet.lnk'))
 $link.TargetPath = $exe
@@ -20,4 +22,4 @@ if ($StartWithWindows) {
     Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' DynamicIslet "`"$exe`""
 }
 if (-not $NoLaunch) { Start-Process $exe }
-"Installed to $to"
+"Installed to $to. Open a new terminal to use the islet command."

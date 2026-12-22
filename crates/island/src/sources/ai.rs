@@ -198,6 +198,13 @@ fn listen() {
             text.extend_from_slice(&part[..read as usize]);
         }
         let Ok(v) = serde_json::from_slice::<Value>(&text) else { continue };
+        if v["kind"] == "run" {
+            if let Some(mut run) = super::run::parse(&v) {
+                run.pids = lineage(run.pids, "").0;
+                post(Event::Run(run));
+            }
+            continue;
+        }
         let Some(update) = message(&v, now()) else { continue };
         if matches!(update, Update::Limits(_)) && text != saved {
             let _ = fs::write(store(), &text);

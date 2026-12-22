@@ -5,6 +5,7 @@ mod autostart;
 mod config;
 mod connect;
 mod island;
+mod keys;
 mod launch;
 mod render;
 mod shape;

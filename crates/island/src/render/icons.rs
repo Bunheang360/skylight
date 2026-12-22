@@ -61,6 +61,9 @@ pub const MORE: Icon = Icon { fill: "", line: "M9.4 5.6 L15.8 12 L9.4 18.4", pen
 pub const GO: Icon = Icon {
     fill: "", line: "M7 17 L17 7 M9 7 L17 7 L17 15", pen: (0.0, 2.2),
 };
+pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
+/// Command prompt, for builds.
+pub const PROMPT: Icon = Icon { fill: "", line: "M5.5 7 L10.5 12 L5.5 17 M13 17.5 L19 17.5", pen: (0.0, 2.4) };
 /// Four-point spark for AI activity.
 pub const SPARK: Icon = Icon {
     fill: "M12 3 C12.7 8.8 15.2 11.3 21 12 C15.2 12.7 12.7 15.2 12 21 \

@@ -81,6 +81,8 @@ pub enum Command {
     Seek(f64),
     /// Play or pause a player that may not be on show.
     ToggleIn(String),
+    /// Show the player after the current one.
+    ShowNext,
     /// The user chose this player.
     Show(String),
     /// Make this the favourite, or clear it when it already is.
@@ -273,6 +275,12 @@ impl Desk {
             Command::Show(id) => {
                 self.wishes.touched = None;
                 self.wishes.clicked = Some(id);
+            }
+            Command::ShowNext => {
+                let named: Vec<_> = self.held.iter().filter(|(_, h)| !h.title.is_empty()).map(|(id, _)| id).collect();
+                let at = named.iter().position(|id| Some(*id) == self.shown.as_ref()).map_or(0, |i| i + 1);
+                self.wishes.touched = None;
+                self.wishes.clicked = named.get(at % named.len().max(1)).map(|id| id.to_string());
             }
             Command::Favour(id) => {
                 let same = self.wishes.favourite.as_ref() == Some(&id);
