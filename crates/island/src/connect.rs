@@ -2,7 +2,7 @@
 
 use crate::sources::ai::{home, HOOKED};
 use serde_json::{json, Map, Value};
-use std::{fs, io, path::PathBuf};
+use std::{fs, io, path::{Path, PathBuf}};
 
 const MARK: &str = "island-hook";
 const EVENTS: [&str; 8] = [
@@ -24,8 +24,13 @@ pub fn connected() -> bool {
 }
 
 pub fn set(on: bool) -> io::Result<()> {
-    let path = settings();
-    let text = match fs::read_to_string(&path) {
+    let exe = if on { Some(place()?) } else { None };
+    write(&settings(), exe.as_deref())
+}
+
+/// Rewrites one settings file, with our entries for `exe` or without them.
+fn write(path: &Path, exe: Option<&str>) -> io::Result<()> {
+    let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => "{}".into(),
         Err(e) => return Err(e),
@@ -33,8 +38,8 @@ pub fn set(on: bool) -> io::Result<()> {
     // Refuse to touch a file we cannot fully understand.
     let mut all: Map<String, Value> = serde_json::from_str(&text)?;
     remove(&mut all);
-    if on {
-        add(&mut all, &place()?)?;
+    if let Some(exe) = exe {
+        add(&mut all, exe)?;
         if path.exists() {
             fs::write(path.with_extension("json.before-islet"), &text)?;
         }
@@ -110,6 +115,24 @@ mod tests {
         assert_eq!(all["statusLine"]["command"], "my-line");
         remove(&mut all);
         assert_eq!(all, mine);
+    }
+
+    #[test]
+    fn file_round_trip_keeps_a_copy_and_refuses_broken_files() {
+        let dir = std::env::temp_dir().join(format!("islet-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let mine = "{\n  \"theme\": \"dark\"\n}\n";
+        fs::write(&file, mine).unwrap();
+        write(&file, Some("C:/x/island-hook.exe")).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains(MARK));
+        assert_eq!(fs::read_to_string(dir.join("settings.json.before-islet")).unwrap(), mine);
+        write(&file, None).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), mine);
+        fs::write(&file, "{ // not plain json").unwrap();
+        assert!(write(&file, Some("x/island-hook.exe")).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{ // not plain json");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

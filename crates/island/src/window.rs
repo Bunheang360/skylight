@@ -49,15 +49,23 @@ impl Windows {
             // Alpha 1 is invisible but still receives the mouse.
             SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
 
-            // Join as an app bar that reserves no space, only to hear about
-            // fullscreen apps without polling.
-            SHAppBarMessage(ABM_NEW, &mut Self::bar(input));
-
             let me = Self { visual, input, scale: GetDpiForWindow(visual) as f32 / 96.0 };
+            me.join();
             me.place()?;
             me.show(true);
             Ok(me)
         }
+    }
+
+    /// Joins as an app bar that reserves no space, only to hear about
+    /// fullscreen apps without polling. Needed again if the shell restarts.
+    pub fn join(&self) {
+        unsafe { SHAppBarMessage(ABM_NEW, &mut Self::bar(self.input)) };
+    }
+
+    /// Current scale of the display the island is on.
+    pub fn real_scale(&self) -> f32 {
+        unsafe { GetDpiForWindow(self.visual) as f32 / 96.0 }
     }
 
     fn bar(input: HWND) -> APPBARDATA {

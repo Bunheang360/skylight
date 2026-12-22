@@ -2,8 +2,17 @@
 
 A lightweight, native island for the top of your Windows 11 desktop.
 
-**Status:** early development. Music, AI usage and notifications
-work. An installer is next.
+Shows your music with a live waveform and synced lyrics, AI usage limits, and
+notifications from the apps you pick. Uses about 10 MB of memory.
+
+## Install
+
+Build it as described below, then:
+
+    powershell -ExecutionPolicy Bypass -File packaging\install.ps1
+
+Add `-StartWithWindows` to open it at sign-in. `packaging\uninstall.ps1`
+removes it again, including anything it added to other tools' settings.
 
 ## Use
 

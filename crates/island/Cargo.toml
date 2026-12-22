@@ -62,3 +62,6 @@ features = [
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-core = "0.101"
+
+[build-dependencies]
+embed-resource = "3"
