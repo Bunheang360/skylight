@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod island;
 mod render;
 mod shape;
 mod window;
