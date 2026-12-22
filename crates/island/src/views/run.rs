@@ -1,6 +1,7 @@
 //! Builds and tests started with the `islet` command.
 
 use super::parts::tinted;
+use super::tick::Tick;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons::{self, Icon};
@@ -52,6 +53,7 @@ pub struct Runs {
     card: Layer,
     pill: Layer,
     bubble: Layer,
+    tick: Tick,
 }
 
 impl Runs {
@@ -62,7 +64,9 @@ impl Runs {
             card: ui.layer((W, TALL), |_| Ok(()))?,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
+            tick: Tick::new(ui, &main.content, 42.0, true)?,
         };
+        me.tick.place(ui, (left(W) + PAD + 21.0, TALL / 2.0))?;
         for (layer, w) in [(&me.card, W), (&me.pill, COMPACT)] {
             layer.visual.SetOffset(ui.v3((left(w), 0.0)))?;
             main.content.Children()?.InsertAtTop(&layer.visual)?;
@@ -88,7 +92,9 @@ impl Runs {
         !self.list.0.is_empty()
     }
 
-    fn draw(&self, ui: &Ui) -> Result<()> {
+    fn draw(&mut self, ui: &Ui) -> Result<()> {
+        let passed = self.list.0.last().is_some_and(|i| i.run.code == Some(0));
+        self.tick.show(ui, passed && self.form == Form::Expanded, 200)?;
         let Some(item) = self.list.0.last() else { return Ok(()) };
         let run = &item.run;
         let (glyph, tint, state): (&Icon, _, _) = match run.code {
@@ -101,7 +107,9 @@ impl Runs {
         match self.form {
             Form::Hidden | Form::Bar(_) => self.bubble.redraw(ui, |c| {
                 let middle = (PILL / 2.0, PILL / 2.0);
-                c.disc(middle, 12.0, &c.color(tint, 0.22)?);
+                if !passed {
+                    c.disc(middle, 12.0, &c.color(tint, 0.22)?);
+                }
                 tinted(c, glyph, middle, 17.0, tint, 1.0)
             }),
             Form::Compact => self.pill.redraw(ui, |c| {
@@ -111,8 +119,11 @@ impl Runs {
             }),
             Form::Expanded => self.card.redraw(ui, |c| {
                 let at = (PAD + 21.0, TALL / 2.0);
-                c.disc(at, 21.0, &c.color(tint, 0.2)?);
-                tinted(c, glyph, at, 25.0, tint, 1.0)?;
+                // The tick is a layer of its own.
+                if !passed {
+                    c.disc(at, 21.0, &c.color(tint, 0.2)?);
+                    tinted(c, glyph, at, 25.0, tint, 1.0)?;
+                }
                 let (x, w) = (PAD + 56.0, W - PAD * 2.0 - 56.0 - 64.0);
                 c.text.draw(c.dc, &run.name, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
                 let under = if run.folder.is_empty() { state.into() } else { format!("{state} \u{b7} {}", run.folder) };

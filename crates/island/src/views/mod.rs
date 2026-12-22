@@ -9,6 +9,7 @@ pub mod music;
 pub mod notice;
 pub mod parts;
 pub mod run;
+pub mod tick;
 
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;

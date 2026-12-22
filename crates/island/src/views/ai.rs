@@ -2,9 +2,10 @@
 
 use super::mascot::{self, Mascot};
 use super::parts::tinted;
+use super::tick::Tick;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
-use crate::render::icons::{self, Icon};
+use crate::render::icons;
 use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
 use crate::sources::ai::{self, Ask, Limit, Limits, Phase, Update, HOOKED, LOGGED};
@@ -23,6 +24,9 @@ const GAUGE: f32 = 120.0;
 /// Sizes of the figures.
 const SMALL: f32 = 18.0;
 const LARGE: f32 = 22.0;
+const HERO: f32 = 38.0;
+/// The mark stays this long before it turns into a tick.
+const TURN: u64 = 520;
 /// Older readings are dimmed.
 const OLD: i64 = 3600;
 /// Finished work stays on the island this long.
@@ -250,6 +254,12 @@ pub struct Ai {
     /// Figures for the bar and pill, and for the open view.
     small: [Mascot; TOOLS],
     large: [Mascot; TOOLS],
+    /// Finished work: the mark turns into a tick, big in the preview.
+    hero: [Mascot; TOOLS],
+    done: Tick,
+    ticks: [Tick; TOOLS],
+    /// False when the preview still has to play that.
+    cheered: bool,
     /// Room each gauge needs for its text.
     widths: [f32; TOOLS],
 }
@@ -274,6 +284,10 @@ impl Ai {
             gauges: [blank((GAUGE, PILL))?, blank((GAUGE, PILL))?],
             small: [Mascot::new(ui, main, 0, SMALL)?, Mascot::new(ui, main, 1, SMALL)?],
             large: [Mascot::new(ui, main, 0, LARGE)?, Mascot::new(ui, main, 1, LARGE)?],
+            hero: [Mascot::new(ui, main, 0, HERO)?, Mascot::new(ui, main, 1, HERO)?],
+            done: Tick::new(ui, &main.content, HERO, true)?,
+            ticks: [Tick::new(ui, &main.content, SMALL, false)?, Tick::new(ui, &main.content, SMALL, false)?],
+            cheered: false,
             widths: [0.0; TOOLS],
         };
         let put = main.content.Children()?;
@@ -324,6 +338,8 @@ impl Ai {
 
     pub fn announce(&mut self, ui: &Ui, news: Option<News>) -> Result<()> {
         self.news = news;
+        self.cheered = false;
+        self.done.again();
         self.draw(ui)
     }
 
@@ -457,7 +473,11 @@ impl Ai {
                 }
             }),
             Form::Compact => {
-                self.mark.redraw(ui, |c| glyph.map_or(Ok(()), |(glyph, tint)| tinted(c, glyph, middle, 21.0, tint, 1.0)))?;
+                self.mark.redraw(ui, |c| match glyph {
+                    // The tick draws itself.
+                    Some((glyph, tint)) if tint != GREEN => tinted(c, glyph, middle, 21.0, tint, 1.0),
+                    _ => Ok(()),
+                })?;
                 self.ring.redraw(ui, |c| match used {
                     Some(used) => ring(c, middle, 9.0, 3.2, used),
                     None => Ok(()),
@@ -542,13 +562,20 @@ impl Ai {
             let tool = &self.model.tools[i];
             let busy = tool.top().is_some_and(|s| s.phase == Phase::Working);
             // A sign takes its place when the tool needs or finished something.
-            let sign = tool.top().and_then(|s| s.current(now)).is_some_and(|p| p != Phase::Working);
+            let phase = tool.top().and_then(|s| s.current(now));
+            let sign = phase.is_some_and(|p| p != Phase::Working);
             let small = match form {
                 Form::Bar(from) => Some((from + 4.0 + x + 14.0, PILL / 2.0)),
                 Form::Compact if i == front => Some((left(COMPACT) + 1.0 + PILL / 2.0, PILL / 2.0)),
                 _ => None,
             }
-            .filter(|_| on && !sign);
+            .filter(|_| on);
+            let tick = small.filter(|_| phase == Some(Phase::Done));
+            if let Some(at) = tick {
+                self.ticks[i].place(ui, at)?;
+            }
+            self.ticks[i].show(ui, tick.is_some(), 120)?;
+            let small = small.filter(|_| !sign);
             if let Some(at) = small {
                 self.small[i].place(ui, at)?;
             }
@@ -564,6 +591,20 @@ impl Ai {
             self.large[i].work(ui, row.is_some() && busy)?;
             x += if on { self.widths[i] } else { 0.0 };
         }
+        let news = self.news.as_ref().filter(|n| form == Form::Expanded && self.asks.is_empty() && !n.waiting);
+        let place = news.map(|n| (n.tool, (left(W) + PAD + 21.0, news_y(n))));
+        for i in 0..TOOLS {
+            self.hero[i].layer.show(ui, place.is_some_and(|p| p.0 == i))?;
+        }
+        if let Some((tool, at)) = place {
+            if !self.cheered {
+                self.cheered = true;
+                self.hero[tool].place(ui, at)?;
+                self.hero[tool].leave(ui, TURN)?;
+                self.done.place(ui, at)?;
+            }
+        }
+        self.done.show(ui, place.is_some(), TURN + 120)?;
         Ok(())
     }
 }
@@ -706,21 +747,17 @@ impl Activity for Ai {
     }
 }
 
+/// Height of the sign beside a piece of news.
+fn news_y(news: &News) -> f32 {
+    if news.reply.is_some() { 38.0 } else { 42.0 }
+}
+
 fn draw_news(c: &Canvas, news: &News, lines: u32) -> Result<()> {
-    let (glyph, tint, title): (&Icon, _, _) = if news.waiting {
-        (&icons::ALERT, ORANGE, "needs your permission")
-    } else {
-        (&icons::CHECK, GREEN, "finished")
-    };
-    let brush = c.color(tint, 0.2)?;
-    let at = (PAD + 21.0, if news.reply.is_some() { 38.0 } else { 42.0 });
-    c.disc(at, 21.0, &brush);
+    let title = if news.waiting { "needs your permission" } else { "finished" };
     if news.waiting {
-        tinted(c, glyph, at, 24.0, tint, 1.0)?;
-    } else {
-        mascot::draw(c, news.tool, at, 24.0, 1.0)?;
-        c.disc((at.0 + 15.0, at.1 + 14.0), 8.5, &c.color((0.0, 0.0, 0.0), 1.0)?);
-        tinted(c, glyph, (at.0 + 15.0, at.1 + 14.0), 15.0, tint, 1.0)?;
+        let at = (PAD + 21.0, news_y(news));
+        c.disc(at, 21.0, &c.color(ORANGE, 0.2)?);
+        tinted(c, &icons::ALERT, at, 24.0, ORANGE, 1.0)?;
     }
     let (x, w) = (NEWS_X, W - NEWS_X - PAD);
     if let Some(reply) = &news.reply {
@@ -755,8 +792,7 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
             c.disc(at, 8.5, &c.color(ORANGE, 0.25)?);
             tinted(c, &icons::ALERT, at, 15.0, ORANGE, 1.0)?;
         }
-        Some(Phase::Done) => tinted(c, &icons::CHECK, at, 18.0, GREEN, 1.0)?,
-        // The figure is a layer of its own.
+        // The mark and the tick are layers of their own.
         _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
