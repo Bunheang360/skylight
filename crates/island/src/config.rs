@@ -10,6 +10,10 @@ pub struct Config {
     pub wide: bool,
     /// Look up synced lyrics online (sends title and artist).
     pub lyrics: bool,
+    /// Show the text of AI replies, not only that they are finished.
+    pub replies: bool,
+    /// Keep the island out of screenshots and screen sharing.
+    pub private: bool,
     /// Installed font family to use instead of the bundled one.
     pub font: Option<String>,
     /// App id of the player that wins over others.
@@ -20,7 +24,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, font: None, favourite: None, notify: vec![] }
+        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, font: None, favourite: None, notify: vec![] }
     }
 }
 
@@ -49,6 +53,8 @@ impl Config {
                 "hide_when_idle" => c.hide_when_idle = on,
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
+                "replies" => c.replies = on,
+                "private" => c.private = on,
                 "font" => c.font = (!value.is_empty()).then(|| value.into()),
                 "favourite" => c.favourite = (!value.is_empty()).then(|| value.into()),
                 "notify" => {
@@ -69,6 +75,10 @@ impl Config {
              wide = {}\n\
              # Sends song title and artist to an online lyrics service.\n\
              lyrics = {}\n\
+             # Show the text of AI replies. It is never saved.\n\
+             replies = {}\n\
+             # Leave the island out of screenshots and screen sharing.\n\
+             private = {}\n\
              # Name of an installed font, or empty for the built-in one.\n\
              font = {}\n\
              # App id of your favourite player. Set it with the star in the sound list.\n\
@@ -78,6 +88,8 @@ impl Config {
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
+            yes(self.replies),
+            yes(self.private),
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
@@ -95,6 +107,8 @@ mod tests {
             hide_when_idle: true,
             wide: false,
             lyrics: false,
+            replies: false,
+            private: true,
             font: Some("Some Font".into()),
             favourite: Some("Player.exe".into()),
             notify: vec!["Mail".into(), "Team Chat".into()],

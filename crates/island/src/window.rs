@@ -101,6 +101,12 @@ impl Windows {
         }
     }
 
+    /// Leaves the island out of screenshots and screen sharing.
+    pub fn private(&self, on: bool) {
+        let what = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        let _ = unsafe { SetWindowDisplayAffinity(self.visual, what) };
+    }
+
     pub fn show(&self, show: bool) {
         for w in [self.visual, self.input] {
             let _ = unsafe { ShowWindow(w, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };

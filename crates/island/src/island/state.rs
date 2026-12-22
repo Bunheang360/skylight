@@ -163,6 +163,11 @@ impl State {
         self.alert = Some(kind);
     }
 
+    /// Keeps what an alert shows open, as if the user had opened it.
+    pub fn adopt(&mut self) {
+        self.expanded = self.alert.take().or(self.expanded);
+    }
+
     pub fn alert_over(&mut self) {
         self.alert = None;
     }
@@ -230,6 +235,17 @@ mod tests {
         assert_eq!(s.view(), View::Expanded(Notice));
         s.alert_over();
         assert_eq!(s.view(), View::Expanded(Music));
+    }
+
+    #[test]
+    fn adopted_alert_stays_until_closed() {
+        let mut s = with(&[Music]);
+        s.alert(Ai);
+        s.adopt();
+        s.alert_over();
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.close();
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
     }
 
     #[test]

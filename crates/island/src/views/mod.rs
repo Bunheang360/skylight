@@ -38,6 +38,10 @@ pub trait Activity {
     fn bubble(&self) -> &Layer;
     /// Expanded view only, relative to its top-left. True if used.
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool>;
+    /// Moves content that is longer than the view. False when it cannot move.
+    fn scroll(&mut self, _: &Ui, _: f32) -> Result<bool> {
+        Ok(false)
+    }
     /// Opens whatever this activity belongs to.
     fn open(&self);
 }

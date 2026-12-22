@@ -27,12 +27,12 @@ removes it again, including anything it added to other tools' settings.
 
 ## AI usage
 
-Rings show how much of the 5-hour and weekly limits is used. The island also
-tells you when a session needs permission or finishes a long task. Turn on
+The bar shows the limit closest to running out for each tool. Open it for the
+5-hour and weekly limits and a list of sessions. When a session finishes, a
+preview of its reply appears. Hover to read it all. Turn on
 "Connect AI tools" in the right-click menu to start. This adds a few entries to
 the tool's own settings file, after saving a copy, and turning it off removes
-them. Prompts and code are never stored or passed on, and account tokens are never
-read.
+them.
 
 ## Players and sound
 
@@ -48,6 +48,11 @@ Nothing is shown until you pick apps under "Notifications from" in the
 right-click menu. The system may still show its own banner as well.
 
 ## Privacy
+
+The reply of a finished session goes from the tool to the island on this PC only.
+It is kept in memory, never saved. Prompts and account tokens are never read or
+passed on. The menu can turn reply text off, or hide the island from screen
+sharing.
 
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in the right-click menu. Titles from a web

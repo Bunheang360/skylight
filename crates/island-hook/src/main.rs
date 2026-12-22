@@ -1,6 +1,6 @@
 //! Called by an AI coding tool. Reads its JSON from stdin, keeps only what the
-//! island shows (never prompts, code or file contents) and passes that on
-//! through a named pipe. Exits at once when the island is not running.
+//! island shows (the final reply, never prompts, code or file contents) and
+//! passes that on through a named pipe. Exits at once when the island is not running.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -56,7 +56,10 @@ fn event(input: &Value) -> Option<Value> {
             _ => return None,
         },
         "Stop" | "StopFailure" => "done",
-        "SessionEnd" | "Interrupt" => "gone",
+        // Compacting happens in the middle of a turn.
+        "SessionStart" if input["source"] != "compact" => "idle",
+        "Interrupt" => "idle",
+        "SessionEnd" => "gone",
         _ => return None,
     };
     let folder = input["cwd"].as_str().unwrap_or("").trim_end_matches(['/', '\\']);
@@ -67,7 +70,20 @@ fn event(input: &Value) -> Option<Value> {
         "folder": folder.rsplit(['/', '\\']).next(),
         "tool": input["tool_name"],
         "pids": ancestors(),
+        "reply": input["last_assistant_message"].as_str().map(|r| cut(r, REPLY)),
     }))
+}
+
+/// Longest reply passed on, in bytes.
+const REPLY: usize = 8192;
+
+/// At most `max` bytes, without splitting a character.
+fn cut(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn send(message: &str) {
@@ -145,6 +161,15 @@ mod tests {
         })).unwrap();
         assert!(!e.to_string().contains("secret"));
         assert_eq!((e["phase"].as_str(), e["folder"].as_str()), (Some("waiting"), Some("site")));
+    }
+
+    #[test]
+    fn passes_the_final_reply_within_its_limit() {
+        let long = "\u{e9}".repeat(REPLY);
+        let e = event(&json!({ "hook_event_name": "Stop", "last_assistant_message": long })).unwrap();
+        assert_eq!((e["phase"].as_str(), e["reply"].as_str().map(str::len)), (Some("done"), Some(REPLY)));
+        assert_eq!(cut("a\u{e9}", 2), "a");
+        assert!(event(&json!({ "hook_event_name": "SessionStart", "source": "compact" })).is_none());
     }
 
     #[test]

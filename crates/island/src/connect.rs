@@ -5,8 +5,8 @@ use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
 const MARK: &str = "island-hook";
-const EVENTS: [&str; 8] = [
-    "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure",
+const EVENTS: [&str; 9] = [
+    "SessionStart", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure",
     "Interrupt", "SessionEnd",
 ];
 

@@ -122,6 +122,19 @@ impl Canvas<'_> {
         let area = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillEllipse(&area, brush) };
     }
+    /// Straight line with round ends.
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), pen: f32, brush: &ID2D1SolidColorBrush) -> Result<()> {
+        unsafe { self.dc.DrawLine(Vector2 { x: a.0, y: a.1 }, Vector2 { x: b.0, y: b.1 }, brush, pen, &self.round()?) };
+        Ok(())
+    }
+    fn round(&self) -> Result<ID2D1StrokeStyle> {
+        let ends = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            ..Default::default()
+        };
+        unsafe { self.dc.GetFactory()?.CreateStrokeStyle(&ends, None) }
+    }
     /// Clockwise from the top, `part` of a full circle, with round ends.
     pub fn arc(
         &self, (x, y): (f32, f32), radius: f32, pen: f32, part: f32, brush: &ID2D1SolidColorBrush,
@@ -146,15 +159,7 @@ impl Canvas<'_> {
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
-            let round = factory.CreateStrokeStyle(
-                &D2D1_STROKE_STYLE_PROPERTIES {
-                    startCap: D2D1_CAP_STYLE_ROUND,
-                    endCap: D2D1_CAP_STYLE_ROUND,
-                    ..Default::default()
-                },
-                None,
-            )?;
-            self.dc.DrawGeometry(&path, brush, pen, &round);
+            self.dc.DrawGeometry(&path, brush, pen, &self.round()?);
         }
         Ok(())
     }

@@ -24,8 +24,13 @@ const OLD: i64 = 3600;
 const LINGER: i64 = 20;
 /// Work with no sign of life for this long has probably crashed.
 const LOST: i64 = 900;
-/// Only announce the end of turns that took at least this long.
-const LONG: i64 = 20;
+const LIST: f32 = 40.0;
+const MAX_LIST: usize = 4;
+/// Reply page: a bar on top, then at most this much text.
+const HEAD: f32 = 54.0;
+const PAGE: f32 = 256.0;
+const BODY: Style = style(14.0, 450.0, Align::Left);
+const NEWS_X: f32 = PAD + 56.0;
 
 type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
@@ -38,9 +43,26 @@ struct Session {
     phase: Phase,
     folder: String,
     pids: Vec<u32>,
+    owner: Option<u32>,
+    reply: Option<String>,
     /// Start of the current turn, and the last event.
     began: i64,
     at: i64,
+}
+
+impl Session {
+    /// Phase as far as the bar is concerned: old news is no news.
+    fn current(&self, now: i64) -> Option<Phase> {
+        match self.phase {
+            Phase::Done if now - self.at >= LINGER => None,
+            Phase::Idle | Phase::Gone => None,
+            phase => Some(phase),
+        }
+    }
+
+    fn rank(&self) -> (u8, i64) {
+        (match self.phase { Phase::Waiting => 2, Phase::Working => 1, _ => 0 }, self.at)
+    }
 }
 
 #[derive(Default)]
@@ -58,9 +80,7 @@ impl Tool {
 
     /// The session most worth showing: waiting, then working, then newest.
     fn top(&self) -> Option<&Session> {
-        self.sessions.iter().max_by_key(|s| {
-            (match s.phase { Phase::Waiting => 2, Phase::Working => 1, _ => 0 }, s.at)
-        })
+        self.sessions.iter().max_by_key(|s| s.rank())
     }
 }
 
@@ -71,6 +91,8 @@ pub struct News {
     waiting: bool,
     folder: String,
     pub pids: Vec<u32>,
+    session: String,
+    reply: Option<String>,
 }
 
 /// Everything known, without any drawing.
@@ -100,7 +122,8 @@ impl Model {
             _ => now,
         };
         let new = Session {
-            id: a.session, phase: a.phase, folder: a.folder.clone(), pids: a.pids.clone(), began, at: now,
+            id: a.session.clone(), phase: a.phase, folder: a.folder.clone(), pids: a.pids.clone(),
+            owner: a.owner, reply: a.reply.clone(), began, at: now,
         };
         match at {
             Some(i) => sessions[i] = new,
@@ -109,24 +132,41 @@ impl Model {
         let changed = before.map(|b| b.0) != Some(a.phase);
         let tell = match a.phase {
             Phase::Waiting => changed,
-            Phase::Done => changed && now - began >= LONG,
+            Phase::Done => changed,
             _ => false,
         };
-        tell.then_some(News { tool, waiting: a.phase == Phase::Waiting, folder: a.folder, pids: a.pids })
+        tell.then_some(News {
+            tool, waiting: a.phase == Phase::Waiting, folder: a.folder, pids: a.pids,
+            session: a.session, reply: a.reply,
+        })
     }
 
-    fn expire(&mut self, now: i64) {
+    /// Drops sessions that closed. `open` tells whether a process still runs.
+    fn expire(&mut self, now: i64, open: impl Fn(u32) -> bool) {
         for t in &mut self.tools {
-            t.sessions.retain(|s| match s.phase {
-                Phase::Done => now - s.at < LINGER,
-                Phase::Waiting => true,
+            t.sessions.retain(|s| match (s.owner, s.phase) {
+                (Some(owner), _) => open(owner),
+                (None, Phase::Waiting) => true,
                 _ => now - s.at < LOST,
             });
         }
     }
 
-    fn live(&self) -> bool {
-        self.tools.iter().any(|t| !t.sessions.is_empty())
+    fn live(&self, now: i64) -> bool {
+        self.tools.iter().flat_map(|t| &t.sessions).any(|s| s.current(now).is_some())
+    }
+
+    /// Sessions with their tool, most urgent first.
+    fn list(&self) -> Vec<(usize, &Session)> {
+        let tools = self.tools.iter().enumerate();
+        let mut all: Vec<_> = tools.flat_map(|(i, t)| t.sessions.iter().map(move |s| (i, s))).collect();
+        all.sort_by_key(|(_, s)| std::cmp::Reverse(s.rank()));
+        all.truncate(MAX_LIST);
+        all
+    }
+
+    fn session(&self, tool: usize, id: &str) -> Option<&Session> {
+        self.tools[tool].sessions.iter().find(|s| s.id == id)
     }
 
     fn known(&self) -> Vec<usize> {
@@ -134,8 +174,7 @@ impl Model {
     }
 
     fn top(&self) -> Option<&Session> {
-        let order = |s: &Session| match s.phase { Phase::Waiting => 2, Phase::Working => 1, _ => 0 };
-        self.tools.iter().filter_map(Tool::top).max_by_key(|s| (order(s), s.at))
+        self.tools.iter().filter_map(Tool::top).max_by_key(|s| s.rank())
     }
 
     /// Fullest short limit, for the small ring.
@@ -148,6 +187,13 @@ impl Model {
 pub struct Ai {
     model: Model,
     news: Option<News>,
+    /// Session whose reply is open, and how far down it is scrolled.
+    reading: Option<(usize, String, f32)>,
+    /// Height of the open reply and lines of the preview.
+    long: f32,
+    preview: u32,
+    /// Window belonging to the pressed row.
+    aim: Option<Vec<u32>>,
     form: Form,
     mark: Layer,
     ring: Layer,
@@ -165,11 +211,15 @@ impl Ai {
         let me = Self {
             model: Model::default(),
             news: None,
+            reading: None,
+            long: 0.0,
+            preview: 0,
+            aim: None,
             form: Form::Hidden,
             mark: blank((PILL, PILL))?,
             ring: blank((PILL, PILL))?,
-            rows: blank((W, TOP * 2.0 + ROW * TOOLS as f32))?,
-            banner: blank((W, 84.0))?,
+            rows: blank((W, HEAD + PAGE + 40.0))?,
+            banner: blank((W, 142.0))?,
             bubble: blank((PILL, PILL))?,
             gauges: [blank((GAUGE, PILL))?, blank((GAUGE, PILL))?],
             widths: [0.0; TOOLS],
@@ -216,12 +266,51 @@ impl Ai {
     }
 
     pub fn expire(&mut self, ui: &Ui) -> Result<()> {
-        self.model.expire(ai::now());
+        self.model.expire(ai::now(), |pid| crate::sources::apps::exe(pid).is_some());
         self.draw(ui)
     }
 
     pub fn live(&self) -> bool {
-        self.model.live()
+        self.model.live(ai::now())
+    }
+
+    /// Turns the preview on screen into the whole reply. False when there is
+    /// none.
+    pub fn read_news(&mut self, ui: &Ui) -> Result<bool> {
+        let Some(news) = self.news.take_if(|n| n.reply.is_some()) else { return Ok(false) };
+        self.read(ui, news.tool, news.session)?;
+        Ok(true)
+    }
+
+    fn read(&mut self, ui: &Ui, tool: usize, id: String) -> Result<()> {
+        let reply = self.model.session(tool, &id).and_then(|s| s.reply.as_deref());
+        self.long = ui.text.height(reply.unwrap_or(""), BODY, W - PAD * 2.0)?;
+        self.reading = Some((tool, id, 0.0));
+        self.draw(ui)
+    }
+
+    pub fn forget_replies(&mut self) {
+        self.reading = None;
+        self.news = None;
+        for s in self.model.tools.iter_mut().flat_map(|t| &mut t.sessions) {
+            s.reply = None;
+        }
+    }
+
+    /// The open reply, unless its session went away or moved on.
+    fn open_reply(&self) -> Option<(usize, &Session, &str, f32)> {
+        let (tool, id, from) = self.reading.as_ref()?;
+        let session = self.model.session(*tool, id)?;
+        Some((*tool, session, session.reply.as_deref()?, *from))
+    }
+
+    fn page(&self) -> f32 {
+        self.long.clamp(20.0, PAGE)
+    }
+
+    /// Top of the session list.
+    fn list_top(&self) -> f32 {
+        TOP + ROW * self.model.known().len() as f32
     }
 
     /// Worth opening even when no session is running.
@@ -231,11 +320,17 @@ impl Ai {
 
     fn draw(&mut self, ui: &Ui) -> Result<()> {
         let now = ai::now();
+        if self.open_reply().is_none() {
+            self.reading = None;
+        }
+        if let Some(reply) = self.news.as_ref().and_then(|n| n.reply.as_deref()) {
+            self.preview = ui.text.lines(&reply.replace("\n\n", "\n"), BODY, W - NEWS_X - PAD)?.min(3);
+        }
         for i in self.model.known() {
             self.widths[i] = gauge(ui, i, &self.model.tools[i], now)?.2;
         }
         let middle = (PILL / 2.0, PILL / 2.0);
-        let (glyph, tint) = match self.model.top().map(|s| s.phase) {
+        let (glyph, tint) = match self.model.top().and_then(|s| s.current(now)) {
             Some(Phase::Waiting) => (&icons::ALERT, ORANGE),
             Some(Phase::Done) => (&icons::CHECK, GREEN),
             _ => (&icons::SPARK, WHITE),
@@ -261,7 +356,8 @@ impl Ai {
                 Ok(())
             }
             Form::Expanded => match &self.news {
-                Some(news) => self.banner.redraw(ui, |c| draw_news(c, news)),
+                Some(news) => self.banner.redraw(ui, |c| draw_news(c, news, self.preview)),
+                None if self.reading.is_some() => self.rows.redraw(ui, |c| self.draw_reply(c)),
                 None => self.rows.redraw(ui, |c| self.draw_rows(c, now)),
             },
         }
@@ -276,8 +372,7 @@ impl Ai {
             let (what, tint) = match tool.top() {
                 Some(s) if s.phase == Phase::Waiting => (format!("Needs you \u{b7} {}", s.folder), ORANGE),
                 Some(s) if s.phase == Phase::Working => (format!("Working \u{b7} {}", s.folder), GREEN),
-                Some(s) => (format!("Finished \u{b7} {}", s.folder), WHITE),
-                None => (age(tool.limits.map_or(0, |l| l.at), now), WHITE),
+                _ => (age(tool.limits.map_or(0, |l| l.at), now), WHITE),
             };
             let alpha = if tint == WHITE { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
@@ -289,6 +384,39 @@ impl Ai {
             dial(c, (W - PAD - 92.0, y + 34.0), limits.short, "5 h", now)?;
             dial(c, (W - PAD - 24.0, y + 34.0), limits.week, "Week", now)?;
         }
+        for (i, (tool, s)) in self.model.list().into_iter().enumerate() {
+            let y = self.list_top() + (i as f32 + 0.5) * LIST;
+            let (what, tint) = match s.phase {
+                Phase::Waiting => ("Needs you".into(), ORANGE),
+                Phase::Working => (format!("Working {}", span(now - s.began)), GREEN),
+                Phase::Done => (format!("Finished {} ago", span(now - s.at)), WHITE),
+                _ => ("Open".into(), WHITE),
+            };
+            let alpha = if tint == WHITE { 0.5 } else { 1.0 };
+            c.disc((PAD + 5.0, y), 3.5, &c.color(tint, alpha)?);
+            let (x, mid) = (PAD + 20.0, W - PAD - 150.0);
+            let name = if s.folder.is_empty() { label(tool) } else { s.folder.clone() };
+            c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0, mid - x, 22.0), &c.white(0.95)?)?;
+            c.text.draw(c.dc, &what, style(12.5, 500.0, Align::Right), (mid, y - 11.0, 126.0, 22.0), &c.color(tint, alpha)?)?;
+            let mark = if s.reply.is_some() { &icons::MORE } else { &icons::GO };
+            tinted(c, mark, (W - PAD - 8.0, y), 16.0, WHITE, 0.45)?;
+        }
+        Ok(())
+    }
+
+    fn draw_reply(&self, c: &Canvas) -> Result<()> {
+        let Some((tool, s, reply, from)) = self.open_reply() else { return Ok(()) };
+        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, WHITE, 0.8)?;
+        tinted(c, &icons::GO, (W - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
+        let title = format!("{} \u{b7} {}", label(tool), s.folder);
+        c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, W - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
+        let h = self.page();
+        c.text.page(c.dc, reply, BODY, (PAD, HEAD, W - PAD * 2.0, h), from, &c.white(0.85)?)?;
+        if self.long > h {
+            let tall = (h * h / self.long).max(18.0);
+            let y = HEAD + (h - tall) * from / (self.long - h);
+            c.line((W - 11.0, y + 1.5), (W - 11.0, y + tall - 1.5), 3.0, &c.white(0.3)?)?;
+        }
         Ok(())
     }
 }
@@ -296,8 +424,15 @@ impl Ai {
 impl Activity for Ai {
     fn size(&self, form: Form) -> (f32, f32) {
         match form {
+            Form::Expanded if self.news.as_ref().is_some_and(|n| n.reply.is_some()) => {
+                (W, 62.0 + self.preview as f32 * 19.0)
+            }
             Form::Expanded if self.news.is_some() => (W, 84.0),
-            Form::Expanded => (W, TOP * 2.0 + ROW * self.model.known().len().max(1) as f32),
+            Form::Expanded if self.open_reply().is_some() => (W, HEAD + self.page() + 20.0),
+            Form::Expanded => {
+                let list = self.model.list().len() as f32 * LIST;
+                (W, self.list_top().max(TOP + ROW) + list + if list > 0.0 { 12.0 } else { TOP })
+            }
             Form::Bar(_) => (10.0 + self.model.known().iter().map(|i| self.widths[*i]).sum::<f32>(), PILL),
             _ => (COMPACT, PILL),
         }
@@ -305,6 +440,9 @@ impl Activity for Ai {
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
         self.form = form;
+        if form != Form::Expanded {
+            self.reading = None;
+        }
         self.draw(ui)?;
         let open = form == Form::Expanded;
         self.mark.show(ui, form == Form::Compact)?;
@@ -332,29 +470,77 @@ impl Activity for Ai {
         &self.bubble
     }
 
-    fn pointer(&mut self, _: &Ui, _: Pointer, _: f32, _: f32) -> Result<bool> {
-        Ok(false)
+    fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
+        if what != Pointer::Down {
+            return Ok(false);
+        }
+        self.aim = None;
+        if self.news.is_some() {
+            return Ok(false);
+        }
+        if let Some((_, s, ..)) = self.open_reply() {
+            if y < HEAD && x < W / 2.0 {
+                self.reading = None;
+                self.draw(ui)?;
+                return Ok(true);
+            }
+            // The arrow opens the window; the text itself does nothing.
+            self.aim = Some(s.pids.clone());
+            return Ok(y >= HEAD);
+        }
+        let row = ((y - self.list_top()) / LIST).floor();
+        let list = self.model.list();
+        let picked = (row >= 0.0).then(|| list.get(row as usize)).flatten();
+        let picked = picked.map(|(tool, s)| (*tool, s.id.clone(), s.pids.clone(), s.reply.is_some()));
+        match picked {
+            Some((tool, id, _, true)) => {
+                self.read(ui, tool, id)?;
+                Ok(true)
+            }
+            Some((_, _, pids, false)) => {
+                self.aim = Some(pids);
+                Ok(false)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
+        let end = (self.long - self.page()).max(0.0);
+        let Some((_, _, from)) = &mut self.reading else { return Ok(false) };
+        let to = (*from + by).clamp(0.0, end);
+        if to == *from {
+            return Ok(false);
+        }
+        *from = to;
+        self.draw(ui)?;
+        Ok(true)
     }
 
     fn open(&self) {
-        let pids = self.news.as_ref().map(|n| &n.pids).or(self.model.top().map(|s| &s.pids));
+        let pids = self.news.as_ref().map(|n| &n.pids).or(self.aim.as_ref()).or(self.model.top().map(|s| &s.pids));
         if let Some(pids) = pids {
             launch::focus_process(pids);
         }
     }
 }
 
-fn draw_news(c: &Canvas, news: &News) -> Result<()> {
+fn draw_news(c: &Canvas, news: &News, lines: u32) -> Result<()> {
     let (glyph, tint, title): (&Icon, _, _) = if news.waiting {
         (&icons::ALERT, ORANGE, "needs your permission")
     } else {
         (&icons::CHECK, GREEN, "finished")
     };
     let brush = c.color(tint, 0.2)?;
-    let at = (PAD + 21.0, 42.0);
+    let at = (PAD + 21.0, if news.reply.is_some() { 38.0 } else { 42.0 });
     c.disc(at, 21.0, &brush);
     tinted(c, glyph, at, 24.0, tint, 1.0)?;
-    let (x, w) = (PAD + 56.0, W - PAD * 2.0 - 56.0);
+    let (x, w) = (NEWS_X, W - NEWS_X - PAD);
+    if let Some(reply) = &news.reply {
+        let title = format!("{} \u{b7} {}", label(news.tool), news.folder);
+        c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 16.0, w, 24.0), &c.white(1.0)?)?;
+        return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, 41.0, w, lines as f32 * 19.0), &c.white(0.7)?);
+    }
     let title = format!("{} {title}", label(news.tool));
     c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
     c.text.draw(c.dc, &news.folder, style(14.0, 450.0, Align::Left), (x, 42.0, w, 20.0), &c.white(0.6)?)
@@ -375,7 +561,7 @@ fn gauge(ui: &Ui, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)>
 fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(String, f32, f32)) -> Result<()> {
     let at = (14.0, PILL / 2.0);
     let used = tool.tightest(now);
-    let phase = tool.top().map(|s| s.phase);
+    let phase = tool.top().and_then(|s| s.current(now));
     let old = phase.is_none() && tool.limits.is_none_or(|l| now - l.at > OLD);
     match phase {
         Some(Phase::Waiting) => {
@@ -424,6 +610,15 @@ fn label(tool: usize) -> String {
     name[..1].to_uppercase() + &name[1..]
 }
 
+/// Short length of time, such as "45 s" or "2 h".
+fn span(seconds: i64) -> String {
+    match seconds.max(0) {
+        s @ 0..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
 fn age(at: i64, now: i64) -> String {
     match (now - at).max(0) / 60 {
         0 => "Updated just now".into(),
@@ -465,33 +660,49 @@ mod tests {
     use super::*;
 
     fn act(session: &str, phase: Phase) -> Update {
-        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![] })
+        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![], owner: None,
+            reply: (phase == Phase::Done).then(|| "ok".into()),
+        })
     }
 
     #[test]
-    fn announces_waiting_once_and_only_long_turns() {
+    fn announces_waiting_once_and_every_finished_turn() {
         let mut m = Model::default();
         assert_eq!(m.apply(0, act("a", Phase::Working), 0), None);
         assert!(m.apply(0, act("a", Phase::Waiting), 5).unwrap().waiting);
         assert_eq!(m.apply(0, act("a", Phase::Waiting), 6), None);
         m.apply(0, act("a", Phase::Working), 7);
         assert!(!m.apply(0, act("a", Phase::Done), 30).unwrap().waiting);
-        m.apply(0, act("a", Phase::Working), 31);
         assert_eq!(m.apply(0, act("a", Phase::Done), 33), None);
+        // A new turn makes the old reply go away.
+        assert_eq!(m.session(0, "a").unwrap().reply.as_deref(), Some("ok"));
+        m.apply(0, act("a", Phase::Working), 34);
+        assert_eq!(m.session(0, "a").unwrap().reply, None);
+        assert_eq!(m.apply(1, act("b", Phase::Idle), 35), None);
     }
 
     #[test]
-    fn sessions_leave_when_done_gone_or_lost() {
+    fn sessions_stay_listed_until_they_close() {
         let mut m = Model::default();
-        m.apply(0, act("a", Phase::Done), 0);
-        m.apply(0, act("b", Phase::Working), 0);
+        let owned = |id: &str, phase, owner| match act(id, phase) {
+            Update::Activity(a) => Update::Activity(ai::Activity { owner: Some(owner), ..a }),
+            u => u,
+        };
+        m.apply(0, owned("a", Phase::Done, 1), 0);
+        m.apply(0, owned("b", Phase::Working, 2), 0);
         m.apply(1, act("c", Phase::Waiting), 0);
-        m.expire(LINGER);
-        assert_eq!(m.top().unwrap().id, "c");
+        let ids = |m: &Model| m.list().iter().map(|(_, s)| s.id.clone()).collect::<Vec<_>>();
+        m.expire(LOST * 9, |_| true);
+        assert_eq!(ids(&m), ["c", "b", "a"]);
+        m.expire(LOST * 9, |pid| pid != 2);
         m.apply(1, act("c", Phase::Gone), 21);
-        assert_eq!(m.top().unwrap().id, "b");
-        m.expire(LOST);
-        assert!(!m.live());
+        assert_eq!(ids(&m), ["a"]);
+        // Finished long ago: listed, but the bar is calm.
+        assert!(m.live(LINGER - 1) && !m.live(LINGER));
+        // Without a known process, silence ends it.
+        m.apply(1, act("d", Phase::Idle), 0);
+        m.expire(LOST, |_| true);
+        assert_eq!(ids(&m), ["a"]);
     }
 
     #[test]

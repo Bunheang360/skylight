@@ -143,6 +143,7 @@ impl App {
         };
         let config = Config::load();
         let windows = Windows::create(Some(input_proc))?;
+        windows.private(config.private);
         let compositor = Compositor::new()?;
         let target = unsafe {
             compositor
@@ -297,7 +298,10 @@ impl App {
         Ok(())
     }
 
-    fn ai(&mut self, tool: usize, update: ai::Update) -> Result<()> {
+    fn ai(&mut self, tool: usize, mut update: ai::Update) -> Result<()> {
+        if let ai::Update::Activity(a) = &mut update {
+            a.reply = a.reply.take().filter(|_| self.config.replies);
+        }
         if self.views.ai.is_none() {
             self.views.ai = Some(Ai::new(&self.ui, &self.main, &self.bubble)?);
         }
@@ -518,6 +522,17 @@ impl App {
             if self.state.view() == View::Hidden {
                 self.state.reveal();
             }
+            // Hovering a preview opens the whole reply.
+            if self.state.view() == View::Expanded(Kind::Ai) {
+                if let Some(view) = &mut self.views.ai {
+                    if view.read_news(&self.ui)? {
+                        self.stop(Timer::Alert);
+                        self.state.adopt();
+                        self.shown = None;
+                        return self.refresh();
+                    }
+                }
+            }
             let under = self.cursor().and_then(|x| self.under(x));
             self.state.expand(under);
             self.refresh()?;
@@ -569,6 +584,16 @@ impl App {
         if self.scrolled.replace(Instant::now()).is_none_or(|t| t.elapsed() > PAUSE) {
             self.swiped = false;
             self.scroll = (0.0, 0.0);
+        }
+        if !sideways && self.scroll.1 == 0.0 {
+            if let View::Expanded(kind) = self.state.view() {
+                let moved = self.views.get(kind).map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))?;
+                if moved {
+                    // The rest of this gesture must not hide the island.
+                    self.swiped = true;
+                    return Ok(());
+                }
+            }
         }
         if self.swiped {
             // Ignore the rest of the gesture and its inertia.
@@ -642,6 +667,8 @@ const MENU_FILE: usize = 4;
 const MENU_QUIT: usize = 5;
 const MENU_AI: usize = 6;
 const MENU_WIDE: usize = 7;
+const MENU_REPLIES: usize = 8;
+const MENU_PRIVATE: usize = 9;
 /// First of the notification apps.
 const MENU_APPS: usize = 100;
 
@@ -659,6 +686,8 @@ fn menu(window: HWND) -> Result<()> {
         if connect::available() {
             add(MENU_AI, w!("Connect AI tools"), connect::connected())?;
         }
+        add(MENU_REPLIES, w!("Show AI reply text"), config.replies)?;
+        add(MENU_PRIVATE, w!("Hide from screen sharing"), config.private)?;
         let list = CreatePopupMenu()?;
         for (i, (app, on)) in apps.iter().enumerate() {
             let flags = if *on { MF_CHECKED } else { MF_STRING };
@@ -703,7 +732,7 @@ fn menu(window: HWND) -> Result<()> {
         }
         MENU_START => autostart::set(!autostart::enabled()),
         MENU_QUIT => unsafe { PostQuitMessage(0) },
-        MENU_IDLE | MENU_LYRICS | MENU_WIDE => {
+        MENU_IDLE | MENU_LYRICS | MENU_WIDE | MENU_REPLIES | MENU_PRIVATE => {
             with(|a| {
                 if picked == MENU_IDLE {
                     a.config.hide_when_idle ^= true;
@@ -711,6 +740,14 @@ fn menu(window: HWND) -> Result<()> {
                 } else if picked == MENU_WIDE {
                     a.config.wide ^= true;
                     a.state.wide = a.config.wide;
+                } else if picked == MENU_REPLIES {
+                    a.config.replies ^= true;
+                    if let Some(view) = a.views.ai.as_mut().filter(|_| !a.config.replies) {
+                        view.forget_replies();
+                    }
+                } else if picked == MENU_PRIVATE {
+                    a.config.private ^= true;
+                    a.windows.private(a.config.private);
                 } else {
                     a.config.lyrics ^= true;
                 }
