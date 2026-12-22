@@ -2,17 +2,20 @@
 
 A lightweight, native island for the top of your Windows 11 desktop.
 
-Shows your music with a live waveform and synced lyrics, AI usage limits, and
-notifications from the apps you pick. Uses about 10 MB of memory.
+One bar shows your music with a live waveform, and your AI usage limits. It opens
+for synced lyrics, AI sessions and replies, builds, a focus timer, and
+notifications from the apps you pick. Uses about 10 to 15 MB of memory.
 
 ## Install
 
-Build it as described below, then:
+Download the zip from the latest release, unpack it, open a terminal in that folder
+and run:
 
-    powershell -ExecutionPolicy Bypass -File packaging\install.ps1
+    powershell -ExecutionPolicy Bypass -File install.ps1
 
-Add `-StartWithWindows` to open it at sign-in. `packaging\uninstall.ps1`
-removes it again, including anything it added to other tools' settings.
+Windows may warn you, because the programs are not signed. Add `-StartWithWindows` to
+open it at sign-in. If you build it yourself, the scripts are in `packaging`.
+Keep the folder: `uninstall.ps1` in it removes the island again, including anything it added to other tools' settings.
 
 ## Use
 
@@ -22,17 +25,28 @@ removes it again, including anything it added to other tools' settings.
 | Two fingers up, or wheel up, while over it | Hide it |
 | Touch the top edge of the screen where it was | Bring it back |
 | Scroll sideways | Switch activity |
-| Click | Go to the app that is playing |
+| Click the song title | Go to the app that is playing |
 | Right-click | Settings and quit |
+
+## Lyrics
+
+When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
+the two lines at the bottom, for the whole song over the colours of the artwork.
+Scroll to read ahead and it returns to the song by itself. Click a line to jump there.
 
 ## AI usage
 
-Rings show how much of the 5-hour and weekly limits is used. The island also
-tells you when a session needs permission or finishes a long task. Turn on
-"Connect AI tools" in the right-click menu to start. This adds a few entries to
-the tool's own settings file, after saving a copy, and turning it off removes
-them. Prompts and code are never stored or passed on, and account tokens are never
-read.
+The bar shows how much of the 5-hour limit each tool has used. Open it for the
+weekly limit and a list of sessions. When a session finishes, a preview of its
+reply appears. Hover to read it all.
+
+When a session asks for permission, you can allow or deny it from the island or in
+the terminal, whichever you reach first. The whole command is shown, and the island
+never allows anything without your click. Without an answer, the terminal's prompt stays.
+
+Right-click and turn on "Connect AI tools" under "AI tools" to start. This adds a few
+entries to the tool's own settings file, after saving a copy, and turning it off
+removes them.
 
 ## Players and sound
 
@@ -42,15 +56,69 @@ button lists everything that makes sound, with a volume for each app. The star
 marks your favourite, which wins whenever it plays. A browser counts as one
 player, however many tabs are playing.
 
+## Builds and tests
+
+Put `islet` in front of a command:
+
+    islet cargo test
+
+It runs as usual, with the same output and exit code, and the island shows when it
+passes or fails. Only the program and one plain word after it are shown, since
+arguments can hold secrets.
+
+## Focus timer
+
+Right-click to start it: 25 minutes of work, then a 5 minute break, and
+round again. It can pause your music during breaks.
+
+## Shortcuts
+
+| Press | To |
+|---|---|
+| Ctrl+Alt+I | Open or close |
+| Ctrl+Alt+M | Show the next player |
+| Ctrl+Alt+P | Play or pause |
+
+Change them, and the timer lengths, in `%APPDATA%\Dynamic Islet\settings.txt`, then
+restart the island. Settings can turn shortcuts off, and says when
+another app already uses one.
+
+## Calls
+
+While an app uses your microphone, a small microphone sits beside the bar. Open it
+for the time, the app's volume, and a mute button. Mute turns off the microphone
+itself, so the calling app may still show you as unmuted. It is turned on again when
+the call ends. Settings can turn this off.
+
+### Who is talking
+
+If your voice chat app supports it, the island can show the server's picture instead of
+the microphone, and the face of whoever talks, for as long as they do. A red mark shows
+that you are muted or deafened. Open it for everyone in the call, with mute and deafen.
+
+Right-click, then General, then "Show who is talking", and allow it in the chat app. The
+chat service may limit this to accounts that were added as testers. Without it, calls
+look as described above.
+
 ## Notifications
 
-Nothing is shown until you pick apps under "Notifications from" in the
-right-click menu. The system may still show its own banner as well.
+Nothing is shown until you pick apps under "Notifications" in
+settings. The system may still show its own banner as well.
 
 ## Privacy
 
+Replies of finished sessions, and commands waiting for your permission, go from the
+tool to the island on this PC only. They are kept in memory, never saved. Prompts
+and account tokens are never passed on. Settings can turn reply text off, or hide
+the island from screen sharing.
+
+The voice chat app tells the island who is in your channel and who is talking. This is
+never saved, and the island does not hear or record the call. Pictures come from the
+chat service. The sign-in is kept encrypted for your Windows account until you turn
+this off or uninstall.
+
 Synced lyrics send the song title, artist and length to an online lyrics
-service. Turn them off in the right-click menu. Titles from a web
+service. Turn them off in settings. Titles from a web
 browser are not sent unless you made the browser your favourite player.
 
 ## Build

@@ -1,6 +1,8 @@
 //! Now playing: artwork and waveform when compact, full controls when open.
 
-use super::parts::{icon, Bars, Cover, Slider, BARS};
+use super::lyrics::{Glass, Sheet};
+use super::touch::{pop, slide, Ripple, Skip, Toggle};
+use super::parts::{icon, tinted, Bars, Cover, Slider, BARS};
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons;
@@ -13,17 +15,25 @@ use crate::sources::media::{Art, Command, Player, Track};
 use crate::sources::mixer::{self, Sound};
 use crate::sources::volume::{Output, Volume};
 use crate::ui::{Canvas, Layer, Ui};
+use crate::window::{tallest, CANVAS};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
-use windows::core::Result;
+use std::time::{Duration, Instant};
+use windows::core::{Interface, Result};
+use windows::UI::Composition::ContainerVisual;
 
 const PAD: f32 = 22.0;
 const COVER: f32 = 60.0;
+/// Title and artist, on the canvas.
+const HEADER: (f32, f32) = ((CANVAS.0 - W) / 2.0 + PAD + COVER + 14.0, 26.0);
+/// Time a player gets to follow a press.
+const ANSWER: Duration = Duration::from_millis(1500);
 const TIME_Y: f32 = 104.0;
 const SEEK: (f32, f32) = (W - PAD * 2.0 - 96.0, 6.0);
 const SEEK_X: f32 = PAD + 48.0;
 const CONTROLS_Y: f32 = 144.0;
+/// From play to the buttons beside it.
+const STEP: f32 = 86.0;
 const VOLUME_Y: f32 = 184.0;
 const LOUD: (f32, f32) = (W - PAD * 2.0 - 76.0, 6.0);
 const LOUD_X: f32 = PAD + 34.0;
@@ -34,6 +44,15 @@ const STRIP_H: f32 = 40.0;
 const FACE: f32 = 26.0;
 const FACE_STEP: f32 = 38.0;
 const MAX_FACES: usize = 7;
+/// Button for the tall lyrics view, beside the waveform.
+const QUOTE: (f32, f32) = (W - PAD - BARS.0 - 28.0, 50.0);
+/// The tall view: where the lines start, and the time and buttons below them.
+const SHEET_Y: f32 = 88.0;
+const FOOT: f32 = 104.0;
+/// A second click right after opening must not pick a line.
+const SETTLE: Duration = Duration::from_millis(500);
+/// How long the tall view waits for the lyrics of a new song.
+const PATIENCE: Duration = Duration::from_secs(6);
 const LYRICS_Y: f32 = 244.0;
 const LYRICS_H: f32 = 56.0;
 const ROW: f32 = 38.0;
@@ -41,10 +60,14 @@ const LIST_Y: f32 = 94.0;
 const MAX_ROWS: usize = 5;
 const SOUND_ROW: f32 = 46.0;
 /// Sound list columns.
-const LEVEL: (f32, f32) = (92.0, 6.0);
-const LEVEL_X: f32 = 196.0;
-const PLAY_X: f32 = 312.0;
+const LEVEL: (f32, f32) = (130.0, 6.0);
+const LEVEL_X: f32 = PLAY_X - 24.0 - LEVEL.0;
+const PLAY_X: f32 = STAR_X - 28.0;
 const STAR_X: f32 = W - PAD - 9.0;
+
+/// Song line in the wide bar: where it starts and how long it may get.
+const LINE_X: f32 = 38.0;
+const LINE_W: f32 = 160.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
@@ -60,6 +83,7 @@ enum Page {
     Controls,
     Outputs,
     Sounds,
+    Lyrics,
 }
 
 /// A line in the sound list: a player, an app making sound, or both.
@@ -111,33 +135,80 @@ pub struct Music {
     cover: Cover,
     bars: Bars,
     header: Layer,
+    /// Title and artist in the wide bar, and the width they need.
+    strap: Layer,
+    line_w: f32,
+    /// Paused for a while: only the artwork stays in the bar.
+    resting: bool,
     time: Layer,
     seek: Slider,
-    controls: Layer,
+    controls: ContainerVisual,
+    back: Skip,
+    toggle: Toggle,
+    next: Skip,
+    ripple: Ripple,
+    /// The button already shows what a press will do; the player answers later.
+    guess: Option<Instant>,
+    /// Direction of the last skip.
+    way: f32,
     loud: Slider,
     loud_icons: Layer,
     lyrics: Layer,
+    quote: Layer,
+    sheet: Sheet,
+    glass: Option<Glass>,
+    /// Light circles behind the buttons on the artwork.
+    frost: Layer,
+    /// Height of the tall view.
+    tall: f32,
+    turned: Instant,
+    /// A new song started in the tall view and its lyrics are on their way.
+    waiting: Option<Instant>,
     list: Layer,
     strip: Layer,
     levels: Vec<Slider>,
     bubble: Layer,
+    main: ContainerVisual,
 }
 
 impl Music {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
-        let me = Self {
+        let mut me = Self {
             cover: Cover::new(ui)?,
             bars: Bars::new(ui)?,
             header: ui.layer((W - PAD * 2.0 - COVER - 14.0 - 34.0, 48.0), |_| Ok(()))?,
+            strap: ui.layer((LINE_W, PILL), |_| Ok(()))?,
+            line_w: 0.0,
+            resting: false,
             time: ui.layer((W - PAD * 2.0, 18.0), |_| Ok(()))?,
             seek: Slider::new(ui, SEEK)?,
-            controls: ui.layer((W, 48.0), |_| Ok(()))?,
+            controls: ui.c.CreateContainerVisual()?,
+            back: Skip::new(ui, -1.0)?,
+            toggle: Toggle::new(ui, track.playing)?,
+            next: Skip::new(ui, 1.0)?,
+            ripple: Ripple::new(ui, &main.content)?,
+            guess: None,
+            way: 1.0,
             loud: Slider::new(ui, LOUD)?,
             loud_icons: ui.layer((W, 30.0), |c| {
                 icon(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, 0.65)?;
                 icon(c, &icons::HEADPHONES, (OUTPUT_X, 15.0), 24.0, 0.85)
             })?,
             lyrics: ui.layer((W - PAD * 2.0, LYRICS_H), |_| Ok(()))?,
+            quote: ui.layer((34.0, 34.0), |_| Ok(()))?,
+            sheet: Sheet::new(ui, &main.content.Children()?, (left(W) + PAD, SHEET_Y), W - PAD * 2.0)?,
+            glass: None,
+            frost: ui.layer((W, 64.0), |c| {
+                for (x, radius) in [(W / 2.0 - STEP, 23.0), (W / 2.0, 28.0), (W / 2.0 + STEP, 23.0)] {
+                    c.disc((x, 32.0), radius, &c.white(0.14)?);
+                    c.arc((x, 32.0), radius - 0.5, 0.8, 1.0, &c.white(0.16)?)?;
+                }
+                Ok(())
+            })?,
+            tall: 0.0,
+            turned: Instant::now(),
+            waiting: None,
+            main: main.content.clone(),
             list: ui.layer((W, SOUND_ROW * MAX_ROWS as f32), |_| Ok(()))?,
             strip: ui.layer((W, STRIP_H), |_| Ok(()))?,
             levels: (0..MAX_ROWS).map(|_| Slider::new(ui, LEVEL)).collect::<Result<_>>()?,
@@ -158,17 +229,29 @@ impl Music {
         let x = left(W);
         let put = main.content.Children()?;
         for (layer, at) in [
-            (&me.header, (PAD + COVER + 14.0, 26.0)),
+            (&me.header, (HEADER.0 - x, HEADER.1)),
             (&me.time, (PAD, TIME_Y - 9.0)),
-            (&me.controls, (0.0, CONTROLS_Y - 24.0)),
             (&me.loud_icons, (0.0, VOLUME_Y - 15.0)),
             (&me.lyrics, (PAD, LYRICS_Y)),
+            (&me.quote, (QUOTE.0 - 17.0, QUOTE.1 - 17.0)),
             (&me.list, (0.0, LIST_Y)),
             (&me.strip, (0.0, STRIP_Y - STRIP_H / 2.0)),
         ] {
             layer.visual.SetOffset(ui.v3((x + at.0, at.1)))?;
             put.InsertAtTop(&layer.visual)?;
         }
+        me.frost.visual.SetOffset(ui.v3((x, CONTROLS_Y - 32.0)))?;
+        me.controls.Children()?.InsertAtTop(&me.frost.visual)?;
+        for (root, middle, side) in [
+            (&me.back.root, W / 2.0 - STEP, 32.0),
+            (&me.toggle.root, W / 2.0, 48.0),
+            (&me.next.root, W / 2.0 + STEP, 32.0),
+        ] {
+            root.SetOffset(ui.v3((x + middle - side / 2.0, CONTROLS_Y - side / 2.0)))?;
+            me.controls.Children()?.InsertAtTop(root)?;
+        }
+        me.controls.SetOpacity(0.0)?;
+        put.InsertAtTop(&me.controls)?;
         me.seek.root.SetOffset(ui.v3((x + SEEK_X, TIME_Y - 3.0)))?;
         me.loud.root.SetOffset(ui.v3((x + LOUD_X, VOLUME_Y - 3.0)))?;
         for (i, level) in me.levels.iter().enumerate() {
@@ -178,11 +261,11 @@ impl Music {
             slider.root.SetOpacity(0.0)?;
             put.InsertAtTop(&slider.root)?;
         }
+        put.InsertAtTop(&me.strap.visual)?;
         put.InsertAtTop(&me.cover.visual)?;
         put.InsertAtTop(&me.bars.root)?;
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
         me.draw_song(ui)?;
-        me.draw_controls(ui)?;
         Ok(me)
     }
 
@@ -200,17 +283,33 @@ impl Music {
             self.lines.clear();
             self.line = None;
             self.draw_lyrics(ui)?;
+            if self.page == Page::Lyrics {
+                self.waiting = Some(Instant::now());
+                self.sheet.show(ui, false)?;
+            } else {
+                self.quote.show(ui, false)?;
+            }
         }
         if redraw {
+            if let Some(glass) = &self.glass {
+                glass.paint(ui, self.track.art.as_deref())?;
+            }
             self.draw_song(ui)?;
             if new_song && self.form == Form::Expanded {
                 self.header.pulse(ui)?;
+                slide(ui, &self.header.visual.cast()?, HEADER, self.way)?;
+                self.cover.visual.SetCenterPoint(ui.v3((COVER / 2.0, COVER / 2.0)))?;
+                pop(ui, &self.cover.visual.cast()?, 0.84)?;
+                self.way = 1.0;
             }
         }
         if toggled {
-            self.draw_controls(ui)?;
+            if let Some(glass) = &self.glass {
+                glass.drift(self.track.playing)?;
+            }
             self.place_cover(ui)?;
         }
+        self.settle(ui)?;
         if !self.track.playing {
             self.bars.set(ui, &[0.0; BANDS])?;
         }
@@ -257,8 +356,21 @@ impl Music {
     }
 
     pub fn set_lyrics(&mut self, ui: &Ui, lines: Vec<Line>) -> Result<()> {
+        self.waiting = None;
+        if self.lines == lines && self.page != Page::Lyrics {
+            return Ok(());
+        }
         self.lines = lines;
         self.line = None;
+        self.draw_lyrics(ui)?;
+        self.draw_header(ui)?;
+        if self.page == Page::Lyrics {
+            if self.has_lyrics() {
+                self.unroll(ui)?;
+            } else {
+                self.page = Page::Controls;
+            }
+        }
         self.sync_lyrics(ui)?;
         self.arrange(ui, self.form)
     }
@@ -272,10 +384,14 @@ impl Music {
 
     /// Redraws the clock and returns when to call again, if it is running.
     pub fn tick(&mut self, ui: &Ui) -> Result<()> {
+        self.settle(ui)?;
+        if self.waiting.is_some_and(|w| w.elapsed() > PATIENCE) {
+            return self.set_lyrics(ui, vec![]);
+        }
         if self.form == Form::Expanded && self.page == Page::Sounds {
             return self.refresh_sounds(ui);
         }
-        if self.form != Form::Expanded || self.page != Page::Controls {
+        if self.form != Form::Expanded || !self.playable() {
             return Ok(());
         }
         let now = match self.grab {
@@ -301,13 +417,65 @@ impl Music {
         if self.form == Form::Expanded && self.page == Page::Sounds {
             return Some(Duration::from_secs(1));
         }
-        if self.form != Form::Expanded || !self.track.playing || self.page != Page::Controls {
+        if self.waiting.is_some() {
+            return Some(Duration::from_secs(1));
+        }
+        if self.form != Form::Expanded || !self.track.playing || !self.playable() {
             return None;
         }
         let now = self.track.position();
         let second = 1.0 - now.fract();
         let line = self.lines.iter().map(|l| l.at - now).find(|d| *d > 0.0).unwrap_or(second);
         Some(Duration::from_secs_f64(second.min(line).max(0.02) + 0.005))
+    }
+
+    /// The page has the clock and the play buttons.
+    fn playable(&self) -> bool {
+        matches!(self.page, Page::Controls | Page::Lyrics)
+    }
+
+    /// Lays the lines out for the tall view.
+    fn unroll(&mut self, ui: &Ui) -> Result<()> {
+        let need = self.sheet.fill(ui, &self.lines)? + SHEET_Y + FOOT;
+        self.tall = need.clamp(LYRICS_Y + LYRICS_H, tallest(ui.scale));
+        self.line = current(&self.lines, self.track.position() + 0.15);
+        self.sheet.open(ui, self.tall - SHEET_Y - FOOT, self.line)
+    }
+
+    /// Opens or closes the tall view.
+    fn sing(&mut self, ui: &Ui) -> Result<()> {
+        pop(ui, &self.quote.visual.cast()?, 0.8)?;
+        if self.page == Page::Lyrics {
+            self.waiting = None;
+            return self.turn(ui, Page::Controls);
+        }
+        if self.glass.is_none() {
+            let size = (W, tallest(ui.scale));
+            self.glass = Some(Glass::new(ui, &self.main.Children()?, CANVAS.0 / 2.0, size)?);
+        }
+        if let Some(glass) = &self.glass {
+            glass.paint(ui, self.track.art.as_deref())?;
+            glass.drift(self.track.playing)?;
+        }
+        self.unroll(ui)?;
+        self.turned = Instant::now();
+        self.turn(ui, Page::Lyrics)
+    }
+
+    /// Frees what only the tall view needs.
+    pub fn trim(&mut self) -> Result<()> {
+        if self.page != Page::Lyrics {
+            self.sheet.clear()?;
+            if let Some(glass) = self.glass.take() {
+                glass.remove(&self.main.Children()?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// How far the clock and the play buttons sit below their usual place.
+    fn low(&self) -> f32 {
+        if self.page == Page::Lyrics { self.tall - 186.0 } else { 0.0 }
     }
 
     fn has_lyrics(&self) -> bool {
@@ -323,6 +491,9 @@ impl Music {
             if self.form == Form::Expanded && self.page == Page::Controls {
                 self.lyrics.pulse(ui)?;
             }
+        }
+        if self.page == Page::Lyrics && self.waiting.is_none() {
+            self.sheet.follow(ui, line)?;
         }
         Ok(())
     }
@@ -344,29 +515,64 @@ impl Music {
         })
     }
 
-    fn draw_song(&self, ui: &Ui) -> Result<()> {
-        let art = self.track.art.as_deref();
-        self.cover.paint(ui, art)?;
-        self.bars.tint(ui, art.map_or((1.0, 1.0, 1.0), |a| a.accent))?;
-        let w = W - PAD * 2.0 - COVER - 14.0 - 34.0;
+    pub fn rest(&mut self, resting: bool) {
+        self.resting = resting;
+    }
+
+    fn draw_header(&self, ui: &Ui) -> Result<()> {
+        let button = if self.has_lyrics() || self.page == Page::Lyrics { 38.0 } else { 0.0 };
+        let w = W - PAD * 2.0 - COVER - 14.0 - 34.0 - button;
         self.header.redraw(ui, |c| {
             let t = &self.track;
             c.text.draw(c.dc, &t.title, style(17.0, 620.0, Align::Left), (0.0, 0.0, w, 25.0), &c.white(1.0)?)?;
             c.text.draw(c.dc, &t.artist, style(15.0, 450.0, Align::Left), (0.0, 25.0, w, 22.0), &c.white(0.6)?)
+        })
+    }
+
+    fn draw_quote(&self, ui: &Ui) -> Result<()> {
+        let on = self.page == Page::Lyrics;
+        self.quote.redraw(ui, |c| {
+            c.disc((17.0, 17.0), 16.0, &c.white(if on { 0.92 } else { 0.13 })?);
+            let ink = if on { (0.08, 0.08, 0.1) } else { (1.0, 1.0, 1.0) };
+            tinted(c, &icons::QUOTE, (17.0, 17.5), 19.0, ink, 0.95)
+        })
+    }
+
+    fn draw_song(&mut self, ui: &Ui) -> Result<()> {
+        let art = self.track.art.clone();
+        let art = art.as_deref();
+        self.cover.paint(ui, art)?;
+        self.bars.tint(ui, art.map_or((1.0, 1.0, 1.0), |a| a.accent))?;
+        self.draw_header(ui)?;
+        let (title, artist) = (style(13.5, 620.0, Align::Left), style(13.5, 450.0, Align::Left));
+        let by = if self.track.artist.is_empty() { String::new() } else { format!("\u{b7} {}", self.track.artist) };
+        let title_w = ui.text.width(&self.track.title, title)?.ceil().min(LINE_W) + 0.5;
+        // Leave a stub of the artist out rather than show two letters of it.
+        let left = LINE_W - title_w - 4.0;
+        let by_w = if by.is_empty() || left < 40.0 { 0.0 } else { (ui.text.width(&by, artist)?.ceil() + 0.5).min(left) };
+        self.strap.redraw(ui, |c| {
+            c.text.draw(c.dc, &self.track.title, title, (0.0, 0.0, title_w, PILL), &c.white(1.0)?)?;
+            c.text.draw(c.dc, &by, artist, (title_w + 4.0, 0.0, by_w, PILL), &c.white(0.55)?)
         })?;
+        self.line_w = title_w + if by_w > 0.0 { by_w + 4.0 } else { 0.0 };
         self.bubble.redraw(ui, |c| match art {
             Some(art) => ui.gpu.circle(c.dc, &art.pixels, art.side, (PILL / 2.0, PILL / 2.0), 12.0),
             None => icon(c, &icons::NOTE, (PILL / 2.0, PILL / 2.0), 20.0, 0.9),
         })
     }
 
-    fn draw_controls(&self, ui: &Ui) -> Result<()> {
-        let play = if self.track.playing { &icons::PAUSE } else { &icons::PLAY };
-        self.controls.redraw(ui, |c| {
-            icon(c, &icons::PREVIOUS, (W / 2.0 - 76.0, 24.0), 32.0, 1.0)?;
-            icon(c, play, (W / 2.0, 24.0), 40.0, 1.0)?;
-            icon(c, &icons::NEXT, (W / 2.0 + 76.0, 24.0), 32.0, 1.0)
-        })
+    /// Shows what the player really does, once it had time to follow a press.
+    fn settle(&mut self, ui: &Ui) -> Result<()> {
+        if self.guess.is_some_and(|g| self.track.playing != self.toggle.playing && g.elapsed() < ANSWER) {
+            return Ok(());
+        }
+        self.guess = None;
+        self.toggle.set(ui, self.track.playing)
+    }
+
+    /// Answers a press at once with a soft circle.
+    fn touch(&self, ui: &Ui, x: f32, y: f32, radius: f32) -> Result<()> {
+        self.ripple.press(ui, (left(W) + x, y + self.low()), radius)
     }
 
     fn draw_list(&self, ui: &Ui) -> Result<()> {
@@ -426,7 +632,7 @@ impl Music {
         match page {
             Page::Sounds => self.refresh_sounds(ui)?,
             Page::Outputs => self.draw_list(ui)?,
-            Page::Controls => {}
+            Page::Controls | Page::Lyrics => {}
         }
         self.arrange(ui, Form::Expanded)
     }
@@ -439,7 +645,12 @@ impl Music {
         let player = row.player.and_then(|p| self.players.get(p));
         if row.sound.is_some() && x >= LEVEL_X - 8.0 && x <= LEVEL_X + LEVEL.0 + 8.0 {
             self.grab = Some((Grab::App(at as usize), 0.0));
+            self.levels[at as usize].hold(ui, true)?;
             return self.pointer(ui, Pointer::Move, x, y).map(|_| ());
+        }
+        if player.is_some() && x > PLAY_X - 16.0 {
+            let middle = if x > (PLAY_X + STAR_X) / 2.0 { STAR_X } else { PLAY_X };
+            self.touch(ui, middle, LIST_Y + (at + 0.5) * SOUND_ROW, 17.0)?;
         }
         match player {
             Some(p) if x > (PLAY_X + STAR_X) / 2.0 => self.command(Command::Favour(p.id.clone())),
@@ -482,6 +693,13 @@ impl Music {
                 self.cover.arrange(ui, (x + PAD + inset, 20.0 + inset), side, 13.0)?;
                 ui.spring_v3(&self.bars.root, "Offset", ui.v3((x + W - PAD - BARS.0, 50.0 - BARS.1 / 2.0)))
             }
+            Form::Bar(x) => {
+                let edge = (PILL - 24.0) / 2.0;
+                self.cover.arrange(ui, (x + edge + 1.0, edge), 24.0, 6.5)?;
+                ui.spring_v3(&self.strap.visual, "Offset", ui.v3((x + LINE_X, 0.0)))?;
+                let right = if self.resting { x + edge } else { x + LINE_X + self.line_w + 10.0 };
+                ui.spring_v3(&self.bars.root, "Offset", ui.v3((right, (PILL - BARS.1) / 2.0)))
+            }
             _ => {
                 let x = left(self.size(Form::Compact).0);
                 let side = 24.0;
@@ -507,7 +725,10 @@ impl Activity for Music {
             Form::Expanded if self.page == Page::Sounds => {
                 (W, LIST_Y + SOUND_ROW * self.rows.len().max(1) as f32 + 12.0)
             }
+            Form::Expanded if self.page == Page::Lyrics => (W, self.tall),
             Form::Expanded => (W, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }),
+            Form::Bar(_) if self.resting => (PILL, PILL),
+            Form::Bar(_) => (LINE_X + self.line_w + 10.0 + BARS.0 + 12.0, PILL),
             _ => (204.0, PILL),
         }
     }
@@ -517,6 +738,7 @@ impl Activity for Music {
         self.form = form;
         if form != Form::Expanded {
             self.page = Page::Controls;
+            self.waiting = None;
             self.sounds.clear();
             self.grab = None;
             if let Some(v) = &mut self.volume {
@@ -531,19 +753,36 @@ impl Activity for Music {
         let open = form == Form::Expanded;
         let normal = open && self.page == Page::Controls;
         self.header.show(ui, open)?;
-        for layer in [&self.time, &self.controls, &self.loud_icons, &self.strip] {
+        self.strap.show(ui, matches!(form, Form::Bar(_)) && !self.resting)?;
+        let big = open && self.page == Page::Lyrics;
+        self.draw_quote(ui)?;
+        self.quote.show(ui, big || (normal && self.has_lyrics()))?;
+        self.sheet.show(ui, big && self.waiting.is_none())?;
+        self.frost.show(ui, big)?;
+        if let Some(glass) = &self.glass {
+            glass.show(ui, big)?;
+        }
+        // The clock and the buttons ride on the bottom edge.
+        let (x, low) = (left(W), self.low());
+        ui.spring_v3(&self.time.visual, "Offset", ui.v3((x + PAD, TIME_Y - 9.0 + low)))?;
+        ui.spring_v3(&self.seek.root, "Offset", ui.v3((x + SEEK_X, TIME_Y - 3.0 + low)))?;
+        ui.spring_v3(&self.controls, "Offset", ui.v3((0.0, low)))?;
+        self.time.show(ui, normal || big)?;
+        for layer in [&self.loud_icons, &self.strip] {
             layer.show(ui, normal)?;
         }
         self.lyrics.show(ui, normal && self.has_lyrics())?;
-        self.list.show(ui, open && !normal)?;
+        self.list.show(ui, open && !normal && !big)?;
         self.show_levels(ui)?;
         let fade = |on: bool| if on { (1.0, 280) } else { (0.0, 140) };
-        for slider in [&self.seek, &self.loud] {
-            let (to, time) = fade(normal);
-            ui.ease(&slider.root, "Opacity", to, time)?;
-        }
+        let (to, time) = fade(normal || big);
+        ui.ease(&self.controls, "Opacity", to, time)?;
+        ui.ease(&self.seek.root, "Opacity", to, time)?;
+        let (to, time) = fade(normal);
+        ui.ease(&self.loud.root, "Opacity", to, time)?;
         let (to, time) = fade(form != Form::Hidden);
         ui.ease(&self.cover.visual, "Opacity", to, time)?;
+        let (to, time) = fade(form != Form::Hidden && !(self.resting && matches!(form, Form::Bar(_))));
         ui.ease(&self.bars.root, "Opacity", to, time)?;
         self.place_cover(ui)?;
         self.run_seek(ui)?;
@@ -579,6 +818,9 @@ impl Activity for Music {
             self.grab = Some((grab, at));
             if what == Pointer::Up {
                 self.grab = None;
+                for slider in [&self.seek, &self.loud].into_iter().chain(&self.levels) {
+                    slider.hold(ui, false)?;
+                }
                 if grab == Grab::Seek {
                     let to = at as f64 * self.track.length;
                     self.track.moved_to(to);
@@ -608,35 +850,87 @@ impl Activity for Music {
             self.volume_changed(ui)?;
             return Ok(true);
         }
+        let quoted = self.page == Page::Lyrics || self.has_lyrics();
+        if quoted && (x - QUOTE.0).abs() <= 18.0 && (y - QUOTE.1).abs() <= 18.0 {
+            self.sing(ui)?;
+            return Ok(true);
+        }
+        let low = self.low();
+        // The usual places from here on, wherever the buttons ride.
+        let (lifted, y) = (y, y - low);
+        if self.page == Page::Lyrics && y < TIME_Y - 14.0 {
+            if lifted < SHEET_Y {
+                return Ok(false);
+            }
+            let line = self.sheet.line_at(lifted - SHEET_Y).filter(|_| self.turned.elapsed() > SETTLE);
+            if let Some(i) = line.filter(|_| self.track.seekable && self.waiting.is_none()) {
+                self.sheet.press(ui, i)?;
+                self.sheet.picked();
+                let to = self.lines[i].at;
+                self.track.moved_to(to);
+                self.command(Command::Seek(to));
+                self.run_seek(ui)?;
+                self.tick(ui)?;
+            }
+            return Ok(true);
+        }
         let near = |cx: f32, cy: f32, reach: f32| (x - cx).abs() <= reach && (y - cy).abs() <= reach;
         let on = |from: f32, width: f32, cy: f32| x >= from - 8.0 && x <= from + width + 8.0 && (y - cy).abs() <= 12.0;
         if near(W / 2.0, CONTROLS_Y, 24.0) {
+            self.touch(ui, W / 2.0, CONTROLS_Y, 27.0)?;
+            pop(ui, &self.toggle.root.cast()?, 0.8)?;
+            let playing = !self.toggle.playing;
+            self.toggle.set(ui, playing)?;
+            self.guess = Some(Instant::now());
             self.command(Command::Toggle);
-        } else if near(W / 2.0 - 76.0, CONTROLS_Y, 24.0) {
+        } else if near(W / 2.0 - STEP, CONTROLS_Y, 24.0) {
+            self.touch(ui, W / 2.0 - STEP, CONTROLS_Y, 24.0)?;
+            self.back.play(ui)?;
+            self.way = -1.0;
             self.command(Command::Previous);
-        } else if near(W / 2.0 + 76.0, CONTROLS_Y, 24.0) {
+        } else if near(W / 2.0 + STEP, CONTROLS_Y, 24.0) {
+            self.touch(ui, W / 2.0 + STEP, CONTROLS_Y, 24.0)?;
+            self.next.play(ui)?;
+            self.way = 1.0;
             self.command(Command::Next);
+        } else if self.page == Page::Lyrics && !on(SEEK_X, SEEK.0, TIME_Y) {
+            // The rest of the usual view is not here.
         } else if near(OUTPUT_X, VOLUME_Y, 18.0) {
+            self.touch(ui, OUTPUT_X, VOLUME_Y, 19.0)?;
             self.outputs = self.volume.as_ref().and_then(|v| v.outputs().ok()).unwrap_or_default();
             self.outputs.truncate(MAX_ROWS);
             self.turn(ui, Page::Outputs)?;
         } else if near(OUTPUT_X, STRIP_Y, 18.0) {
+            self.touch(ui, OUTPUT_X, STRIP_Y, 19.0)?;
             self.turn(ui, Page::Sounds)?;
         } else if (y - STRIP_Y).abs() <= 18.0 {
             let at = ((x - PAD + (FACE_STEP - FACE) / 2.0) / FACE_STEP).floor();
             let player = (at >= 0.0).then(|| self.players.iter().take(MAX_FACES).nth(at as usize)).flatten();
-            let Some(player) = player else { return Ok(false) };
+            let Some(player) = player else { return Ok(true) };
+            self.touch(ui, PAD + FACE / 2.0 + at * FACE_STEP, STRIP_Y, 19.0)?;
             self.command(Command::Show(player.id.clone()));
+        } else if y >= LYRICS_Y && self.has_lyrics() && self.page == Page::Controls {
+            self.sing(ui)?;
         } else if on(SEEK_X, SEEK.0, TIME_Y) && self.track.seekable && self.track.length > 0.0 {
             self.grab = Some((Grab::Seek, 0.0));
-            return self.pointer(ui, Pointer::Move, x, y);
+            self.seek.hold(ui, true)?;
+            return self.pointer(ui, Pointer::Move, x, lifted);
         } else if on(LOUD_X, LOUD.0, VOLUME_Y) {
             self.grab = Some((Grab::Volume, 0.0));
+            self.loud.hold(ui, true)?;
             return self.pointer(ui, Pointer::Move, x, y);
         } else {
-            return Ok(false);
+            // Only the song itself leads to its app, not a missed button.
+            return Ok(y > TIME_Y - 16.0);
         }
         Ok(true)
+    }
+
+    fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
+        if self.page != Page::Lyrics || self.waiting.is_some() || self.sheet.is_empty() {
+            return Ok(false);
+        }
+        self.sheet.browse(ui, by)
     }
 
     fn open(&self) {

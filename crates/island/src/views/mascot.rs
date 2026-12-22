@@ -1,0 +1,98 @@
+//! The mark of each AI tool, which moves while the tool works. The
+//! compositor runs the motion, so it costs this process nothing.
+
+use super::parts::tinted;
+use crate::render::icons;
+use crate::shape::Shape;
+use crate::ui::{ms, Canvas, Layer, Ui};
+use windows::core::Result;
+use windows::Foundation::Numerics::Vector3;
+use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavior, ContainerVisual};
+
+const CORAL: (f32, f32, f32) = (0.85, 0.47, 0.34);
+
+/// Draws the mark of a tool.
+pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
+    let (icon, tint) = if tool == 0 { (&icons::SPARK, CORAL) } else { (&icons::KNOT, (1.0, 1.0, 1.0)) };
+    tinted(c, icon, at, size, tint, alpha)
+}
+
+pub struct Mascot {
+    root: ContainerVisual,
+    pub layer: Layer,
+    tool: usize,
+    size: f32,
+    moving: bool,
+}
+
+impl Mascot {
+    pub fn new(ui: &Ui, main: &Shape, tool: usize, size: f32) -> Result<Self> {
+        // Room for the blur while it fades.
+        let (mark, size) = (size, size * 1.5);
+        let root = ui.c.CreateContainerVisual()?;
+        root.SetSize(ui.v2((size, size)))?;
+        root.SetCenterPoint(ui.v3((size / 2.0, size / 2.0)))?;
+        let layer = ui.layer((size, size), |c| draw(c, tool, (size / 2.0, size / 2.0), mark, 1.0))?;
+        root.Children()?.InsertAtTop(&layer.visual)?;
+        main.content.Children()?.InsertAtTop(&root)?;
+        Ok(Self { root, layer, tool, size, moving: false })
+    }
+
+    pub fn place(&self, ui: &Ui, (x, y): (f32, f32)) -> Result<()> {
+        self.root.SetOffset(ui.v3((x - self.size / 2.0, y - self.size / 2.0)))
+    }
+
+    pub fn dim(&self, dim: bool) -> Result<()> {
+        self.root.SetOpacity(if dim { 0.5 } else { 1.0 })
+    }
+
+    /// Makes way for a tick after `wait` milliseconds.
+    pub fn leave(&mut self, ui: &Ui, wait: u64) -> Result<()> {
+        self.work(ui, false)?;
+        let time = ms(if ui.motion { 240 } else { 1 });
+        let a = ui.c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 1.0)?;
+        a.InsertKeyFrame(1.0, 0.0)?;
+        a.SetDuration(time)?;
+        a.SetDelayTime(ms(wait))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        self.root.StartAnimation(&"Opacity".into(), &a)?;
+        let b = ui.c.CreateVector3KeyFrameAnimation()?;
+        b.InsertKeyFrame(0.0, Vector3 { x: 1.0, y: 1.0, z: 1.0 })?;
+        b.InsertKeyFrame(1.0, Vector3 { x: 0.3, y: 0.3, z: 1.0 })?;
+        b.SetDuration(time)?;
+        b.SetDelayTime(ms(wait))?;
+        b.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        self.root.StartAnimation(&"Scale".into(), &b)
+    }
+
+    /// Starts or stops the motion.
+    pub fn work(&mut self, ui: &Ui, on: bool) -> Result<()> {
+        let on = on && ui.motion;
+        if on == self.moving {
+            return Ok(());
+        }
+        self.moving = on;
+        if !on {
+            self.root.StopAnimation(&"RotationAngleInDegrees".into())?;
+            self.root.StopAnimation(&"Scale".into())?;
+            self.root.SetRotationAngleInDegrees(0.0)?;
+            return self.root.SetScale(Vector3 { x: 1.0, y: 1.0, z: 1.0 });
+        }
+        // The spark flares up and shrinks; the knot mostly turns.
+        let (turn, beat, low) = if self.tool == 0 { (9000, 1300, 0.55) } else { (4200, 2100, 0.86) };
+        let a = ui.c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 0.0)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &ui.c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(ms(turn))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        self.root.StartAnimation(&"RotationAngleInDegrees".into(), &a)?;
+        let b = ui.c.CreateVector3KeyFrameAnimation()?;
+        for (at, zoom) in [(0.0, 1.0), (0.5, low), (1.0, 1.0)] {
+            b.InsertKeyFrame(at, Vector3 { x: zoom, y: zoom, z: 1.0 })?;
+        }
+        b.SetDuration(ms(beat))?;
+        b.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        self.root.StartAnimation(&"Scale".into(), &b)
+    }
+}

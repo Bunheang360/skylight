@@ -122,6 +122,25 @@ impl Canvas<'_> {
         let area = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillEllipse(&area, brush) };
     }
+    /// Box (x, y, width, height) with fully round ends.
+    pub fn pill(&self, (x, y, w, h): (f32, f32, f32, f32), brush: &ID2D1SolidColorBrush) {
+        let rect = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        let shape = D2D1_ROUNDED_RECT { rect, radiusX: h / 2.0, radiusY: h / 2.0 };
+        unsafe { self.dc.FillRoundedRectangle(&shape, brush) };
+    }
+    /// Straight line with round ends.
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), pen: f32, brush: &ID2D1SolidColorBrush) -> Result<()> {
+        unsafe { self.dc.DrawLine(Vector2 { x: a.0, y: a.1 }, Vector2 { x: b.0, y: b.1 }, brush, pen, &self.round()?) };
+        Ok(())
+    }
+    fn round(&self) -> Result<ID2D1StrokeStyle> {
+        let ends = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            ..Default::default()
+        };
+        unsafe { self.dc.GetFactory()?.CreateStrokeStyle(&ends, None) }
+    }
     /// Clockwise from the top, `part` of a full circle, with round ends.
     pub fn arc(
         &self, (x, y): (f32, f32), radius: f32, pen: f32, part: f32, brush: &ID2D1SolidColorBrush,
@@ -146,15 +165,7 @@ impl Canvas<'_> {
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
-            let round = factory.CreateStrokeStyle(
-                &D2D1_STROKE_STYLE_PROPERTIES {
-                    startCap: D2D1_CAP_STYLE_ROUND,
-                    endCap: D2D1_CAP_STYLE_ROUND,
-                    ..Default::default()
-                },
-                None,
-            )?;
-            self.dc.DrawGeometry(&path, brush, pen, &round);
+            self.dc.DrawGeometry(&path, brush, pen, &self.round()?);
         }
         Ok(())
     }
@@ -181,6 +192,21 @@ impl Layer {
         let time = if show { 320 } else { 160 };
         ui.ease(&self.visual, "Opacity", opacity, time)?;
         ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)?;
+        ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
+    }
+
+    /// Eases to any look. `blur` is in DIPs.
+    pub fn look(&self, ui: &Ui, opacity: f32, blur: f32, zoom: f32, time: u64) -> Result<()> {
+        ui.ease(&self.visual, "Opacity", opacity, time)?;
+        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, time)?;
+        ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
+    }
+
+    /// Like `show`, but smaller and quicker, for signs that replace each other.
+    pub fn swap(&self, ui: &Ui, show: bool) -> Result<()> {
+        let (opacity, blur, zoom) = if show { (1.0, 0.0, 1.0) } else { (0.0, HIDDEN_BLUR * 0.6, 0.4) };
+        ui.ease(&self.visual, "Opacity", opacity, 170)?;
+        ui.ease(&self.blur.Properties()?, blur::AMOUNT, blur * ui.scale, 170)?;
         ui.spring_v3(&self.visual, "Scale", Vector3 { x: zoom, y: zoom, z: 1.0 })
     }
 

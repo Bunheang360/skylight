@@ -1,0 +1,21 @@
+# Builds the programs and packs them for others, as target\dynamic-islet.zip.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+# Without this the programs would contain the folders of whoever built them.
+$sep = [string][char]0x1f
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargo=cargo$sep--remap-path-prefix=$root=src$sep--remap-path-prefix=$env:USERPROFILE=home"
+Push-Location $root
+try { cargo build --release --workspace } finally { Pop-Location; Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
+if ($LASTEXITCODE) { throw 'The build failed.' }
+$built = Join-Path $root 'target\release'
+$files = @('island.exe', 'island-hook.exe', 'islet.exe' | ForEach-Object { Join-Path $built $_ })
+foreach ($f in $files) {
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
+    if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
+}
+$files += 'install.ps1', 'uninstall.ps1', 'path.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$files += (Join-Path $root 'README.md'), (Join-Path $root 'crates\island\assets\ui-font-license.txt')
+$zip = Join-Path $root 'target\dynamic-islet.zip'
+Compress-Archive $files $zip -Force
+"Packed $zip"

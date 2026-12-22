@@ -2,6 +2,7 @@
 
 use windows::core::{Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Vector2;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 
@@ -119,6 +120,13 @@ impl Text {
         Ok(layout)
     }
 
+    /// Width of `text` on one line.
+    pub fn width(&self, text: &str, s: Style) -> Result<f32> {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { self.layout(text, Style { align: Align::Left, ..s }, 4000.0, 100.0)?.GetMetrics(&mut m)? };
+        Ok(m.width)
+    }
+
     /// How many lines `text` needs at this width.
     pub fn lines(&self, text: &str, s: Style, width: f32) -> Result<u32> {
         let mut m = DWRITE_TEXT_METRICS::default();
@@ -137,6 +145,33 @@ impl Text {
     ) -> Result<()> {
         let layout = self.wrapped(text, s, w, h)?;
         unsafe { dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+        Ok(())
+    }
+
+    /// Height of `text` over as many lines as it needs.
+    pub fn height(&self, text: &str, s: Style, width: f32) -> Result<f32> {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { self.wrapped(text, s, width, 1e6)?.GetMetrics(&mut m)? };
+        Ok(m.height)
+    }
+
+    /// Part of a long text, starting `from` DIPs down, cut to the box.
+    pub fn page(
+        &self,
+        dc: &ID2D1DeviceContext,
+        text: &str,
+        s: Style,
+        (x, y, w, h): (f32, f32, f32, f32),
+        from: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) -> Result<()> {
+        let layout = self.wrapped(text, s, w, 1e6)?;
+        let area = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        unsafe {
+            dc.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc.DrawTextLayout(Vector2 { x, y: y - from }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            dc.PopAxisAlignedClip();
+        }
         Ok(())
     }
 

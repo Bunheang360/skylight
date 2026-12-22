@@ -5,6 +5,7 @@ mod autostart;
 mod config;
 mod connect;
 mod island;
+mod keys;
 mod launch;
 mod render;
 mod shape;
@@ -23,6 +24,7 @@ fn main() -> Result<()> {
         if connect::connected() {
             let _ = connect::set(false);
         }
+        sources::voice::forget();
         return Ok(());
     }
     unsafe {
