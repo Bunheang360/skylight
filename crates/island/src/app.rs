@@ -169,7 +169,14 @@ pub fn run() -> Result<()> {
         a.refresh()
     });
     // After the island is up, so the first readings have somewhere to go.
-    with(|a| ai::follow(a.config.logged));
+    with(|a| {
+        if a.config.hooked && connect::available() && !connect::connected() {
+            // If this fails, the switch in settings stays off and says why
+            // when clicked.
+            let _ = connect::set(true);
+        }
+        ai::follow(a.config.logged);
+    });
     ai::start();
     unsafe {
         let mut msg = MSG::default();
@@ -779,6 +786,9 @@ impl App {
                 let on = if i == 0 { !connect::connected() } else { !c.logged };
                 if i == 0 {
                     trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
+                    if trouble.is_none() {
+                        c.hooked = on;
+                    }
                     ai::recall();
                 } else {
                     c.logged = on;

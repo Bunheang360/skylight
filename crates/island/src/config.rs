@@ -14,6 +14,8 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
+    /// Connect to the AI tool that needs it when the island opens.
+    pub hooked: bool,
     /// Follow the AI tool that keeps logs.
     pub logged: bool,
     /// AI usage in the bar at all.
@@ -43,7 +45,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, hooked: true, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -75,6 +77,7 @@ impl Config {
                 "lyrics" => c.lyrics = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
+                "connect_ai_tool" => c.hooked = on,
                 "logged_ai_tool" => c.logged = on,
                 "usage" => c.usage = on,
                 "start_with_windows" => c.startup = on,
@@ -113,6 +116,8 @@ impl Config {
              private = {}\n\
              # Open the island when you sign in to Windows.\n\
              start_with_windows = {}\n\
+             # Connect the other AI tool when the island opens, through its settings file.\n\
+             connect_ai_tool = {}\n\
              # Follow the AI tool that needs no connection.\n\
              logged_ai_tool = {}\n\
              # Show AI usage in the bar. Finished work and requests still appear.\n\
@@ -141,6 +146,7 @@ impl Config {
             yes(self.replies),
             yes(self.private),
             yes(self.startup),
+            yes(self.hooked),
             yes(self.logged),
             yes(self.usage),
             yes(self.numbers), yes(self.calls), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
@@ -166,6 +172,7 @@ mod tests {
             private: true,
             calls: false,
             numbers: true,
+            hooked: false,
             logged: false,
             usage: false,
             startup: false,
