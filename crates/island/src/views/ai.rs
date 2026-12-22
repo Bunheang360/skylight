@@ -1,5 +1,6 @@
 //! AI tools: limits as rings, and what each session is doing.
 
+use super::mascot::{self, Mascot};
 use super::parts::tinted;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
@@ -7,11 +8,10 @@ use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
 use crate::sources::ai::{self, Ask, Limit, Limits, Phase, Update, HOOKED, LOGGED};
-use crate::ui::{ms, Canvas, Layer, Ui};
+use crate::ui::{Canvas, Layer, Ui};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use windows::core::Result;
-use windows::UI::Composition::{AnimationIterationBehavior, SpriteVisual};
 
 const PAD: f32 = 22.0;
 const ROW: f32 = 84.0;
@@ -20,6 +20,9 @@ const COMPACT: f32 = 204.0;
 const TOOLS: usize = 2;
 /// Most room one tool can need in the wide bar.
 const GAUGE: f32 = 120.0;
+/// Sizes of the figures.
+const SMALL: f32 = 18.0;
+const LARGE: f32 = 22.0;
 /// Older readings are dimmed.
 const OLD: i64 = 3600;
 /// Finished work stays on the island this long.
@@ -182,6 +185,11 @@ impl Model {
         (0..TOOLS).filter(|i| self.tools[*i].limits.is_some() || !self.tools[*i].sessions.is_empty()).collect()
     }
 
+    /// Tool with the most urgent session.
+    fn front(&self) -> usize {
+        self.list().first().map(|l| l.0).or(self.known().first().copied()).unwrap_or(0)
+    }
+
     fn top(&self) -> Option<&Session> {
         self.tools.iter().filter_map(Tool::top).max_by_key(|s| s.rank())
     }
@@ -239,6 +247,9 @@ pub struct Ai {
     banner: Layer,
     bubble: Layer,
     gauges: [Layer; TOOLS],
+    /// Figures for the bar and pill, and for the open view.
+    small: [Mascot; TOOLS],
+    large: [Mascot; TOOLS],
     /// Room each gauge needs for its text.
     widths: [f32; TOOLS],
 }
@@ -261,6 +272,8 @@ impl Ai {
             banner: blank((W, 142.0))?,
             bubble: blank((PILL, PILL))?,
             gauges: [blank((GAUGE, PILL))?, blank((GAUGE, PILL))?],
+            small: [Mascot::new(ui, main, 0, SMALL)?, Mascot::new(ui, main, 1, SMALL)?],
+            large: [Mascot::new(ui, main, 0, LARGE)?, Mascot::new(ui, main, 1, LARGE)?],
             widths: [0.0; TOOLS],
         };
         let put = main.content.Children()?;
@@ -425,21 +438,26 @@ impl Ai {
         for i in self.model.known() {
             self.widths[i] = gauge(ui, i, &self.model.tools[i], now)?.2;
         }
+        self.place_mascots(ui)?;
         let middle = (PILL / 2.0, PILL / 2.0);
-        let (glyph, tint) = match self.model.top().and_then(|s| s.current(now)) {
-            Some(Phase::Waiting) => (&icons::ALERT, ORANGE),
-            Some(Phase::Done) => (&icons::CHECK, GREEN),
-            _ => (&icons::SPARK, WHITE),
+        let glyph = match self.model.top().and_then(|s| s.current(now)) {
+            Some(Phase::Waiting) => Some((&icons::ALERT, ORANGE)),
+            Some(Phase::Done) => Some((&icons::CHECK, GREEN)),
+            _ => None,
         };
+        let front = self.model.front();
         let used = self.model.fullest(now);
         match self.form {
             // Only the bubble can be on screen while hidden.
             Form::Hidden => self.bubble.redraw(ui, |c| {
                 ring(c, middle, 11.5, 2.6, used.unwrap_or(0.0))?;
-                tinted(c, glyph, middle, 14.0, tint, 1.0)
+                match glyph {
+                    Some((glyph, tint)) => tinted(c, glyph, middle, 14.0, tint, 1.0),
+                    None => mascot::draw(c, front, middle, 13.0, 1.0),
+                }
             }),
             Form::Compact => {
-                self.mark.redraw(ui, |c| tinted(c, glyph, middle, 21.0, tint, 1.0))?;
+                self.mark.redraw(ui, |c| glyph.map_or(Ok(()), |(glyph, tint)| tinted(c, glyph, middle, 21.0, tint, 1.0)))?;
                 self.ring.redraw(ui, |c| match used {
                     Some(used) => ring(c, middle, 9.0, 3.2, used),
                     None => Ok(()),
@@ -465,7 +483,7 @@ impl Ai {
             let y = TOP + row as f32 * ROW;
             let tool = &self.model.tools[i];
             let wide = W - PAD * 2.0 - 136.0;
-            c.text.draw(c.dc, &label(i), style(17.0, 620.0, Align::Left), (PAD, y + 13.0, wide, 24.0), &c.white(1.0)?)?;
+            c.text.draw(c.dc, &label(i), style(17.0, 620.0, Align::Left), (PAD + LARGE + 8.0, y + 13.0, wide - LARGE - 8.0, 24.0), &c.white(1.0)?)?;
             let (what, tint) = match tool.top() {
                 Some(s) if s.phase == Phase::Waiting => (format!("Needs you \u{b7} {}", s.folder), ORANGE),
                 Some(s) if s.phase == Phase::Working => (format!("Working \u{b7} {}", s.folder), GREEN),
@@ -514,6 +532,42 @@ impl Ai {
     }
 }
 
+impl Ai {
+    fn place_mascots(&mut self, ui: &Ui) -> Result<()> {
+        let (now, form, known) = (ai::now(), self.form, self.model.known());
+        let front = self.model.front();
+        let mut x = 0.0;
+        for i in 0..TOOLS {
+            let on = known.contains(&i);
+            let tool = &self.model.tools[i];
+            let busy = tool.top().is_some_and(|s| s.phase == Phase::Working);
+            // A sign takes its place when the tool needs or finished something.
+            let sign = tool.top().and_then(|s| s.current(now)).is_some_and(|p| p != Phase::Working);
+            let small = match form {
+                Form::Bar(from) => Some((from + 4.0 + x + 14.0, PILL / 2.0)),
+                Form::Compact if i == front => Some((left(COMPACT) + 1.0 + PILL / 2.0, PILL / 2.0)),
+                _ => None,
+            }
+            .filter(|_| on && !sign);
+            if let Some(at) = small {
+                self.small[i].place(ui, at)?;
+            }
+            self.small[i].dim(!busy && tool.limits.is_none_or(|l| now - l.at > OLD))?;
+            self.small[i].layer.show(ui, small.is_some())?;
+            self.small[i].work(ui, small.is_some() && busy)?;
+            let list = form == Form::Expanded && self.news.is_none() && self.asks.is_empty() && self.reading.is_none();
+            let row = known.iter().position(|k| *k == i).filter(|_| list);
+            if let Some(row) = row {
+                self.large[i].place(ui, (left(W) + PAD + LARGE / 2.0, TOP + row as f32 * ROW + 25.0))?;
+            }
+            self.large[i].layer.show(ui, row.is_some())?;
+            self.large[i].work(ui, row.is_some() && busy)?;
+            x += if on { self.widths[i] } else { 0.0 };
+        }
+        Ok(())
+    }
+}
+
 impl Activity for Ai {
     fn size(&self, form: Form) -> (f32, f32) {
         match form {
@@ -554,11 +608,8 @@ impl Activity for Ai {
             };
             gauge.show(ui, on)?;
             gauge.visual.SetOffset(ui.v3((x + 4.0 + before, 0.0)))?;
-            let busy = self.model.tools[i].top().is_some_and(|s| s.phase == Phase::Working);
-            breathe(ui, &gauge.visual, busy && on && ui.motion)?;
         }
-        let working = self.model.top().is_some_and(|s| s.phase == Phase::Working);
-        breathe(ui, &self.mark.visual, form == Form::Compact && working && ui.motion)
+        Ok(())
     }
 
     fn bubble(&self) -> &Layer {
@@ -664,7 +715,13 @@ fn draw_news(c: &Canvas, news: &News, lines: u32) -> Result<()> {
     let brush = c.color(tint, 0.2)?;
     let at = (PAD + 21.0, if news.reply.is_some() { 38.0 } else { 42.0 });
     c.disc(at, 21.0, &brush);
-    tinted(c, glyph, at, 24.0, tint, 1.0)?;
+    if news.waiting {
+        tinted(c, glyph, at, 24.0, tint, 1.0)?;
+    } else {
+        mascot::draw(c, news.tool, at, 24.0, 1.0)?;
+        c.disc((at.0 + 15.0, at.1 + 14.0), 8.5, &c.color((0.0, 0.0, 0.0), 1.0)?);
+        tinted(c, glyph, (at.0 + 15.0, at.1 + 14.0), 15.0, tint, 1.0)?;
+    }
     let (x, w) = (NEWS_X, W - NEWS_X - PAD);
     if let Some(reply) = &news.reply {
         let title = format!("{} \u{b7} {}", label(news.tool), news.folder);
@@ -699,11 +756,13 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
             tinted(c, &icons::ALERT, at, 15.0, ORANGE, 1.0)?;
         }
         Some(Phase::Done) => tinted(c, &icons::CHECK, at, 18.0, GREEN, 1.0)?,
-        _ => ring(c, at, 7.0, 2.8, used.unwrap_or(0.0))?,
+        // The figure is a layer of its own.
+        _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
+    let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
-    c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.white(shade)?)
+    c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
 }
 
 fn draw_ask(c: &Canvas, card: &Card, waiting: usize) -> Result<()> {
@@ -755,24 +814,15 @@ fn dial(c: &Canvas, at: (f32, f32), limit: Option<Limit>, name: &str, now: i64) 
     c.text.draw(c.dc, name, style(11.0, 550.0, Align::Center), (at.0 - 30.0, at.1 + 25.0, 60.0, 16.0), &c.white(0.5)?)
 }
 
-fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<()> {
-    let tint = if used >= 0.9 { RED } else if used >= 0.7 { ORANGE } else { GREEN };
-    c.arc(at, radius, pen, 1.0, &c.color(tint, 0.25)?)?;
-    if used > 0.005 { c.arc(at, radius, pen, used, &c.color(tint, 1.0)?) } else { Ok(()) }
+/// Colour for how full a limit is.
+fn strain(used: f32) -> Rgb {
+    if used >= 0.9 { RED } else if used >= 0.7 { ORANGE } else { GREEN }
 }
 
-/// Slow pulse run entirely by the compositor.
-fn breathe(ui: &Ui, on: &SpriteVisual, yes: bool) -> Result<()> {
-    if !yes {
-        return Ok(());
-    }
-    let a = ui.c.CreateScalarKeyFrameAnimation()?;
-    a.InsertKeyFrame(0.0, 1.0)?;
-    a.InsertKeyFrame(0.5, 0.35)?;
-    a.InsertKeyFrame(1.0, 1.0)?;
-    a.SetDuration(ms(1900))?;
-    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-    on.StartAnimation(&"Opacity".into(), &a)
+fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<()> {
+    let tint = strain(used);
+    c.arc(at, radius, pen, 1.0, &c.color(tint, 0.25)?)?;
+    if used > 0.005 { c.arc(at, radius, pen, used, &c.color(tint, 1.0)?) } else { Ok(()) }
 }
 
 /// Tool name as the user knows it, taken from its own folder.
