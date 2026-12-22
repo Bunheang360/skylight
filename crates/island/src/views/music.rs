@@ -46,6 +46,10 @@ const LEVEL_X: f32 = 196.0;
 const PLAY_X: f32 = 312.0;
 const STAR_X: f32 = W - PAD - 9.0;
 
+/// Song line in the wide bar: where it starts and how long it may get.
+const LINE_X: f32 = 38.0;
+const LINE_W: f32 = 168.0;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
     Seek,
@@ -111,6 +115,11 @@ pub struct Music {
     cover: Cover,
     bars: Bars,
     header: Layer,
+    /// Title and artist in the wide bar, and the width they need.
+    strap: Layer,
+    line_w: f32,
+    /// Paused for a while: only the artwork stays in the bar.
+    resting: bool,
     time: Layer,
     seek: Slider,
     controls: Layer,
@@ -125,10 +134,13 @@ pub struct Music {
 
 impl Music {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
-        let me = Self {
+        let mut me = Self {
             cover: Cover::new(ui)?,
             bars: Bars::new(ui)?,
             header: ui.layer((W - PAD * 2.0 - COVER - 14.0 - 34.0, 48.0), |_| Ok(()))?,
+            strap: ui.layer((LINE_W, PILL), |_| Ok(()))?,
+            line_w: 0.0,
+            resting: false,
             time: ui.layer((W - PAD * 2.0, 18.0), |_| Ok(()))?,
             seek: Slider::new(ui, SEEK)?,
             controls: ui.layer((W, 48.0), |_| Ok(()))?,
@@ -178,6 +190,7 @@ impl Music {
             slider.root.SetOpacity(0.0)?;
             put.InsertAtTop(&slider.root)?;
         }
+        put.InsertAtTop(&me.strap.visual)?;
         put.InsertAtTop(&me.cover.visual)?;
         put.InsertAtTop(&me.bars.root)?;
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
@@ -344,8 +357,13 @@ impl Music {
         })
     }
 
-    fn draw_song(&self, ui: &Ui) -> Result<()> {
-        let art = self.track.art.as_deref();
+    pub fn rest(&mut self, resting: bool) {
+        self.resting = resting;
+    }
+
+    fn draw_song(&mut self, ui: &Ui) -> Result<()> {
+        let art = self.track.art.clone();
+        let art = art.as_deref();
         self.cover.paint(ui, art)?;
         self.bars.tint(ui, art.map_or((1.0, 1.0, 1.0), |a| a.accent))?;
         let w = W - PAD * 2.0 - COVER - 14.0 - 34.0;
@@ -354,6 +372,17 @@ impl Music {
             c.text.draw(c.dc, &t.title, style(17.0, 620.0, Align::Left), (0.0, 0.0, w, 25.0), &c.white(1.0)?)?;
             c.text.draw(c.dc, &t.artist, style(15.0, 450.0, Align::Left), (0.0, 25.0, w, 22.0), &c.white(0.6)?)
         })?;
+        let (title, artist) = (style(13.5, 620.0, Align::Left), style(13.5, 450.0, Align::Left));
+        let by = if self.track.artist.is_empty() { String::new() } else { format!("\u{b7} {}", self.track.artist) };
+        let title_w = ui.text.width(&self.track.title, title)?.ceil().min(LINE_W) + 0.5;
+        // Leave a stub of the artist out rather than show two letters of it.
+        let left = LINE_W - title_w - 4.0;
+        let by_w = if by.is_empty() || left < 40.0 { 0.0 } else { (ui.text.width(&by, artist)?.ceil() + 0.5).min(left) };
+        self.strap.redraw(ui, |c| {
+            c.text.draw(c.dc, &self.track.title, title, (0.0, 0.0, title_w, PILL), &c.white(1.0)?)?;
+            c.text.draw(c.dc, &by, artist, (title_w + 4.0, 0.0, by_w, PILL), &c.white(0.55)?)
+        })?;
+        self.line_w = title_w + if by_w > 0.0 { by_w + 4.0 } else { 0.0 };
         self.bubble.redraw(ui, |c| match art {
             Some(art) => ui.gpu.circle(c.dc, &art.pixels, art.side, (PILL / 2.0, PILL / 2.0), 12.0),
             None => icon(c, &icons::NOTE, (PILL / 2.0, PILL / 2.0), 20.0, 0.9),
@@ -482,6 +511,13 @@ impl Music {
                 self.cover.arrange(ui, (x + PAD + inset, 20.0 + inset), side, 13.0)?;
                 ui.spring_v3(&self.bars.root, "Offset", ui.v3((x + W - PAD - BARS.0, 50.0 - BARS.1 / 2.0)))
             }
+            Form::Bar(x) => {
+                let edge = (PILL - 24.0) / 2.0;
+                self.cover.arrange(ui, (x + edge + 1.0, edge), 24.0, 6.5)?;
+                ui.spring_v3(&self.strap.visual, "Offset", ui.v3((x + LINE_X, 0.0)))?;
+                let right = if self.resting { x + edge } else { x + LINE_X + self.line_w + 10.0 };
+                ui.spring_v3(&self.bars.root, "Offset", ui.v3((right, (PILL - BARS.1) / 2.0)))
+            }
             _ => {
                 let x = left(self.size(Form::Compact).0);
                 let side = 24.0;
@@ -508,6 +544,8 @@ impl Activity for Music {
                 (W, LIST_Y + SOUND_ROW * self.rows.len().max(1) as f32 + 12.0)
             }
             Form::Expanded => (W, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }),
+            Form::Bar(_) if self.resting => (PILL, PILL),
+            Form::Bar(_) => (LINE_X + self.line_w + 10.0 + BARS.0 + 12.0, PILL),
             _ => (204.0, PILL),
         }
     }
@@ -531,6 +569,7 @@ impl Activity for Music {
         let open = form == Form::Expanded;
         let normal = open && self.page == Page::Controls;
         self.header.show(ui, open)?;
+        self.strap.show(ui, matches!(form, Form::Bar(_)) && !self.resting)?;
         for layer in [&self.time, &self.controls, &self.loud_icons, &self.strip] {
             layer.show(ui, normal)?;
         }
@@ -544,6 +583,7 @@ impl Activity for Music {
         }
         let (to, time) = fade(form != Form::Hidden);
         ui.ease(&self.cover.visual, "Opacity", to, time)?;
+        let (to, time) = fade(form != Form::Hidden && !(self.resting && matches!(form, Form::Bar(_))));
         ui.ease(&self.bars.root, "Opacity", to, time)?;
         self.place_cover(ui)?;
         self.run_seek(ui)?;

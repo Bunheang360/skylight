@@ -6,6 +6,8 @@ use std::{fs, path::PathBuf};
 pub struct Config {
     /// Slide away when nothing is active instead of leaving an empty pill.
     pub hide_when_idle: bool,
+    /// Wide bar instead of the small pill.
+    pub wide: bool,
     /// Look up synced lyrics online (sends title and artist).
     pub lyrics: bool,
     /// Installed font family to use instead of the bundled one.
@@ -18,7 +20,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, lyrics: true, font: None, favourite: None, notify: vec![] }
+        Self { hide_when_idle: false, wide: true, lyrics: true, font: None, favourite: None, notify: vec![] }
     }
 }
 
@@ -45,6 +47,7 @@ impl Config {
             let on = matches!(value, "yes" | "true" | "on" | "1");
             match key.trim() {
                 "hide_when_idle" => c.hide_when_idle = on,
+                "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
                 "font" => c.font = (!value.is_empty()).then(|| value.into()),
                 "favourite" => c.favourite = (!value.is_empty()).then(|| value.into()),
@@ -62,6 +65,8 @@ impl Config {
         format!(
             "# Dynamic Islet settings. Restart the app after editing.\n\
              hide_when_idle = {}\n\
+             # Wide bar with music and AI usage, or the small pill.\n\
+             wide = {}\n\
              # Sends song title and artist to an online lyrics service.\n\
              lyrics = {}\n\
              # Name of an installed font, or empty for the built-in one.\n\
@@ -71,6 +76,7 @@ impl Config {
              # App names whose notifications may appear, separated by commas.\n\
              notify = {}\n",
             yes(self.hide_when_idle),
+            yes(self.wide),
             yes(self.lyrics),
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -87,6 +93,7 @@ mod tests {
     fn survives_a_round_trip() {
         let c = Config {
             hide_when_idle: true,
+            wide: false,
             lyrics: false,
             font: Some("Some Font".into()),
             favourite: Some("Player.exe".into()),

@@ -119,6 +119,13 @@ impl Text {
         Ok(layout)
     }
 
+    /// Width of `text` on one line.
+    pub fn width(&self, text: &str, s: Style) -> Result<f32> {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { self.layout(text, Style { align: Align::Left, ..s }, 4000.0, 100.0)?.GetMetrics(&mut m)? };
+        Ok(m.width)
+    }
+
     /// How many lines `text` needs at this width.
     pub fn lines(&self, text: &str, s: Style, width: f32) -> Result<u32> {
         let mut m = DWRITE_TEXT_METRICS::default();
