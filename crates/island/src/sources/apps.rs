@@ -1,16 +1,17 @@
 //! Who an app is: its program file, readable name and icon.
 
-use super::media::{accent, Art};
+use super::media::{accent, decode, Art};
 use std::collections::HashMap;
 use std::sync::Arc;
-use windows::core::{Interface, Result, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, SIZE};
+use windows::core::{Result, HSTRING, PCWSTR, PWSTR};
+use windows::ApplicationModel::AppInfo;
+use windows::Foundation::Size;
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Program file of a running process.
 pub fn exe(pid: u32) -> Option<String> {
@@ -118,17 +119,13 @@ impl Faces {
         if let Some(face) = self.known.get(id) {
             return face.clone();
         }
-        let store = format!("shell:AppsFolder\\{id}");
-        let packaged = id.contains('!');
-        let order = if packaged { [Some(store.as_str()), path] } else { [path, Some(store.as_str())] };
-        let found = order.into_iter().flatten().find_map(|p| look(p, self.side).ok());
-        let certain = found.is_some();
-        let face = found.unwrap_or_else(|| Face { name: plain(id), icon: None });
-        // Try again later if the program was not running yet.
-        if certain {
+        let found = if id.contains('!') { packaged(id, self.side).ok() } else { None };
+        let found = found.or_else(|| path.map(|p| program(p, self.side)));
+        if let Some(face) = &found {
             self.known.insert(id.into(), face.clone());
         }
-        face
+        // Not kept: the program may just not be running yet.
+        found.unwrap_or_else(|| Face { name: plain(id), icon: None })
     }
 }
 
@@ -139,27 +136,63 @@ fn plain(id: &str) -> String {
     name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect()
 }
 
-fn look(path: &str, side: u32) -> Result<Face> {
+// Both of these avoid the shell's item objects on purpose: they would load
+// about 4 MB of libraries into this process.
+
+fn packaged(id: &str, side: u32) -> Result<Face> {
+    let info = AppInfo::GetFromAppUserModelId(&HSTRING::from(id))?.DisplayInfo()?;
+    let size = Size { Width: side as f32, Height: side as f32 };
+    let icon = info.GetLogo(size).and_then(|l| decode(&l.into(), side)).ok();
+    Ok(Face { name: info.DisplayName()?.to_string_lossy(), icon: icon.map(Arc::new) })
+}
+
+fn program(path: &str, side: u32) -> Face {
+    let icon = unsafe { extract(path, side) };
+    let name = described(path).filter(|n| !n.trim().is_empty());
+    Face { name: name.unwrap_or_else(|| plain(path)), icon: icon.map(Arc::new) }
+}
+
+unsafe fn extract(path: &str, side: u32) -> Option<Art> {
     unsafe {
-        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-        let take = |raw: PWSTR| {
-            let s = raw.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(raw.0 as _));
-            s
+        let mut wide = [0u16; 260];
+        let text: Vec<u16> = path.encode_utf16().collect();
+        wide.get_mut(..text.len()).filter(|_| text.len() < 260)?.copy_from_slice(&text);
+        let mut icon = [HICON::default()];
+        // Twice the size, so drawing it smooths the edges.
+        let side = side as i32 * 2;
+        if PrivateExtractIconsW(&wide, 0, side, side, Some(&mut icon), None, 0) != 1 || icon[0].is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let read = GetIconInfo(icon[0], &mut info);
+        let _ = DestroyIcon(icon[0]);
+        read.ok()?;
+        let art = pixels(info.hbmColor);
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        art
+    }
+}
+
+/// The description a program file carries, such as "My Player".
+fn described(path: &str) -> Option<String> {
+    let path = HSTRING::from(path);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&path, None);
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as _).ok()?;
+        let query = |what: &str| {
+            let (mut at, mut len) = (std::ptr::null_mut(), 0);
+            let found = VerQueryValueW(data.as_ptr() as _, &HSTRING::from(what), &mut at, &mut len);
+            (found.as_bool() && len > 0).then_some((at, len as usize))
         };
-        let described = item.GetString(&PKEY_FileDescription).map(take).unwrap_or_default();
-        let name = if described.trim().is_empty() {
-            take(item.GetDisplayName(SIGDN_NORMALDISPLAY)?)
-        } else {
-            described
-        };
-        let bitmap = item
-            .cast::<IShellItemImageFactory>()?
-            // Twice the size, so drawing it smooths the edges.
-            .GetImage(SIZE { cx: side as i32 * 2, cy: side as i32 * 2 }, SIIGBF_ICONONLY)?;
-        let icon = pixels(bitmap);
-        let _ = DeleteObject(bitmap.into());
-        Ok(Face { name: name.trim_end_matches(".exe").into(), icon: icon.map(Arc::new) })
+        let (language, _) = query("\\VarFileInfo\\Translation")?;
+        let language = std::slice::from_raw_parts(language as *const u16, 2);
+        let (text, len) =
+            query(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", language[0], language[1]))?;
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(text as *const u16, len));
+        // The stated length can run past the end of the text.
+        text.split('\0').next().map(Into::into)
     }
 }
 

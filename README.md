@@ -49,11 +49,9 @@ right-click menu. The system may still show its own banner as well.
 
 ## Privacy
 
-Lyrics are looked up online by title and artist. Titles from a web browser are
-not sent unless you made the browser your favourite player.
-
 Synced lyrics send the song title, artist and length to an online lyrics
-service. Turn them off in the right-click menu.
+service. Turn them off in the right-click menu. Titles from a web
+browser are not sent unless you made the browser your favourite player.
 
 ## Build
 

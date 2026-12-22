@@ -331,6 +331,8 @@ impl App {
             let _ = self.config.save();
         }
         let track = track.filter(|t| !t.title.is_empty());
+        // Paused players stay reachable by hovering.
+        self.state.set_ready(Kind::Music, track.is_some());
         let Some(track) = track else {
             self.state.set_live(Kind::Music, false);
             return self.refresh();
