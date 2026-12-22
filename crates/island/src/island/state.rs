@@ -10,6 +10,8 @@ pub enum Kind {
     Run,
     /// The focus timer.
     Focus,
+    /// Settings.
+    Menu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

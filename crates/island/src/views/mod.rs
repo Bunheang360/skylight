@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod focus;
+pub mod menu;
 pub mod music;
 pub mod notice;
 pub mod parts;

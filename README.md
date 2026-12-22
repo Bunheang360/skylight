@@ -36,7 +36,7 @@ When a session asks for permission, you can allow or deny it from the island or 
 the terminal, whichever you reach first. The whole command is shown, and the island
 never allows anything without your click. Without an answer, the terminal's prompt stays.
 
-Turn on "Connect AI tools" in the right-click menu to start. This adds a few
+Right-click and turn on "Connect AI tools" under "AI tools" to start. This adds a few
 entries to the tool's own settings file, after saving a copy, and turning it off
 removes them.
 
@@ -60,7 +60,7 @@ arguments can hold secrets.
 
 ## Focus timer
 
-Start it from the right-click menu: 25 minutes of work, then a 5 minute break, and
+Right-click to start it: 25 minutes of work, then a 5 minute break, and
 round again. It can pause your music during breaks.
 
 ## Shortcuts
@@ -72,23 +72,23 @@ round again. It can pause your music during breaks.
 | Ctrl+Alt+P | Play or pause |
 
 Change them, and the timer lengths, in `%APPDATA%\Dynamic Islet\settings.txt`, then
-restart the island. The right-click menu can turn shortcuts off, and says when
+restart the island. Settings can turn shortcuts off, and says when
 another app already uses one.
 
 ## Notifications
 
-Nothing is shown until you pick apps under "Notifications from" in the
-right-click menu. The system may still show its own banner as well.
+Nothing is shown until you pick apps under "Notifications" in
+settings. The system may still show its own banner as well.
 
 ## Privacy
 
 Replies of finished sessions, and commands waiting for your permission, go from the
 tool to the island on this PC only. They are kept in memory, never saved. Prompts
-and account tokens are never passed on. The menu can turn reply text off, or hide
+and account tokens are never passed on. Settings can turn reply text off, or hide
 the island from screen sharing.
 
 Synced lyrics send the song title, artist and length to an online lyrics
-service. Turn them off in the right-click menu. Titles from a web
+service. Turn them off in settings. Titles from a web
 browser are not sent unless you made the browser your favourite player.
 
 ## Build

@@ -8,6 +8,7 @@ use crate::sources::{self, ai, lyrics, media, notices, Event};
 use crate::ui::Ui;
 use crate::views::ai::Ai;
 use crate::views::focus::{Change, Focus};
+use crate::views::menu::{End, Menu, Page, Pick, Row};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
@@ -17,7 +18,7 @@ use crate::{autostart, connect, keys, launch};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, Result, BOOL, HSTRING, PCWSTR};
+use windows::core::{w, Interface, Result, BOOL, HSTRING};
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
@@ -120,6 +121,7 @@ struct Views {
     notice: Option<Notice>,
     runs: Option<Runs>,
     focus: Option<Focus>,
+    menu: Option<Menu>,
 }
 
 impl Views {
@@ -130,6 +132,7 @@ impl Views {
             Kind::Notice => self.notice.as_mut().map(|v| v as _),
             Kind::Run => self.runs.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
+            Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
 }
@@ -274,7 +277,7 @@ impl App {
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
                 View::Bar { bubble, .. } => (None, bubble),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Run, Kind::Focus] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Run, Kind::Focus, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => Form::Bar(left(size.0)),
@@ -484,6 +487,152 @@ impl App {
         }
     }
 
+    /// Opens the settings, or closes them again.
+    fn settings(&mut self) -> Result<()> {
+        // A question must stay up until it is answered.
+        if self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            return Ok(());
+        }
+        self.stop(Timer::Open);
+        if self.state.view() == View::Expanded(Kind::Menu) {
+            self.state.close();
+            return self.refresh();
+        }
+        if self.views.menu.is_none() {
+            self.views.menu = Some(Menu::new(&self.ui, &self.main)?);
+        }
+        self.fill_menu(Page::Main, None)?;
+        self.state.open(Kind::Menu);
+        self.end_alert()
+    }
+
+    fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
+        let c = &self.config;
+        let more = |label, page| Row::new(label, End::More, Pick::Page(page));
+        let switch = |label, on, pick| Row::new(label, End::Switch(on), pick);
+        let (title, rows) = match page {
+            Page::Main => {
+                let timing = self.views.focus.as_ref().is_some_and(Focus::live);
+                let word = End::Word(if timing { "Stop" } else { "Start" });
+                ("Settings", vec![
+                    Row::new("Focus timer", word, Pick::Focus),
+                    more("Music", Page::Music),
+                    more("AI tools", Page::Ai),
+                    more("Notifications", Page::Notices),
+                    more("Appearance", Page::Looks),
+                    more("General", Page::General),
+                    Row::new("Quit", End::Nothing, Pick::Quit),
+                ])
+            }
+            Page::Music => ("Music", vec![
+                switch("Synced lyrics", c.lyrics, Pick::Lyrics),
+                switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
+            ]),
+            Page::Ai => {
+                let mut rows = vec![switch("Show replies", c.replies, Pick::Replies)];
+                if connect::available() {
+                    let note = trouble.unwrap_or("Usage, replies and permission requests".into());
+                    rows.insert(0, switch("Connect AI tools", connect::connected(), Pick::Connect).note(note));
+                }
+                ("AI tools", rows)
+            }
+            Page::Notices => {
+                let apps = self.notices.choices();
+                let mut rows: Vec<Row> =
+                    apps.into_iter().map(|(app, on)| Row::new(&app, End::Switch(on), Pick::App(app.clone()))).collect();
+                if rows.is_empty() {
+                    let label = "Apps appear here after they notify you".into();
+                    rows.push(Row { label, note: String::new(), end: End::Nothing, pick: None });
+                }
+                ("Notifications", rows)
+            }
+            Page::Looks => ("Appearance", vec![
+                switch("Wide bar", c.wide, Pick::Wide),
+                switch("Hide when nothing is active", c.hide_when_idle, Pick::Idle),
+                switch("Hide from screen sharing", c.private, Pick::Private),
+            ]),
+            Page::General => {
+                let taken = &self.taken;
+                let note = if taken.is_empty() { String::new() } else { format!("{} in use elsewhere", taken.join(", ")) };
+                ("General", vec![
+                    switch("Start with Windows", autostart::enabled(), Pick::Start),
+                    switch("Keyboard shortcuts", c.shortcuts, Pick::Keys).note(note),
+                    Row::new("Open settings file", End::Nothing, Pick::File),
+                ])
+            }
+        };
+        if let Some(menu) = &mut self.views.menu {
+            menu.fill(&self.ui, page, title, rows)?;
+        }
+        Ok(())
+    }
+
+    /// Something in the settings was clicked.
+    fn picked(&mut self, pick: Pick) -> Result<()> {
+        let mut page = self.views.menu.as_ref().map(|m| m.page).unwrap_or_default();
+        let mut trouble = None;
+        let before = self.config.clone();
+        let c = &mut self.config;
+        match pick {
+            Pick::Page(to) => page = to,
+            Pick::Focus => {
+                if let Some(view) = &mut self.views.focus {
+                    if view.live() { view.stop(&self.ui)? } else { view.toggle(&self.ui)? }
+                }
+                self.focus_changed();
+            }
+            Pick::Hush => c.quiet_break ^= true,
+            Pick::Lyrics => c.lyrics ^= true,
+            Pick::Wide => {
+                c.wide ^= true;
+                self.state.wide = c.wide;
+            }
+            Pick::Idle => {
+                c.hide_when_idle ^= true;
+                self.state.quiet = c.hide_when_idle;
+            }
+            Pick::Private => {
+                c.private ^= true;
+                self.windows.private(c.private);
+            }
+            Pick::Replies => {
+                c.replies ^= true;
+                if let Some(view) = self.views.ai.as_mut().filter(|_| !c.replies) {
+                    view.forget_replies();
+                }
+            }
+            Pick::Keys => {
+                c.shortcuts ^= true;
+                self.set_keys();
+            }
+            Pick::App(app) => {
+                if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
+                self.notices.allow(c.notify.clone());
+            }
+            Pick::Connect => {
+                trouble = connect::set(!connect::connected()).err().map(|e| format!("Nothing was changed: {e}"));
+            }
+            Pick::Start => autostart::set(!autostart::enabled()),
+            Pick::Quit => unsafe { PostQuitMessage(0) },
+            Pick::File => {
+                // Opening can take a while and must not hold up the island.
+                if !Config::path().exists() {
+                    let _ = self.config.save();
+                }
+                std::thread::spawn(|| {
+                    let path = HSTRING::from(Config::path().as_os_str());
+                    unsafe { ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL) };
+                });
+            }
+        }
+        // Leaves edits made in the file alone unless something changed here.
+        if self.config != before {
+            let _ = self.config.save();
+        }
+        self.fill_menu(page, trouble)?;
+        self.refresh()
+    }
+
     fn set_keys(&mut self) {
         keys::clear(self.windows.input, self.config.keys.len());
         self.taken = if self.config.shortcuts { keys::set(self.windows.input, &self.config.keys) } else { vec![] };
@@ -665,6 +814,9 @@ impl App {
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
         self.focus_changed();
+        if let Some(pick) = self.views.menu.as_mut().and_then(Menu::take) {
+            return self.picked(pick);
+        }
         if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
             // That was the last question.
             return self.asked();
@@ -673,7 +825,8 @@ impl App {
     }
 
     fn moved(&mut self, x: f32, y: f32) -> Result<()> {
-        if self.pressed {
+        // Settings light up the row under the pointer.
+        if self.pressed || self.state.view() == View::Expanded(Kind::Menu) {
             self.offer(Pointer::Move, x, y)?;
         }
         // Closing brings the bar back under a pointer that did not move.
@@ -709,6 +862,9 @@ impl App {
     }
 
     fn left_island(&mut self) -> Result<()> {
+        if let Some(menu) = &mut self.views.menu {
+            menu.unhover(&self.ui)?;
+        }
         self.hover = false;
         self.swiped = false;
         self.scroll = (0.0, 0.0);
@@ -759,6 +915,12 @@ impl App {
     fn timer(&mut self, id: usize) -> Result<()> {
         if id == Timer::Trim as usize {
             self.stop(Timer::Trim);
+            // Settings are rarely open, so they keep nothing in memory.
+            if self.state.view() != View::Expanded(Kind::Menu) {
+                if let Some(menu) = self.views.menu.take() {
+                    menu.remove(&self.main)?;
+                }
+            }
             self.ui.gpu.trim();
         } else if id == Timer::Tick as usize {
             self.stop(Timer::Tick);
@@ -920,140 +1082,6 @@ fn animations_on() -> bool {
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const MENU_IDLE: usize = 1;
-const MENU_START: usize = 2;
-const MENU_LYRICS: usize = 3;
-const MENU_FILE: usize = 4;
-const MENU_QUIT: usize = 5;
-const MENU_AI: usize = 6;
-const MENU_WIDE: usize = 7;
-const MENU_REPLIES: usize = 8;
-const MENU_PRIVATE: usize = 9;
-const MENU_FOCUS: usize = 10;
-const MENU_HUSH: usize = 11;
-const MENU_KEYS: usize = 12;
-/// First of the notification apps.
-const MENU_APPS: usize = 100;
-
-/// Runs outside any `with`, because the menu pumps messages itself.
-fn menu(window: HWND) -> Result<()> {
-    let state = with(|a| {
-        let timing = a.views.focus.as_ref().is_some_and(Focus::live);
-        (a.config.clone(), a.notices.choices(), timing, a.taken.join(", "))
-    });
-    let Some((config, apps, timing, taken)) = state else { return Ok(()) };
-    let picked = unsafe {
-        let menu = CreatePopupMenu()?;
-        let add = |id: usize, text: PCWSTR, on: bool| {
-            AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, text)
-        };
-        add(MENU_FOCUS, if timing { w!("Stop focus timer") } else { w!("Start focus timer") }, false)?;
-        add(MENU_HUSH, w!("Pause music on breaks"), config.quiet_break)?;
-        AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
-        add(MENU_WIDE, w!("Wide bar"), config.wide)?;
-        add(MENU_IDLE, w!("Hide when nothing is active"), config.hide_when_idle)?;
-        add(MENU_LYRICS, w!("Synced lyrics"), config.lyrics)?;
-        if connect::available() {
-            add(MENU_AI, w!("Connect AI tools"), connect::connected())?;
-        }
-        add(MENU_REPLIES, w!("Show AI reply text"), config.replies)?;
-        add(MENU_PRIVATE, w!("Hide from screen sharing"), config.private)?;
-        let list = CreatePopupMenu()?;
-        for (i, (app, on)) in apps.iter().enumerate() {
-            let flags = if *on { MF_CHECKED } else { MF_STRING };
-            // A single & would be read as a keyboard hint.
-            AppendMenuW(list, flags, MENU_APPS + i, &HSTRING::from(app.replace('&', "&&")))?;
-        }
-        if apps.is_empty() {
-            AppendMenuW(list, MF_GRAYED, 0, w!("Apps appear here after they notify you"))?;
-        }
-        AppendMenuW(menu, MF_POPUP, list.0 as usize, w!("Notifications from"))?;
-        let keys = if taken.is_empty() { "Keyboard shortcuts".into() } else { format!("Keyboard shortcuts ({taken} in use elsewhere)") };
-        let keys = HSTRING::from(keys);
-        add(MENU_KEYS, PCWSTR(keys.as_ptr()), config.shortcuts)?;
-        add(MENU_START, w!("Start with Windows"), autostart::enabled())?;
-        AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
-        add(MENU_FILE, w!("Open settings file"), false)?;
-        add(MENU_QUIT, w!("Quit"), false)?;
-        let mut at = POINT::default();
-        GetCursorPos(&mut at)?;
-        // Without this the menu would not close on an outside click.
-        let _ = SetForegroundWindow(window);
-        let picked = TrackPopupMenu(
-            menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_TOPALIGN, at.x, at.y, None, window, None,
-        );
-        let _ = DestroyMenu(menu);
-        picked.0 as usize
-    };
-    match picked {
-        MENU_AI => {
-            if let Err(e) = connect::set(!connect::connected()) {
-                let text = HSTRING::from(format!("Nothing was changed.\n\n{e}"));
-                unsafe { MessageBoxW(Some(window), &text, w!("Could not connect AI tools"), MB_ICONWARNING) };
-            }
-        }
-        _ if picked >= MENU_APPS => {
-            let Some((app, on)) = apps.get(picked - MENU_APPS) else { return Ok(()) };
-            with(|a| {
-                a.config.notify.retain(|n| n != app);
-                if !on {
-                    a.config.notify.push(app.clone());
-                }
-                let _ = a.config.save();
-                a.notices.allow(a.config.notify.clone());
-            });
-        }
-        MENU_FOCUS => {
-            with(|a| {
-                if let Some(view) = &mut a.views.focus {
-                    if view.live() { view.stop(&a.ui)? } else { view.toggle(&a.ui)? }
-                }
-                a.focus_changed();
-                a.refresh()
-            });
-        }
-        MENU_START => autostart::set(!autostart::enabled()),
-        MENU_QUIT => unsafe { PostQuitMessage(0) },
-        MENU_IDLE | MENU_LYRICS | MENU_WIDE | MENU_REPLIES | MENU_PRIVATE | MENU_HUSH | MENU_KEYS => {
-            with(|a| {
-                if picked == MENU_IDLE {
-                    a.config.hide_when_idle ^= true;
-                    a.state.quiet = a.config.hide_when_idle;
-                } else if picked == MENU_WIDE {
-                    a.config.wide ^= true;
-                    a.state.wide = a.config.wide;
-                } else if picked == MENU_HUSH {
-                    a.config.quiet_break ^= true;
-                } else if picked == MENU_KEYS {
-                    a.config.shortcuts ^= true;
-                    a.set_keys();
-                } else if picked == MENU_REPLIES {
-                    a.config.replies ^= true;
-                    if let Some(view) = a.views.ai.as_mut().filter(|_| !a.config.replies) {
-                        view.forget_replies();
-                    }
-                } else if picked == MENU_PRIVATE {
-                    a.config.private ^= true;
-                    a.windows.private(a.config.private);
-                } else {
-                    a.config.lyrics ^= true;
-                }
-                let _ = a.config.save();
-                a.refresh()
-            });
-        }
-        MENU_FILE => {
-            let path = Config::path();
-            if !path.exists() {
-                let _ = config.save();
-            }
-            let path = HSTRING::from(path.as_os_str());
-            unsafe { ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL) };
-        }
-        _ => {}
-    }
-    Ok(())
-}
 
 unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = |a: &App| {
@@ -1078,7 +1106,7 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         WM_APP => with(App::drain),
         WM_HOTKEY => with(|a| a.key(w.0)),
-        WM_RBUTTONUP => Some(menu(h)),
+        WM_RBUTTONUP => with(App::settings),
         WM_TIMER => with(|a| a.timer(w.0)),
         window::WM_SHELL if w.0 as u32 == ABN_FULLSCREENAPP => with(|a| {
             a.fullscreen = l.0 != 0;
