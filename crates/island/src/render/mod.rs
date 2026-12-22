@@ -1,6 +1,8 @@
 //! Drawing: one Direct2D device feeding compositor surfaces.
 
 pub mod blur;
+pub mod icons;
+pub mod text;
 
 use windows::core::{Interface, Result};
 use windows::Foundation::Size;
@@ -10,13 +12,11 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::WinRT::Composition::*;
 use windows::UI::Composition::*;
 
 pub struct Gpu {
-    pub dwrite: IDWriteFactory,
     device: CompositionGraphicsDevice,
     dxgi: IDXGIDevice3,
 }
@@ -45,7 +45,6 @@ impl Gpu {
                 .cast::<ICompositorInterop>()?
                 .CreateGraphicsDevice(&d2d)?;
             Ok(Self {
-                dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
                 device,
                 dxgi,
             })

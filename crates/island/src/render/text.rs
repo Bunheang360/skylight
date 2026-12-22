@@ -1,0 +1,124 @@
+//! Text in the bundled UI font, with system fallback for other scripts.
+
+use windows::core::{Interface, Result, HSTRING};
+use windows::Foundation::Numerics::Vector2;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+
+static FONT: &[u8] = include_bytes!("../../assets/ui.ttf");
+const FAMILY: &str = "Islet UI";
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+pub struct Style {
+    pub size: f32,
+    pub weight: f32,
+    pub align: Align,
+}
+
+pub const fn style(size: f32, weight: f32, align: Align) -> Style {
+    Style { size, weight, align }
+}
+
+pub struct Text {
+    factory: IDWriteFactory6,
+    fonts: Option<IDWriteFontCollection>,
+    family: HSTRING,
+    _loader: IDWriteInMemoryFontFileLoader,
+}
+
+impl Text {
+    /// `family` overrides the bundled font with an installed one.
+    pub fn new(family: Option<&str>) -> Result<Self> {
+        unsafe {
+            let factory: IDWriteFactory6 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let loader = factory.CreateInMemoryFontFileLoader()?;
+            factory.RegisterFontFileLoader(&loader)?;
+            let fonts = if family.is_none() {
+                let file = loader.CreateInMemoryFontFileReference(
+                    &factory,
+                    FONT.as_ptr().cast(),
+                    FONT.len() as u32,
+                    None::<&windows::core::IUnknown>,
+                )?;
+                let set = factory.CreateFontSetBuilder()?;
+                set.cast::<IDWriteFontSetBuilder1>()?.AddFontFile(&file)?;
+                let fonts = factory.CreateFontCollectionFromFontSet(
+                    &set.CreateFontSet()?,
+                    DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC,
+                )?;
+                Some(fonts.cast()?)
+            } else {
+                None
+            };
+            Ok(Self {
+                factory,
+                fonts,
+                family: family.unwrap_or(FAMILY).into(),
+                _loader: loader,
+            })
+        }
+    }
+
+    /// One line, vertically centred in `height`, cut with an ellipsis.
+    pub fn layout(&self, text: &str, s: Style, width: f32, height: f32) -> Result<IDWriteTextLayout> {
+        let axis = |tag, value| DWRITE_FONT_AXIS_VALUE { axisTag: tag, value };
+        let text: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            let format = self.factory.CreateTextFormat(
+                &self.family,
+                self.fonts.as_ref(),
+                &[
+                    axis(DWRITE_FONT_AXIS_TAG_WEIGHT, s.weight),
+                    axis(DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, s.size.clamp(14.0, 32.0)),
+                ],
+                s.size,
+                windows::core::w!("en-us"),
+            )?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            format.SetTextAlignment(match s.align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            })?;
+            let trim = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                ..Default::default()
+            };
+            format.SetTrimming(&trim, &self.factory.CreateEllipsisTrimmingSign(&format)?)?;
+            let layout = self.factory.CreateTextLayout(&text, &format, width, height)?;
+            // Equal-width digits keep timers from jittering.
+            let digits = self.factory.CreateTypography()?;
+            digits.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter: 1,
+            })?;
+            let all = DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 };
+            layout.SetTypography(&digits, all)?;
+            Ok(layout)
+        }
+    }
+
+    /// Draws into the box `(x, y, width, height)`.
+    pub fn draw(
+        &self,
+        dc: &ID2D1DeviceContext,
+        text: &str,
+        s: Style,
+        (x, y, w, h): (f32, f32, f32, f32),
+        brush: &ID2D1SolidColorBrush,
+    ) -> Result<()> {
+        let layout = self.layout(text, s, w, h)?;
+        unsafe {
+            dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        Ok(())
+    }
+}
