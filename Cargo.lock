@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "island"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "embed-resource",
  "serde_json",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "island-hook"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "serde_json",
 ]

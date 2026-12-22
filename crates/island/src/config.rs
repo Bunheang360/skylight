@@ -14,6 +14,10 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
+    /// AI usage in the bar at all.
+    pub usage: bool,
+    /// Open when the user signs in. The installer goes by this.
+    pub startup: bool,
     /// AI usage in the bar as numbers instead of circles.
     pub numbers: bool,
     /// Show apps that are using the microphone.
@@ -37,7 +41,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -69,6 +73,8 @@ impl Config {
                 "lyrics" => c.lyrics = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
+                "usage" => c.usage = on,
+                "start_with_windows" => c.startup = on,
                 "usage_numbers" => c.numbers = on,
                 "calls" => c.calls = on,
                 "focus_minutes" => c.focus = value.parse().unwrap_or(25).clamp(1, 600),
@@ -102,6 +108,10 @@ impl Config {
              replies = {}\n\
              # Leave the island out of screenshots and screen sharing.\n\
              private = {}\n\
+             # Open the island when you sign in to Windows.\n\
+             start_with_windows = {}\n\
+             # Show AI usage in the bar. Finished work and requests still appear.\n\
+             usage = {}\n\
              # AI usage in the bar as numbers instead of circles.\n\
              usage_numbers = {}\n\
              # Show apps that are using the microphone, such as in a call.\n\
@@ -125,6 +135,8 @@ impl Config {
             yes(self.lyrics),
             yes(self.replies),
             yes(self.private),
+            yes(self.startup),
+            yes(self.usage),
             yes(self.numbers), yes(self.calls), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
@@ -148,6 +160,8 @@ mod tests {
             private: true,
             calls: false,
             numbers: true,
+            usage: false,
+            startup: false,
             focus: 50,
             rest: 10,
             quiet_break: true,

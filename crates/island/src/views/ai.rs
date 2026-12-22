@@ -417,6 +417,20 @@ impl Ai {
         self.draw(ui)
     }
 
+    /// True once the hooked tool sent anything.
+    pub fn heard(&self) -> bool {
+        self.model.known().contains(&0)
+    }
+
+    /// The user disconnected the hooked tool.
+    pub fn disconnect(&mut self, ui: &Ui) -> Result<()> {
+        self.model.tools[0] = Tool::default();
+        self.asks.clear();
+        self.news = None;
+        self.reading = None;
+        self.draw(ui)
+    }
+
     pub fn forget_replies(&mut self) {
         self.reading = None;
         self.news = None;
@@ -875,8 +889,7 @@ fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<
 
 /// Tool name as the user knows it, taken from its own folder.
 fn label(tool: usize) -> String {
-    let name = [HOOKED, LOGGED][tool].trim_start_matches('.');
-    name[..1].to_uppercase() + &name[1..]
+    ai::name([HOOKED, LOGGED][tool])
 }
 
 /// Short length of time, such as "45 s" or "2 h".

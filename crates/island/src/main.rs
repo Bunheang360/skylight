@@ -18,6 +18,7 @@ use windows::core::{w, Result};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--disconnect") {
@@ -25,6 +26,12 @@ fn main() -> Result<()> {
             let _ = connect::set(false);
         }
         sources::voice::forget();
+        return Ok(());
+    }
+    if !connect::complete() {
+        // Opened inside the zip, which unpacks this one file only.
+        let text = w!("Please unpack the whole zip first, then open Install in the unpacked folder.");
+        unsafe { MessageBoxW(None, text, w!("Dynamic Islet"), MB_ICONINFORMATION) };
         return Ok(());
     }
     unsafe {

@@ -46,11 +46,19 @@ pub struct State {
     pub wide: bool,
     /// Leave parts out of the bar unless they are live.
     pub quiet: bool,
+    /// AI only appears in alerts, not in the bar.
+    pub no_ai: bool,
 }
 
 impl State {
     pub fn new(wide: bool, quiet: bool) -> Self {
         Self { wide, quiet, ..Default::default() }
+    }
+
+    /// What may be on the bar, of the live or ready activities.
+    fn seen<'a>(&self, from: &'a [Kind]) -> impl Iterator<Item = Kind> + Clone + use<'a> {
+        let no_ai = self.no_ai;
+        from.iter().copied().filter(move |k| !(no_ai && *k == Kind::Ai))
     }
 
     pub fn view(&self) -> View {
@@ -61,7 +69,7 @@ impl State {
             return View::Hidden;
         }
         if self.wide {
-            let on = |k| self.live.contains(&k) || (!self.quiet && self.ready.contains(&k));
+            let on = |k| self.seen(&self.live).any(|l| l == k) || (!self.quiet && self.seen(&self.ready).any(|r| r == k));
             let (music, ai) = (on(Kind::Music), on(Kind::Ai));
             let bubble = self.live.iter().copied().find(|k| !matches!(k, Kind::Music | Kind::Ai));
             if music || ai || bubble.is_some() {
@@ -73,13 +81,13 @@ impl State {
             None => View::Idle,
             Some(main) => View::Compact {
                 main,
-                bubble: self.live.iter().copied().find(|k| *k != main),
+                bubble: self.seen(&self.live).find(|k| *k != main),
             },
         }
     }
 
     fn main(&self) -> Option<Kind> {
-        self.picked.or(self.live.first().copied())
+        self.picked.filter(|k| !(self.no_ai && *k == Kind::Ai)).or(self.seen(&self.live).next())
     }
 
     pub fn set_live(&mut self, kind: Kind, live: bool) {
@@ -117,7 +125,7 @@ impl State {
                 let first = if music { Some(Kind::Music) } else if ai { Some(Kind::Ai) } else { bubble };
                 self.expanded = under.or(first);
             }
-            View::Idle => self.expanded = self.ready.first().copied(),
+            View::Idle => self.expanded = self.seen(&self.ready).next(),
             _ => {}
         }
     }
@@ -150,9 +158,9 @@ impl State {
         }
         let Some(now) = self.expanded.or(self.main()) else { return };
         // An open island can also reach activities that are only ready.
-        let mut all = self.live.clone();
+        let mut all: Vec<Kind> = self.seen(&self.live).collect();
         if self.expanded.is_some() {
-            all.extend(self.ready.iter().filter(|k| !self.live.contains(k)));
+            all.extend(self.seen(&self.ready).filter(|k| !self.live.contains(k)));
             all.sort();
         }
         let Some(at) = all.iter().position(|k| *k == now) else { return };
@@ -320,6 +328,25 @@ mod tests {
         assert_eq!(s.view(), View::Idle);
         s.set_live(Ai, true);
         assert_eq!(s.view(), View::Bar { music: false, ai: true, bubble: None });
+    }
+
+    #[test]
+    fn ai_can_stay_out_of_the_bar_but_still_alert() {
+        for wide in [true, false] {
+            let mut s = State { wide, no_ai: true, ..Default::default() };
+            s.set_ready(Ai, true);
+            s.set_live(Ai, true);
+            assert_eq!(s.view(), View::Idle);
+            s.expand(None);
+            assert_eq!(s.view(), View::Idle);
+            s.alert(Ai);
+            assert_eq!(s.view(), View::Expanded(Ai));
+            s.alert_over();
+            s.set_live(Music, true);
+            s.expand(Some(Music));
+            s.swipe(true);
+            assert_eq!(s.view(), View::Expanded(Music));
+        }
     }
 
     #[test]

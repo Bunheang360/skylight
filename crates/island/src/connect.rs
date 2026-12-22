@@ -35,8 +35,10 @@ fn write(path: &Path, exe: Option<&str>) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => "{}".into(),
         Err(e) => return Err(e),
     };
+    // Some editors put an invisible mark at the start.
+    let body = text.trim_start_matches('\u{feff}');
     // Refuse to touch a file we cannot fully understand.
-    let mut all: Map<String, Value> = serde_json::from_str(&text)?;
+    let mut all: Map<String, Value> = if body.trim().is_empty() { Map::new() } else { serde_json::from_str(body)? };
     remove(&mut all);
     if let Some(exe) = exe {
         add(&mut all, exe)?;
@@ -49,13 +51,24 @@ fn write(path: &Path, exe: Option<&str>) -> io::Result<()> {
     fs::rename(new, path)
 }
 
+/// Where the hook program comes from: the folder this program is in.
+fn source() -> io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name("island-hook.exe"))
+}
+
+/// False when the hook program is missing, so this is not a whole copy.
+pub fn complete() -> bool {
+    source().is_ok_and(|hook| hook.exists())
+}
+
 /// Copies the hook program somewhere stable and returns its path.
 fn place() -> io::Result<String> {
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("DynamicIslet");
     fs::create_dir_all(&base)?;
     let to = base.join("island-hook.exe");
-    let from = std::env::current_exe()?.with_file_name("island-hook.exe");
-    if from != to {
+    let from = source()?;
+    // Copying fails while the program runs, so leave an equal one alone.
+    if fs::read(&from)? != fs::read(&to).unwrap_or_default() {
         fs::copy(from, &to)?;
     }
     Ok(to.to_string_lossy().replace('\\', "/"))
@@ -135,6 +148,11 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("settings.json.before-islet")).unwrap(), mine);
         write(&file, None).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), mine);
+        for odd in ["", "\u{feff}{}"] {
+            fs::write(&file, odd).unwrap();
+            write(&file, Some("C:/x/island-hook.exe")).unwrap();
+            assert!(fs::read_to_string(&file).unwrap().contains(MARK));
+        }
         fs::write(&file, "{ // not plain json").unwrap();
         assert!(write(&file, Some("x/island-hook.exe")).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ // not plain json");
