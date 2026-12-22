@@ -61,6 +61,15 @@ pub const MORE: Icon = Icon { fill: "", line: "M9.4 5.6 L15.8 12 L9.4 18.4", pen
 pub const GO: Icon = Icon {
     fill: "", line: "M7 17 L17 7 M9 7 L17 7 L17 15", pen: (0.0, 2.2),
 };
+pub const MIC: Icon = Icon { fill: MIC_BODY, line: MIC_STAND, pen: (0.6, 1.9) };
+pub const MIC_OFF: Icon = Icon {
+    fill: MIC_BODY,
+    line: "M6 11.5 C6 15 8.7 17.5 12 17.5 C15.3 17.5 18 15 18 11.5 M12 17.5 L12 20.5 M4.5 4 L19.5 20",
+    pen: (0.6, 1.9),
+};
+const MIC_BODY: &str = "M12 3.5 C10.3 3.5 9 4.8 9 6.5 L9 11.5 C9 13.2 10.3 14.5 12 14.5 \
+    C13.7 14.5 15 13.2 15 11.5 L15 6.5 C15 4.8 13.7 3.5 12 3.5 Z";
+const MIC_STAND: &str = "M6 11.5 C6 15 8.7 17.5 12 17.5 C15.3 17.5 18 15 18 11.5 M12 17.5 L12 20.5";
 pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
 /// Command prompt, for builds.
 pub const PROMPT: Icon = Icon { fill: "", line: "M5.5 7 L10.5 12 L5.5 17 M13 17.5 L19 17.5", pen: (0.0, 2.4) };

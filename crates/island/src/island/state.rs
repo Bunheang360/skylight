@@ -6,6 +6,8 @@ pub enum Kind {
     Music,
     Ai,
     Notice,
+    /// An app using the microphone.
+    Call,
     /// A build or test.
     Run,
     /// The focus timer.

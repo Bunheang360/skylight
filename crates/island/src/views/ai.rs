@@ -88,10 +88,10 @@ struct Tool {
 }
 
 impl Tool {
-    /// The limit closest to running out.
-    fn tightest(&self, now: i64) -> Option<f32> {
+    /// Use of the short limit, or of the week if there is no short one.
+    fn used(&self, now: i64) -> Option<f32> {
         let l = self.limits?;
-        [l.short, l.week].into_iter().flatten().map(|l| l.now(now)).max_by(f32::total_cmp)
+        l.short.or(l.week).map(|l| l.now(now))
     }
 
     /// The session most worth showing: waiting, then working, then newest.
@@ -245,6 +245,8 @@ pub struct Ai {
     /// Window belonging to the pressed row.
     aim: Option<Vec<u32>>,
     form: Form,
+    /// Usage in the bar as a number instead of a circle.
+    pub numbers: bool,
     mark: Layer,
     ring: Layer,
     rows: Layer,
@@ -276,6 +278,7 @@ impl Ai {
             preview: 0,
             aim: None,
             form: Form::Hidden,
+            numbers: false,
             mark: blank((PILL, PILL))?,
             ring: blank((PILL, PILL))?,
             rows: blank((W, HEAD + PAGE + 40.0))?,
@@ -452,7 +455,7 @@ impl Ai {
             self.preview = ui.text.lines(&reply.replace("\n\n", "\n"), BODY, W - NEWS_X - PAD)?.min(3);
         }
         for i in self.model.known() {
-            self.widths[i] = gauge(ui, i, &self.model.tools[i], now)?.2;
+            self.widths[i] = gauge(ui, self.numbers, i, &self.model.tools[i], now)?.2;
         }
         self.place_mascots(ui)?;
         let middle = (PILL / 2.0, PILL / 2.0);
@@ -485,7 +488,7 @@ impl Ai {
             }
             Form::Bar(_) => {
                 for i in self.model.known() {
-                    self.gauges[i].redraw(ui, |c| draw_gauge(c, i, &self.model.tools[i], now, &gauge(ui, i, &self.model.tools[i], now)?))?;
+                    self.gauges[i].redraw(ui, |c| draw_gauge(c, i, &self.model.tools[i], now, &gauge(ui, self.numbers, i, &self.model.tools[i], now)?))?;
                 }
                 Ok(())
             }
@@ -770,21 +773,27 @@ fn draw_news(c: &Canvas, news: &News, lines: u32) -> Result<()> {
     c.text.draw(c.dc, &news.folder, style(14.0, 450.0, Align::Left), (x, 42.0, w, 20.0), &c.white(0.6)?)
 }
 
+/// Radius of the circle in the bar.
+const DIAL: f32 = 7.5;
 const GAUGE_NAME: Style = style(12.0, 500.0, Align::Left);
 const GAUGE_NUMBER: Style = style(12.5, 640.0, Align::Left);
 
 /// Percentage text, where it starts, and the width of the whole gauge.
-fn gauge(ui: &Ui, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
-    let number = tool.tightest(now).map_or("\u{2013}".into(), |u| format!("{:.0}%", u * 100.0));
+fn gauge(ui: &Ui, numbers: bool, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
+    let number = match (numbers, tool.used(now)) {
+        (false, _) => String::new(),
+        (_, None) => "\u{2013}".into(),
+        (_, Some(u)) => format!("{:.0}%", u * 100.0),
+    };
     let x = 27.0 + ui.text.width(&label(i), GAUGE_NAME)?.ceil() + 4.5;
-    let wide = x + ui.text.width(&number, GAUGE_NUMBER)?.ceil() + 10.0;
+    let wide = x + if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
     Ok((number, x, wide.min(GAUGE)))
 }
 
 /// Ring, short name and percentage.
 fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(String, f32, f32)) -> Result<()> {
     let at = (14.0, PILL / 2.0);
-    let used = tool.tightest(now);
+    let used = tool.used(now);
     let phase = tool.top().and_then(|s| s.current(now));
     let old = phase.is_none() && tool.limits.is_none_or(|l| now - l.at > OLD);
     match phase {
@@ -796,6 +805,9 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
         _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
+    if number.is_empty() {
+        ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
+    }
     let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
     c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
@@ -974,11 +986,11 @@ mod tests {
     }
 
     #[test]
-    fn gauge_shows_the_limit_closest_to_running_out() {
+    fn gauge_follows_the_short_limit() {
         let limit = |used, resets| Some(Limit { used, resets });
         let t = Tool { limits: Some(Limits { short: limit(0.9, 50), week: limit(0.4, 500), at: 0 }), sessions: vec![] };
-        assert_eq!((t.tightest(10), t.tightest(60)), (Some(0.9), Some(0.4)));
-        assert_eq!(Tool::default().tightest(0), None);
+        assert_eq!((t.used(10), t.used(60)), (Some(0.9), Some(0.0)));
+        assert_eq!(Tool::default().used(0), None);
     }
 
     #[test]

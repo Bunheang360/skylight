@@ -2,6 +2,7 @@
 //! the island hangs from the top and is centred horizontally.
 
 pub mod ai;
+pub mod call;
 pub mod focus;
 pub mod mascot;
 pub mod menu;

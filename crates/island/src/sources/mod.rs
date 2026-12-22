@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod apps;
+pub mod calls;
 pub mod levels;
 pub mod lyrics;
 pub mod media;
@@ -25,6 +26,8 @@ pub enum Event {
     /// A tool call waiting for the user's answer.
     Ask(Box<ai::Ask>),
     Run(run::Run),
+    /// An app opened or closed the microphone.
+    Call(Option<Box<calls::Call>>),
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,

@@ -1,0 +1,183 @@
+//! An app that is using the microphone: how long, mute, and its volume.
+
+use super::parts::{tinted, Slider};
+use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::launch;
+use crate::render::icons;
+use crate::render::text::{style, Align};
+use crate::shape::Shape;
+use crate::sources::ai::now;
+use crate::sources::apps::{exe, stem};
+use crate::sources::calls::{Call as Data, Mic};
+use crate::sources::mixer::{sounds, Sound};
+use crate::ui::{Layer, Ui};
+use windows::core::Result;
+
+const PAD: f32 = 22.0;
+const TALL: f32 = 138.0;
+const COMPACT: f32 = 204.0;
+pub const ICON: f32 = 42.0;
+const TOP: f32 = 18.0;
+/// Mute button: x, y, width, height.
+const MUTE: (f32, f32, f32, f32) = (PAD, 82.0, 128.0, 38.0);
+const LOUD: (f32, f32) = (134.0, 6.0);
+const LOUD_X: f32 = W - PAD - LOUD.0;
+const LOUD_Y: f32 = MUTE.1 + MUTE.3 / 2.0;
+type Rgb = (f32, f32, f32);
+const GREEN: Rgb = (0.19, 0.82, 0.35);
+const RED: Rgb = (1.0, 0.27, 0.23);
+
+pub struct Call {
+    data: Data,
+    mic: Mic,
+    sound: Option<Sound>,
+    grab: bool,
+    form: Form,
+    card: Layer,
+    pill: Layer,
+    bubble: Layer,
+    loud: Slider,
+}
+
+impl Call {
+    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, data: Data) -> Result<Self> {
+        let me = Self {
+            mic: Mic::of(&data.path),
+            data,
+            sound: None,
+            grab: false,
+            form: Form::Hidden,
+            card: ui.layer((W, TALL), |_| Ok(()))?,
+            pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
+            bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
+            loud: Slider::new(ui, LOUD)?,
+        };
+        let put = main.content.Children()?;
+        for (layer, w) in [(&me.card, W), (&me.pill, COMPACT)] {
+            layer.visual.SetOffset(ui.v3((left(w), 0.0)))?;
+            put.InsertAtTop(&layer.visual)?;
+        }
+        me.loud.root.SetOffset(ui.v3((left(W) + LOUD_X, LOUD_Y - LOUD.1 / 2.0)))?;
+        me.loud.root.SetOpacity(0.0)?;
+        put.InsertAtTop(&me.loud.root)?;
+        bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
+        Ok(me)
+    }
+
+    pub fn remove(&self, main: &Shape, bubble: &Shape) -> Result<()> {
+        let put = main.content.Children()?;
+        put.Remove(&self.card.visual)?;
+        put.Remove(&self.pill.visual)?;
+        put.Remove(&self.loud.root)?;
+        bubble.pinned.Children()?.Remove(&self.bubble.visual)
+    }
+
+    /// False once the app is gone.
+    pub fn tick(&mut self, ui: &Ui) -> Result<bool> {
+        // The app may open the device a moment later, or change it.
+        if !self.mic.found() {
+            self.mic = Mic::of(&self.data.path);
+        }
+        self.draw(ui)?;
+        Ok(self.data.pids.iter().any(|p| exe(*p).as_ref() == Some(&self.data.path)))
+    }
+
+    fn draw(&self, ui: &Ui) -> Result<()> {
+        let muted = self.mic.muted();
+        let (glyph, tint) = if muted { (&icons::MIC_OFF, RED) } else { (&icons::MIC, GREEN) };
+        let long = (now() - self.data.since).max(0);
+        let time = match long / 3600 {
+            0 => format!("{}:{:02}", long / 60, long % 60),
+            h => format!("{h}:{:02}:{:02}", long / 60 % 60, long % 60),
+        };
+        match self.form {
+            Form::Hidden | Form::Bar(_) => {
+                self.bubble.redraw(ui, |c| tinted(c, glyph, (PILL / 2.0, PILL / 2.0), 20.0, tint, 1.0))
+            }
+            Form::Compact => self.pill.redraw(ui, |c| {
+                tinted(c, glyph, (PILL / 2.0 + 1.0, PILL / 2.0), 20.0, tint, 1.0)?;
+                let area = (COMPACT - 84.0, 0.0, 70.0, PILL);
+                c.text.draw(c.dc, &time, style(14.0, 600.0, Align::Right), area, &c.color(tint, 1.0)?)
+            }),
+            Form::Expanded => self.card.redraw(ui, |c| {
+                let at = (PAD + ICON / 2.0, TOP + ICON / 2.0);
+                match &self.data.icon {
+                    Some(i) => ui.gpu.rounded(c.dc, &i.pixels, i.side, at, ICON, 10.0)?,
+                    None => tinted(c, glyph, at, 28.0, tint, 1.0)?,
+                }
+                let (x, w) = (PAD + ICON + 14.0, W - PAD * 2.0 - ICON - 14.0 - 80.0);
+                c.text.draw(c.dc, &self.data.name, style(16.0, 620.0, Align::Left), (x, TOP, w, 24.0), &c.white(1.0)?)?;
+                let what = if muted { "Microphone off" } else { "Microphone on" };
+                c.text.draw(c.dc, what, style(14.0, 500.0, Align::Left), (x, TOP + 22.0, w, 20.0), &c.color(tint, 1.0)?)?;
+                let area = (W - PAD - 90.0, TOP, 90.0, ICON);
+                c.text.draw(c.dc, &time, style(20.0, 600.0, Align::Right), area, &c.white(1.0)?)?;
+                if self.mic.found() {
+                    c.pill(MUTE, &if muted { c.white(0.95)? } else { c.white(0.16)? });
+                    let ink = if muted { RED } else { (1.0, 1.0, 1.0) };
+                    let y = MUTE.1 + MUTE.3 / 2.0;
+                    tinted(c, glyph, (MUTE.0 + 28.0, y), 20.0, ink, 1.0)?;
+                    let word = if muted { "Unmute" } else { "Mute" };
+                    let area = (MUTE.0 + 44.0, MUTE.1, MUTE.2 - 50.0, MUTE.3);
+                    c.text.draw(c.dc, word, style(15.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)?;
+                }
+                if self.sound.is_some() {
+                    tinted(c, &icons::SPEAKER, (LOUD_X - 18.0, LOUD_Y), 20.0, (1.0, 1.0, 1.0), 0.6)?;
+                }
+                Ok(())
+            }),
+        }
+    }
+}
+
+impl Activity for Call {
+    fn size(&self, form: Form) -> (f32, f32) {
+        if form == Form::Expanded { (W, TALL) } else { (COMPACT, PILL) }
+    }
+
+    fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
+        let open = form == Form::Expanded;
+        if open && self.form != form {
+            let mine = stem(&self.data.path);
+            self.sound = sounds().into_iter().find(|s| s.stem == mine);
+            if let Some(s) = &self.sound {
+                self.loud.set(ui, s.volume)?;
+            }
+        }
+        self.form = form;
+        self.draw(ui)?;
+        self.pill.show(ui, form == Form::Compact)?;
+        self.card.show(ui, open)?;
+        let loud = open && self.sound.is_some();
+        ui.ease(&self.loud.root, "Opacity", if loud { 1.0 } else { 0.0 }, if loud { 320 } else { 120 })
+    }
+
+    fn bubble(&self) -> &Layer {
+        &self.bubble
+    }
+
+    fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
+        if what == Pointer::Down {
+            self.grab = self.sound.is_some() && x >= LOUD_X - 10.0 && (y - LOUD_Y).abs() <= 14.0;
+            let (bx, by, bw, bh) = MUTE;
+            if self.mic.found() && (bx..=bx + bw).contains(&x) && (by..=by + bh).contains(&y) {
+                let on = !self.mic.muted();
+                self.mic.mute(on);
+                self.draw(ui)?;
+                return Ok(true);
+            }
+        }
+        if let Some(sound) = self.sound.as_mut().filter(|_| self.grab) {
+            let to = ((x - LOUD_X) / LOUD.0).clamp(0.0, 1.0);
+            self.loud.set(ui, to)?;
+            sound.set(to);
+            self.grab = what != Pointer::Up;
+            return Ok(true);
+        }
+        // Only the app itself leads to its window, not a missed button.
+        Ok(y > TOP + ICON)
+    }
+
+    fn open(&self) {
+        launch::focus_process(&self.data.pids);
+    }
+}

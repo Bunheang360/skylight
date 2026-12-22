@@ -14,6 +14,10 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
+    /// AI usage in the bar as numbers instead of circles.
+    pub numbers: bool,
+    /// Show apps that are using the microphone.
+    pub calls: bool,
     /// Lengths of the focus timer in minutes.
     pub focus: u32,
     pub rest: u32,
@@ -33,7 +37,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -65,6 +69,8 @@ impl Config {
                 "lyrics" => c.lyrics = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
+                "usage_numbers" => c.numbers = on,
+                "calls" => c.calls = on,
                 "focus_minutes" => c.focus = value.parse().unwrap_or(25).clamp(1, 600),
                 "break_minutes" => c.rest = value.parse().unwrap_or(5).clamp(1, 600),
                 "pause_music_on_break" => c.quiet_break = on,
@@ -96,6 +102,10 @@ impl Config {
              replies = {}\n\
              # Leave the island out of screenshots and screen sharing.\n\
              private = {}\n\
+             # AI usage in the bar as numbers instead of circles.\n\
+             usage_numbers = {}\n\
+             # Show apps that are using the microphone, such as in a call.\n\
+             calls = {}\n\
              focus_minutes = {}\n\
              break_minutes = {}\n\
              pause_music_on_break = {}\n\
@@ -115,7 +125,7 @@ impl Config {
             yes(self.lyrics),
             yes(self.replies),
             yes(self.private),
-            self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -136,6 +146,8 @@ mod tests {
             lyrics: false,
             replies: false,
             private: true,
+            calls: false,
+            numbers: true,
             focus: 50,
             rest: 10,
             quiet_break: true,

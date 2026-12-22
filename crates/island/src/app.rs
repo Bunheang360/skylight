@@ -7,6 +7,7 @@ use crate::sources::levels::Levels;
 use crate::sources::{self, ai, lyrics, media, notices, Event};
 use crate::ui::Ui;
 use crate::views::ai::Ai;
+use crate::views::call::{self, Call};
 use crate::views::focus::{Change, Focus};
 use crate::views::menu::{End, Menu, Page, Pick, Row};
 use crate::views::music::Music;
@@ -119,6 +120,7 @@ struct Views {
     music: Option<Music>,
     ai: Option<Ai>,
     notice: Option<Notice>,
+    call: Option<Call>,
     runs: Option<Runs>,
     focus: Option<Focus>,
     menu: Option<Menu>,
@@ -130,6 +132,7 @@ impl Views {
             Kind::Music => self.music.as_mut().map(|v| v as _),
             Kind::Ai => self.ai.as_mut().map(|v| v as _),
             Kind::Notice => self.notice.as_mut().map(|v| v as _),
+            Kind::Call => self.call.as_mut().map(|v| v as _),
             Kind::Run => self.runs.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
@@ -148,6 +151,7 @@ pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
     with(|a| {
         a.start(Timer::Minute, Duration::from_secs(60));
+        sources::calls::start((call::ICON * a.ui.scale) as u32);
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
         a.state.set_ready(Kind::Focus, true);
@@ -277,7 +281,7 @@ impl App {
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
                 View::Bar { bubble, .. } => (None, bubble),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Run, Kind::Focus, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => Form::Bar(left(size.0)),
@@ -353,6 +357,7 @@ impl App {
                         }
                     }
                 }
+                Event::Call(call) => self.call(call.map(|c| *c))?,
                 Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
@@ -372,7 +377,9 @@ impl App {
             a.reply = a.reply.take().filter(|_| self.config.replies);
         }
         if self.views.ai.is_none() {
-            self.views.ai = Some(Ai::new(&self.ui, &self.main, &self.bubble)?);
+            let mut view = Ai::new(&self.ui, &self.main, &self.bubble)?;
+            view.numbers = self.config.numbers;
+            self.views.ai = Some(view);
         }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
         let news = view.apply(&self.ui, tool, update)?;
@@ -419,6 +426,20 @@ impl App {
         Ok(())
     }
 
+    fn call(&mut self, data: Option<sources::calls::Call>) -> Result<()> {
+        if let Some(old) = self.views.call.take() {
+            old.remove(&self.main, &self.bubble)?;
+        }
+        self.state.set_live(Kind::Call, false);
+        self.shown = None;
+        if let Some(data) = data.filter(|_| self.config.calls) {
+            self.views.call = Some(Call::new(&self.ui, &self.main, &self.bubble, data)?);
+            self.state.set_live(Kind::Call, true);
+            self.start(Timer::Second, Duration::from_secs(1));
+        }
+        self.refresh()
+    }
+
     fn run(&mut self, run: crate::sources::run::Run) -> Result<()> {
         if self.views.runs.is_none() {
             self.views.runs = Some(Runs::new(&self.ui, &self.main, &self.bubble)?);
@@ -439,6 +460,14 @@ impl App {
             busy |= view.live();
             self.state.set_live(Kind::Run, view.live());
         }
+        let gone = match &mut self.views.call {
+            Some(view) => !view.tick(&self.ui)?,
+            None => false,
+        };
+        if gone {
+            self.call(None)?;
+        }
+        busy |= self.views.call.is_some();
         let mut change = None;
         if let Some(view) = &mut self.views.focus {
             change = view.tick(&self.ui)?;
@@ -529,7 +558,10 @@ impl App {
                 switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
             ]),
             Page::Ai => {
-                let mut rows = vec![switch("Show replies", c.replies, Pick::Replies)];
+                let mut rows = vec![
+                    switch("Show replies", c.replies, Pick::Replies),
+                    switch("Show usage as numbers", c.numbers, Pick::Numbers),
+                ];
                 if connect::available() {
                     let note = trouble.unwrap_or("Usage, replies and permission requests".into());
                     rows.insert(0, switch("Connect AI tools", connect::connected(), Pick::Connect).note(note));
@@ -557,6 +589,7 @@ impl App {
                 ("General", vec![
                     switch("Start with Windows", autostart::enabled(), Pick::Start),
                     switch("Keyboard shortcuts", c.shortcuts, Pick::Keys).note(note),
+                    switch("Show microphone use", c.calls, Pick::Calls).note("Calls, with mute and volume".into()),
                     Row::new("Open settings file", End::Nothing, Pick::File),
                 ])
             }
@@ -601,6 +634,12 @@ impl App {
                     view.forget_replies();
                 }
             }
+            Pick::Numbers => {
+                c.numbers ^= true;
+                if let Some(view) = &mut self.views.ai {
+                    view.numbers = c.numbers;
+                }
+            }
             Pick::Keys => {
                 c.shortcuts ^= true;
                 self.set_keys();
@@ -611,6 +650,12 @@ impl App {
             }
             Pick::Connect => {
                 trouble = connect::set(!connect::connected()).err().map(|e| format!("Nothing was changed: {e}"));
+            }
+            Pick::Calls => {
+                c.calls ^= true;
+                if !c.calls {
+                    self.call(None)?;
+                }
             }
             Pick::Start => autostart::set(!autostart::enabled()),
             Pick::Quit => unsafe { PostQuitMessage(0) },

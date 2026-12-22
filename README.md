@@ -28,9 +28,9 @@ removes it again, including anything it added to other tools' settings.
 
 ## AI usage
 
-The bar shows the limit closest to running out for each tool. Open it for the
-5-hour and weekly limits and a list of sessions. When a session finishes, a
-preview of its reply appears. Hover to read it all.
+The bar shows how much of the 5-hour limit each tool has used. Open it for the
+weekly limit and a list of sessions. When a session finishes, a preview of its
+reply appears. Hover to read it all.
 
 When a session asks for permission, you can allow or deny it from the island or in
 the terminal, whichever you reach first. The whole command is shown, and the island
@@ -74,6 +74,13 @@ round again. It can pause your music during breaks.
 Change them, and the timer lengths, in `%APPDATA%\Dynamic Islet\settings.txt`, then
 restart the island. Settings can turn shortcuts off, and says when
 another app already uses one.
+
+## Calls
+
+While an app uses your microphone, a small microphone sits beside the bar. Open it
+for the time, the app's volume, and a mute button. Mute turns off the microphone
+itself, so the calling app may still show you as unmuted. It is turned on again when
+the call ends. Settings can turn this off.
 
 ## Notifications
 
