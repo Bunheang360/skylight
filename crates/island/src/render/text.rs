@@ -1,12 +1,14 @@
 //! Text in the bundled UI font, with system fallback for other scripts.
 
-use windows::core::{Interface, Result, HSTRING};
+use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 
 static FONT: &[u8] = include_bytes!("../../assets/ui.ttf");
+/// The bundled UI font has no Khmer.
+static KHMER: &[u8] = include_bytes!("../../assets/khmer.ttf");
 const FAMILY: &str = "Islet UI";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,6 +33,8 @@ pub struct Text {
     factory: IDWriteFactory6,
     fonts: Option<IDWriteFontCollection>,
     family: HSTRING,
+    /// Which font takes over for other scripts.
+    others: IDWriteFontFallback,
     _loader: IDWriteInMemoryFontFileLoader,
 }
 
@@ -41,11 +45,11 @@ impl Text {
             let factory: IDWriteFactory6 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let loader = factory.CreateInMemoryFontFileLoader()?;
             factory.RegisterFontFileLoader(&loader)?;
-            let fonts = if family.is_none() {
+            let load = |bytes: &[u8]| -> Result<IDWriteFontCollection> {
                 let file = loader.CreateInMemoryFontFileReference(
                     &factory,
-                    FONT.as_ptr().cast(),
-                    FONT.len() as u32,
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u32,
                     None::<&windows::core::IUnknown>,
                 )?;
                 let set = factory.CreateFontSetBuilder()?;
@@ -54,14 +58,23 @@ impl Text {
                     &set.CreateFontSet()?,
                     DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC,
                 )?;
-                Some(fonts.cast()?)
-            } else {
-                None
+                fonts.cast()
             };
+            let fonts = if family.is_none() { Some(load(FONT)?) } else { None };
+            let fallback = factory.CreateFontFallbackBuilder()?;
+            let khmer = [
+                DWRITE_UNICODE_RANGE { first: 0x1780, last: 0x17ff },
+                DWRITE_UNICODE_RANGE { first: 0x19e0, last: 0x19ff },
+            ];
+            fallback.AddMapping(
+                &khmer, &[w!("Noto Sans Khmer").as_ptr()], &load(KHMER)?, PCWSTR::null(), PCWSTR::null(), 1.0,
+            )?;
+            fallback.AddMappings(&factory.GetSystemFontFallback()?)?;
             Ok(Self {
                 factory,
                 fonts,
                 family: family.unwrap_or(FAMILY).into(),
+                others: fallback.CreateFontFallback()?,
                 _loader: loader,
             })
         }
@@ -83,6 +96,7 @@ impl Text {
                 s.size,
                 windows::core::w!("en-us"),
             )?;
+            format.SetFontFallback(&self.others)?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             format.SetTextAlignment(match s.align {

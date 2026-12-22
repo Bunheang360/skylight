@@ -24,7 +24,7 @@ pub enum Page {
     Music,
     Ai,
     Notices,
-    Looks,
+    Talk,
     General,
 }
 

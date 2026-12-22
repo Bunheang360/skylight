@@ -26,6 +26,8 @@ pub struct Config {
     pub numbers: bool,
     /// Show apps that are using the microphone.
     pub calls: bool,
+    /// The first call already pointed out that the chat app can be connected.
+    pub offered: bool,
     /// Lengths of the focus timer in minutes.
     pub focus: u32,
     pub rest: u32,
@@ -45,7 +47,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, hooked: true, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, offered: false, hooked: true, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -83,6 +85,7 @@ impl Config {
                 "start_with_windows" => c.startup = on,
                 "usage_numbers" => c.numbers = on,
                 "calls" => c.calls = on,
+                "voice_chat_offered" => c.offered = on,
                 "focus_minutes" => c.focus = value.parse().unwrap_or(25).clamp(1, 600),
                 "break_minutes" => c.rest = value.parse().unwrap_or(5).clamp(1, 600),
                 "pause_music_on_break" => c.quiet_break = on,
@@ -126,6 +129,8 @@ impl Config {
              usage_numbers = {}\n\
              # Show apps that are using the microphone, such as in a call.\n\
              calls = {}\n\
+             # Already shown once that the voice chat app can be connected.\n\
+             voice_chat_offered = {}\n\
              focus_minutes = {}\n\
              break_minutes = {}\n\
              pause_music_on_break = {}\n\
@@ -149,7 +154,7 @@ impl Config {
             yes(self.hooked),
             yes(self.logged),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -176,6 +181,7 @@ mod tests {
             logged: false,
             usage: false,
             startup: false,
+            offered: true,
             focus: 50,
             rest: 10,
             quiet_break: true,

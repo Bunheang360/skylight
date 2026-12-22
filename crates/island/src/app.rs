@@ -401,10 +401,14 @@ impl App {
                 Event::Voice(room) => self.voice(room.map(|r| *r))?,
                 Event::Linked(trouble) => {
                     let page = self.views.menu.as_ref().map(|m| m.page);
-                    if page == Some(Page::General) && self.state.view() == View::Expanded(Kind::Menu) {
-                        self.fill_menu(Page::General, trouble)?;
-                        self.refresh()?;
+                    if let Some(call) = &mut self.views.call {
+                        call.linked(&self.ui, trouble.clone())?;
+                        self.shown = None;
                     }
+                    if page == Some(Page::Talk) && self.state.view() == View::Expanded(Kind::Menu) {
+                        self.fill_menu(Page::Talk, trouble)?;
+                    }
+                    self.refresh()?;
                 }
                 Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
@@ -494,9 +498,17 @@ impl App {
         }
         self.shown = None;
         if let Some(data) = data.filter(|_| self.config.calls) {
-            self.views.call = Some(Call::new(&self.ui, &self.main, &self.bubble, data)?);
+            let call = Call::new(&self.ui, &self.main, &self.bubble, data, self.chat.clone())?;
+            let first = call.offers() && !self.config.offered;
+            self.views.call = Some(call);
             self.state.set_live(Kind::Call, true);
             self.start(Timer::Second, Duration::from_secs(1));
+            if first {
+                // Nobody would look for this, so the first call opens once.
+                self.config.offered = true;
+                let _ = self.config.save();
+                return self.alert(Kind::Call);
+            }
         }
         self.refresh()
     }
@@ -661,7 +673,7 @@ impl App {
                     more("Music", Page::Music),
                     more("AI tools", Page::Ai),
                     more("Notifications", Page::Notices),
-                    more("Appearance", Page::Looks),
+                    more("Calls", Page::Talk),
                     more("General", Page::General),
                     Row::new("Quit", End::Nothing, Pick::Quit),
                 ])
@@ -706,20 +718,27 @@ impl App {
                 }
                 ("Notifications", rows)
             }
-            Page::Looks => ("Appearance", vec![
-                switch("Wide bar", c.wide, Pick::Wide),
-                switch("Hide when nothing is active", c.hide_when_idle, Pick::Idle),
-                switch("Hide from screen sharing", c.private, Pick::Private),
-            ]),
+            Page::Talk => {
+                let (chat, on) = (sources::voice::name(), sources::voice::linked());
+                let note = trouble.unwrap_or(if on {
+                    "On. Shows who is talking".into()
+                } else {
+                    format!("Turn on, then click Allow in {chat}")
+                });
+                ("Calls", vec![
+                    switch("Show calls", c.calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into()),
+                    switch(&chat, on, Pick::Voice).note(note),
+                ])
+            }
             Page::General => {
                 let taken = &self.taken;
                 let note = if taken.is_empty() { String::new() } else { format!("{} in use elsewhere", taken.join(", ")) };
                 ("General", vec![
                     switch("Start with Windows", autostart::enabled(), Pick::Start),
                     switch("Keyboard shortcuts", c.shortcuts, Pick::Keys).note(note),
-                    switch("Show microphone use", c.calls, Pick::Calls).note("Calls, with mute and volume".into()),
-                    switch("Show who is talking", sources::voice::linked(), Pick::Voice)
-                        .note(trouble.unwrap_or("Connects your voice chat app".into())),
+                    switch("Wide bar", c.wide, Pick::Wide),
+                    switch("Hide when nothing is active", c.hide_when_idle, Pick::Idle),
+                    switch("Hide from screen sharing", c.private, Pick::Private),
                     Row::new("Open settings file", End::Nothing, Pick::File),
                 ])
             }
@@ -812,7 +831,11 @@ impl App {
                         chat.unlink();
                     } else {
                         chat.link();
-                        trouble = Some("Click Allow in your voice chat app".into());
+                        trouble = Some(format!("Now click Allow in {}", sources::voice::name()));
+                        // That is where the question appears.
+                        let all = sources::calls::running();
+                        let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
+                        launch::focus_process(&pids);
                     }
                 }
             }

@@ -55,6 +55,8 @@ pub struct Room {
     pub me: String,
     pub muted: bool,
     pub deaf: bool,
+    /// The chat app did not accept the last change.
+    pub refused: bool,
     /// Unix seconds.
     pub since: i64,
     /// The chat app.
@@ -113,11 +115,31 @@ fn plain(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Name of the chat app, from the address of its service.
+pub fn name() -> String {
+    super::ai::name(HOST.split('.').next().unwrap_or_default())
+}
+
+/// True for the chat app itself, in any of its versions.
+pub fn is(path: &str) -> bool {
+    super::apps::stem(path).starts_with(HOST.split('.').next().unwrap_or_default())
+}
+
+/// What mute and deafen become when one of them is pressed. Speaking needs
+/// hearing, so un-muting ends both, the way the chat app does it.
+fn press((muted, deaf): (bool, bool), deafen: bool) -> (bool, bool) {
+    match (deafen, deaf) {
+        (true, _) => (muted, !deaf),
+        (false, true) => (false, false),
+        (false, false) => (!muted, false),
+    }
+}
+
 enum Do {
     Link,
     Unlink,
-    Mute(bool),
-    Deafen(bool),
+    /// The user pressed mute, or deafen.
+    Press(bool),
     /// A picture arrived for a person, or for the server.
     Picture(String, Arc<Art>),
 }
@@ -137,8 +159,8 @@ impl Remote {
     /// Asks the chat app for permission.
     pub fn link(&self) { self.tell(Do::Link) }
     pub fn unlink(&self) { self.tell(Do::Unlink) }
-    pub fn mute(&self, on: bool) { self.tell(Do::Mute(on)) }
-    pub fn deafen(&self, on: bool) { self.tell(Do::Deafen(on)) }
+    pub fn mute(&self) { self.tell(Do::Press(false)) }
+    pub fn deafen(&self) { self.tell(Do::Press(true)) }
 }
 
 /// `side` is the size of pictures in pixels.
@@ -149,7 +171,7 @@ pub fn start(side: u32) -> Result<Remote> {
     let own = remote.clone();
     std::thread::spawn(move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
-        Worker { wishes, remote: own, side, pipe: None, asking: false, renewed: false, me: String::new(), room: None, set: (false, false) }.run()
+        Worker { wishes, remote: own, side, pipe: None, asking: false, renewed: false, me: String::new(), room: None, set: (false, false), sent: 0, refused: false }.run()
     });
     Ok(remote)
 }
@@ -167,6 +189,9 @@ struct Worker {
     room: Option<Room>,
     /// The user's own mute and deafen switches.
     set: (bool, bool),
+    /// Changes the chat app has not answered yet.
+    sent: u32,
+    refused: bool,
 }
 
 impl Worker {
@@ -178,7 +203,7 @@ impl Worker {
                 self.renewed = false;
                 match &mut self.pipe {
                     Some(p) => { let _ = p.send(0, &json!({ "v": 1, "client_id": APP })); }
-                    None if self.asking => self.failed("Open your voice chat app first"),
+                    None if self.asking => self.failed(&format!("Open {} first, then try again", name())),
                     None => {}
                 }
             }
@@ -193,7 +218,7 @@ impl Worker {
                     Err(_) => {
                         self.close();
                         if self.asking {
-                            self.failed("The voice chat app closed the connection");
+                            self.failed(&format!("{} closed the connection", name()));
                         }
                         unsafe { WaitForSingleObject(wake, AGAIN) };
                     }
@@ -210,6 +235,7 @@ impl Worker {
 
     fn close(&mut self) {
         self.pipe = None;
+        self.sent = 0;
         self.leave();
     }
 
@@ -237,8 +263,21 @@ impl Worker {
                 forget();
                 post(Event::Linked(None));
             }
-            Do::Mute(on) => self.ask("SET_VOICE_SETTINGS", json!({ "mute": on }), None),
-            Do::Deafen(on) => self.ask("SET_VOICE_SETTINGS", json!({ "deaf": on }), None),
+            Do::Press(deafen) => {
+                if self.pipe.is_none() {
+                    return;
+                }
+                let (old, new) = (self.set, press(self.set, deafen));
+                let mut change = json!({});
+                if new.0 != old.0 { change["mute"] = new.0.into(); }
+                if new.1 != old.1 { change["deaf"] = new.1.into(); }
+                // Shown at once; the answer corrects it if need be.
+                self.sent += 1;
+                self.refused = false;
+                self.set = new;
+                self.show();
+                self.ask("SET_VOICE_SETTINGS", change, None);
+            }
             Do::Picture(id, art) => {
                 let Some(room) = &mut self.room else { return };
                 if id == room.server_id {
@@ -285,7 +324,7 @@ impl Worker {
         if op == 2 {
             // Refused, such as when this app is not allowed for the account.
             self.close();
-            self.failed("The voice chat app refused");
+            self.failed(&format!("{} said no. Your account may not be a tester yet", name()));
             unsafe { WaitForSingleObject(HANDLE(self.remote.wake as _), AGAIN) };
             return;
         }
@@ -347,8 +386,17 @@ impl Worker {
                 self.ask("SUBSCRIBE", json!({}), Some("VOICE_CHANNEL_SELECT"));
                 self.ask("GET_SELECTED_VOICE_CHANNEL", json!({}), None);
             }
+            "SET_VOICE_SETTINGS" => {
+                self.sent = self.sent.saturating_sub(1);
+                self.refused = bad;
+                if bad {
+                    self.ask("GET_VOICE_SETTINGS", json!({}), None);
+                } else {
+                    self.switches(d);
+                }
+            }
             _ if bad => {}
-            "GET_VOICE_SETTINGS" | "SET_VOICE_SETTINGS" => self.switches(d),
+            "GET_VOICE_SETTINGS" => self.switches(d),
             "GET_SELECTED_VOICE_CHANNEL" => self.enter(d),
             "GET_GUILD" => {
                 let Some(room) = self.room.as_mut().filter(|r| d["id"].as_str() == Some(&r.server_id)) else { return };
@@ -392,10 +440,19 @@ impl Worker {
     }
 
     fn switches(&mut self, d: &Value) {
+        if self.sent > 0 {
+            // About a moment before the user's last press.
+            return;
+        }
         let old = self.set;
         self.set = (d["mute"].as_bool().unwrap_or(old.0), d["deaf"].as_bool().unwrap_or(old.1));
+        self.show();
+    }
+
+    fn show(&mut self) {
         if let Some(room) = &mut self.room {
             (room.muted, room.deaf) = self.set;
+            room.refused = self.refused;
             self.tell();
         }
     }
@@ -669,6 +726,19 @@ fn frames(got: &mut Vec<u8>) -> Option<Vec<(u32, Value)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mute_and_deafen_work_as_in_the_chat_app() {
+        assert_eq!(press((false, false), false), (true, false));
+        assert_eq!(press((true, false), false), (false, false));
+        assert_eq!(press((false, false), true), (false, true));
+        // Hearing again leaves the microphone as it was.
+        assert_eq!(press((true, true), true), (true, false));
+        // Speaking again also means hearing again, muted before or not.
+        assert_eq!(press((true, true), false), (false, false));
+        assert_eq!(press((false, true), false), (false, false));
+        assert!(is(&format!(r"C:\x\{}PTB.exe", name())) && !is(r"C:\x\other.exe"));
+    }
 
     fn someone(id: &str, muted: bool) -> Value {
         json!({ "nick": "Sam", "user": { "id": id, "username": "sam1", "avatar": "ab12" },

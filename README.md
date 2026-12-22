@@ -98,8 +98,8 @@ If your voice chat app supports it, the island can show the server's picture ins
 the microphone, and the face of whoever talks, for as long as they do. A red mark shows
 that you are muted or deafened. Open it for everyone in the call, with mute and deafen.
 
-Right-click, then General, then "Show who is talking", and allow it in the chat app. The
-chat service may limit this to accounts that were added as testers. Without it, calls
+Your first call shows a Connect button; click it, then Allow in the chat app. It is also
+under "Calls" in settings. The chat service may limit this to accounts that were added as testers. Without it, calls
 look as described above.
 
 ## Notifications
