@@ -10,11 +10,15 @@ use crate::sources::ai::now;
 use crate::sources::apps::{exe, stem};
 use crate::sources::calls::{Call as Data, Mic};
 use crate::sources::mixer::{sounds, Sound};
+use crate::sources::voice::{self, Remote};
 use crate::ui::{Layer, Ui};
 use windows::core::Result;
 
 const PAD: f32 = 22.0;
 const TALL: f32 = 138.0;
+/// Connect button, below the rest, while the chat app is not connected.
+const LINK: (f32, f32, f32, f32) = (PAD, 132.0, W - PAD * 2.0, 38.0);
+const OFFER: f32 = 188.0;
 const COMPACT: f32 = 204.0;
 pub const ICON: f32 = 42.0;
 const TOP: f32 = 18.0;
@@ -25,6 +29,7 @@ const LOUD_X: f32 = W - PAD - LOUD.0;
 const LOUD_Y: f32 = MUTE.1 + MUTE.3 / 2.0;
 type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
+const BLUE: Rgb = (0.04, 0.52, 1.0);
 const RED: Rgb = (1.0, 0.27, 0.23);
 
 pub struct Call {
@@ -37,17 +42,25 @@ pub struct Call {
     pill: Layer,
     bubble: Layer,
     loud: Slider,
+    remote: Option<Remote>,
+    /// The app can tell who is talking, but is not connected.
+    offer: bool,
+    /// How connecting is going.
+    note: Option<String>,
 }
 
 impl Call {
-    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, data: Data) -> Result<Self> {
+    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, data: Data, remote: Option<Remote>) -> Result<Self> {
         let me = Self {
             mic: Mic::of(&data.path),
+            offer: remote.is_some() && voice::is(&data.path) && !voice::linked(),
+            remote,
+            note: None,
             data,
             sound: None,
             grab: false,
             form: Form::Hidden,
-            card: ui.layer((W, TALL), |_| Ok(()))?,
+            card: ui.layer((W, OFFER), |_| Ok(()))?,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
             loud: Slider::new(ui, LOUD)?,
@@ -70,6 +83,17 @@ impl Call {
         put.Remove(&self.pill.visual)?;
         put.Remove(&self.loud.root)?;
         bubble.pinned.Children()?.Remove(&self.bubble.visual)
+    }
+
+    pub fn offers(&self) -> bool {
+        self.offer
+    }
+
+    /// Connecting worked, or did not for this reason.
+    pub fn linked(&mut self, ui: &Ui, trouble: Option<String>) -> Result<()> {
+        self.offer &= !voice::linked();
+        self.note = trouble;
+        self.draw(ui)
     }
 
     /// False once the app is gone.
@@ -116,9 +140,17 @@ impl Call {
                     let ink = if muted { RED } else { (1.0, 1.0, 1.0) };
                     let y = MUTE.1 + MUTE.3 / 2.0;
                     tinted(c, glyph, (MUTE.0 + 38.0, y), 20.0, ink, 1.0)?;
-                    let word = if muted { "Unmute" } else { "Mute" };
+                    let word = "Mute";
                     let area = (MUTE.0 + 54.0, MUTE.1, MUTE.2 - 60.0, MUTE.3);
                     c.text.draw(c.dc, word, style(15.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)?;
+                }
+                if self.offer {
+                    let text = match &self.note {
+                        Some(note) => note.clone(),
+                        None => format!("Connect {} to see who is talking", voice::name()),
+                    };
+                    c.pill(LINK, &if self.note.is_some() { c.white(0.16)? } else { c.color(BLUE, 1.0)? });
+                    c.text.draw(c.dc, &text, style(14.5, 620.0, Align::Center), LINK, &c.white(1.0)?)?;
                 }
                 if self.sound.is_some() {
                     tinted(c, &icons::SPEAKER, (LOUD_X - 18.0, LOUD_Y), 20.0, (1.0, 1.0, 1.0), 0.6)?;
@@ -131,7 +163,7 @@ impl Call {
 
 impl Activity for Call {
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, TALL) } else { (COMPACT, PILL) }
+        if form == Form::Expanded { (W, if self.offer { OFFER } else { TALL }) } else { (COMPACT, PILL) }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
@@ -160,6 +192,17 @@ impl Activity for Call {
             self.grab = self.sound.is_some() && x >= LOUD_X - 10.0 && (y - LOUD_Y).abs() <= 14.0;
             if self.grab {
                 self.loud.hold(ui, true)?;
+            }
+            let (bx, by, bw, bh) = LINK;
+            if self.offer && (bx..=bx + bw).contains(&x) && (by..=by + bh).contains(&y) {
+                if let Some(remote) = &self.remote {
+                    remote.link();
+                    self.note = Some(format!("Now click Allow in {}", voice::name()));
+                    // That is where the question appears.
+                    launch::focus_process(&self.data.pids);
+                }
+                self.draw(ui)?;
+                return Ok(true);
             }
             let (bx, by, bw, bh) = MUTE;
             if self.mic.found() && (bx..=bx + bw).contains(&x) && (by..=by + bh).contains(&y) {

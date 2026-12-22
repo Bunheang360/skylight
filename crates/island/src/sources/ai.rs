@@ -5,6 +5,8 @@
 use super::apps::{exe, stem};
 use super::{post, Event};
 use serde_json::Value;
+use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock};
+use std::thread::Thread;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -124,7 +126,7 @@ pub fn name(tool: &str) -> String {
     letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// The second tool keeps logs, so it needs no connection.
+/// True when the second tool, which keeps logs, is there.
 pub fn logged() -> bool {
     home().join(LOGGED).join("sessions").is_dir()
 }
@@ -147,17 +149,33 @@ fn restore() -> Option<Update> {
     message(&serde_json::from_slice(&fs::read(store()).ok()?).ok()?, at.as_secs() as i64)
 }
 
-pub fn start() {
+/// Whether to read the logs of the second tool, and the thread that does.
+static FOLLOW: AtomicBool = AtomicBool::new(true);
+static READER: OnceLock<Thread> = OnceLock::new();
+
+pub fn follow(on: bool) {
+    FOLLOW.store(on, Relaxed);
+    if let Some(reader) = READER.get() {
+        reader.unpark();
+    }
+}
+
+/// Shows the hooked tool's last known limits until it reports new ones.
+pub fn recall() {
     if let Some(update) = restore().filter(|_| crate::connect::connected()) {
         post(Event::Ai(0, update));
     }
+}
+
+pub fn start() {
+    recall();
     if let Some(folder) = store().parent() {
         let _ = fs::create_dir_all(folder);
     }
     std::thread::spawn(listen);
     let logs = home().join(LOGGED).join("sessions");
     if logs.is_dir() {
-        std::thread::spawn(move || watch(&logs));
+        let _ = READER.set(std::thread::spawn(move || watch(&logs)).thread().clone());
     }
 }
 
@@ -339,6 +357,14 @@ fn watch(root: &Path) {
     let mut busy: HashSet<PathBuf> = HashSet::new();
     let mut first = true;
     loop {
+        if !FOLLOW.load(Relaxed) {
+            // Begin afresh once it is wanted again.
+            seen.clear();
+            busy.clear();
+            first = true;
+            std::thread::park();
+            continue;
+        }
         let mut logs = logs(root);
         logs.sort_by_key(|l| l.2);
         let newest = logs.last().map(|l| l.0.clone());
@@ -371,7 +397,7 @@ fn watch(root: &Path) {
             })));
         }
         first = false;
-        std::thread::sleep(if busy.is_empty() { LOOK } else { LOOK_BUSY });
+        std::thread::park_timeout(if busy.is_empty() { LOOK } else { LOOK_BUSY });
     }
 }
 

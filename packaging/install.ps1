@@ -1,5 +1,7 @@
 # Installs for the current user. No administrator rights needed.
 # Uses the programs beside this script, or else the ones just built.
+# When it opens, the island connects to your AI tool by adding entries to that
+# tool's settings file. Its settings can undo that.
 # Opens at sign-in, unless that was turned off in the island or with -NoStartup.
 param([switch]$NoStartup, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
@@ -29,5 +31,6 @@ if ($NoStartup -or $off) {
     Set-ItemProperty $run DynamicIslet "`"$exe`""
 }
 if (-not $NoLaunch) { Start-Process $exe }
+"It connects to your AI tool through that tool's settings file. Turn that off under AI tools."
 "Installed to $to. Open a new terminal to use the islet command."
 if (-not ($NoStartup -or $off)) { "It opens when you sign in. Turn that off in its settings, under General." }

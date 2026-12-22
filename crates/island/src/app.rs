@@ -169,6 +169,14 @@ pub fn run() -> Result<()> {
         a.refresh()
     });
     // After the island is up, so the first readings have somewhere to go.
+    with(|a| {
+        if a.config.hooked && connect::available() && !connect::connected() {
+            // If this fails, the switch in settings stays off and says why
+            // when clicked.
+            let _ = connect::set(true);
+        }
+        ai::follow(a.config.logged);
+    });
     ai::start();
     unsafe {
         let mut msg = MSG::default();
@@ -393,10 +401,14 @@ impl App {
                 Event::Voice(room) => self.voice(room.map(|r| *r))?,
                 Event::Linked(trouble) => {
                     let page = self.views.menu.as_ref().map(|m| m.page);
-                    if page == Some(Page::General) && self.state.view() == View::Expanded(Kind::Menu) {
-                        self.fill_menu(Page::General, trouble)?;
-                        self.refresh()?;
+                    if let Some(call) = &mut self.views.call {
+                        call.linked(&self.ui, trouble.clone())?;
+                        self.shown = None;
                     }
+                    if page == Some(Page::Talk) && self.state.view() == View::Expanded(Kind::Menu) {
+                        self.fill_menu(Page::Talk, trouble)?;
+                    }
+                    self.refresh()?;
                 }
                 Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
@@ -413,6 +425,10 @@ impl App {
     }
 
     fn ai(&mut self, tool: usize, mut update: ai::Update) -> Result<()> {
+        // Sent before the user switched it off.
+        if tool == 1 && !self.config.logged {
+            return Ok(());
+        }
         if let ai::Update::Activity(a) = &mut update {
             a.reply = a.reply.take().filter(|_| self.config.replies);
         }
@@ -422,8 +438,15 @@ impl App {
             self.views.ai = Some(view);
         }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let first = !view.heard(tool);
         let news = view.apply(&self.ui, tool, update)?;
         self.sync_ai();
+        if first
+            && self.views.menu.as_ref().is_some_and(|m| m.page == Page::Ai)
+            && self.state.view() == View::Expanded(Kind::Menu)
+        {
+            self.fill_menu(Page::Ai, None)?;
+        }
         // No need to announce what the user is already looking at.
         let reading = self.hover && self.state.view() == View::Expanded(Kind::Ai);
         if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
@@ -475,9 +498,17 @@ impl App {
         }
         self.shown = None;
         if let Some(data) = data.filter(|_| self.config.calls) {
-            self.views.call = Some(Call::new(&self.ui, &self.main, &self.bubble, data)?);
+            let call = Call::new(&self.ui, &self.main, &self.bubble, data, self.chat.clone())?;
+            let first = call.offers() && !self.config.offered;
+            self.views.call = Some(call);
             self.state.set_live(Kind::Call, true);
             self.start(Timer::Second, Duration::from_secs(1));
+            if first {
+                // Nobody would look for this, so the first call opens once.
+                self.config.offered = true;
+                let _ = self.config.save();
+                return self.alert(Kind::Call);
+            }
         }
         self.refresh()
     }
@@ -642,7 +673,7 @@ impl App {
                     more("Music", Page::Music),
                     more("AI tools", Page::Ai),
                     more("Notifications", Page::Notices),
-                    more("Appearance", Page::Looks),
+                    more("Calls", Page::Talk),
                     more("General", Page::General),
                     Row::new("Quit", End::Nothing, Pick::Quit),
                 ])
@@ -652,23 +683,23 @@ impl App {
                 switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
             ]),
             Page::Ai => {
-                let fixed = |label: String, note: &str, end| Row { label, note: note.into(), end, pick: None };
+                let tools = [
+                    (ai::HOOKED, connect::available(), connect::connected()),
+                    (ai::LOGGED, ai::logged(), c.logged),
+                ];
                 let mut rows = vec![];
-                let first = ai::name(ai::HOOKED);
-                if connect::available() {
-                    let on = connect::connected();
-                    let heard = self.views.ai.as_ref().is_some_and(Ai::heard);
-                    let note = trouble.unwrap_or(match (on, heard) {
-                        (false, _) => "Click to show its usage, replies and requests".into(),
-                        (true, false) => "Send it a message in a terminal to see usage".into(),
-                        (true, true) => "Connected".into(),
-                    });
-                    rows.push(switch(&format!("Connect {first}"), on, Pick::Connect).note(note));
-                } else {
-                    rows.push(fixed(first, "Not found on this PC", End::Nothing));
-                }
-                if ai::logged() {
-                    rows.push(fixed(ai::name(ai::LOGGED), "Found by itself, nothing to connect", End::Word("On")));
+                for (i, (tool, found, on)) in tools.into_iter().enumerate() {
+                    let heard = self.views.ai.as_ref().is_some_and(|v| v.heard(i));
+                    let note = match (found, on, heard) {
+                        (false, ..) => "Not found on this PC",
+                        (_, false, _) => "Off",
+                        (_, true, false) => "On. Appears after your next message in a terminal",
+                        (_, true, true) => "On",
+                    };
+                    let note = trouble.clone().filter(|_| i == 0).unwrap_or(note.into());
+                    let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
+                    row.pick = row.pick.filter(|_| found);
+                    rows.push(row);
                 }
                 rows.push(switch("Show AI usage", c.usage, Pick::Usage).note("Finished work and requests still appear".into()));
                 if c.usage {
@@ -687,20 +718,27 @@ impl App {
                 }
                 ("Notifications", rows)
             }
-            Page::Looks => ("Appearance", vec![
-                switch("Wide bar", c.wide, Pick::Wide),
-                switch("Hide when nothing is active", c.hide_when_idle, Pick::Idle),
-                switch("Hide from screen sharing", c.private, Pick::Private),
-            ]),
+            Page::Talk => {
+                let (chat, on) = (sources::voice::name(), sources::voice::linked());
+                let note = trouble.unwrap_or(if on {
+                    "On. Shows who is talking".into()
+                } else {
+                    format!("Turn on, then click Allow in {chat}")
+                });
+                ("Calls", vec![
+                    switch("Show calls", c.calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into()),
+                    switch(&chat, on, Pick::Voice).note(note),
+                ])
+            }
             Page::General => {
                 let taken = &self.taken;
                 let note = if taken.is_empty() { String::new() } else { format!("{} in use elsewhere", taken.join(", ")) };
                 ("General", vec![
                     switch("Start with Windows", autostart::enabled(), Pick::Start),
                     switch("Keyboard shortcuts", c.shortcuts, Pick::Keys).note(note),
-                    switch("Show microphone use", c.calls, Pick::Calls).note("Calls, with mute and volume".into()),
-                    switch("Show who is talking", sources::voice::linked(), Pick::Voice)
-                        .note(trouble.unwrap_or("Connects your voice chat app".into())),
+                    switch("Wide bar", c.wide, Pick::Wide),
+                    switch("Hide when nothing is active", c.hide_when_idle, Pick::Idle),
+                    switch("Hide from screen sharing", c.private, Pick::Private),
                     Row::new("Open settings file", End::Nothing, Pick::File),
                 ])
             }
@@ -763,11 +801,20 @@ impl App {
                 if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
                 self.notices.allow(c.notify.clone());
             }
-            Pick::Connect => {
-                let on = !connect::connected();
-                trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
+            Pick::Tool(i) => {
+                let on = if i == 0 { !connect::connected() } else { !c.logged };
+                if i == 0 {
+                    trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
+                    if trouble.is_none() {
+                        c.hooked = on;
+                    }
+                    ai::recall();
+                } else {
+                    c.logged = on;
+                    ai::follow(on);
+                }
                 if let Some(view) = self.views.ai.as_mut().filter(|_| !on && trouble.is_none()) {
-                    view.disconnect(&self.ui)?;
+                    view.disconnect(&self.ui, i)?;
                     self.sync_ai();
                 }
             }
@@ -784,7 +831,11 @@ impl App {
                         chat.unlink();
                     } else {
                         chat.link();
-                        trouble = Some("Click Allow in your voice chat app".into());
+                        trouble = Some(format!("Now click Allow in {}", sources::voice::name()));
+                        // That is where the question appears.
+                        let all = sources::calls::running();
+                        let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
+                        launch::focus_process(&pids);
                     }
                 }
             }

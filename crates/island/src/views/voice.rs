@@ -10,7 +10,7 @@ use crate::shape::Shape;
 use crate::sources::ai::now;
 use crate::sources::apps::stem;
 use crate::sources::mixer::{sounds, Sound};
-use crate::sources::voice::{Person, Remote, Room};
+use crate::sources::voice::{self, Person, Remote, Room};
 use crate::ui::{Canvas, Layer, Ui};
 use std::time::{Duration, Instant};
 use windows::core::Result;
@@ -283,6 +283,7 @@ impl Voice {
             (_, true) => (room.name.clone(), people(room.people.len())),
             _ => (room.name.clone(), room.server.clone()),
         };
+        let below = if room.refused { format!("{} did not accept that", voice::name()) } else { below };
         c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, TOP, w, 24.0), &c.white(1.0)?)?;
         c.text.draw(c.dc, &below, style(14.0, 500.0, Align::Left), (x, TOP + 22.0, w, 20.0), &c.white(0.55)?)?;
         let area = (W - PAD - 90.0, TOP, 90.0, ICON);
@@ -296,7 +297,9 @@ impl Voice {
             if p.talking {
                 c.arc((x + 14.0, y), 15.3, 1.9, 1.0, &c.color(GREEN, 1.0)?)?;
             }
-            let (glyph, off) = match (p.deaf, p.muted) {
+            // The user's own row always agrees with the buttons.
+            let (deaf, muted) = if p.id == room.me { (room.deaf, room.muted) } else { (p.deaf, p.muted) };
+            let (glyph, off) = match (deaf, muted) {
                 (true, _) => (&icons::HEADPHONES_OFF, true),
                 (_, off) => (&icons::MIC_OFF, off),
             };
@@ -322,8 +325,8 @@ impl Voice {
             let area = (x + 37.0, y, BUTTON.0 - 40.0, BUTTON.1);
             c.text.draw(c.dc, word, style(14.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)
         };
-        switch(PAD, room.muted || room.deaf, [&icons::MIC, &icons::MIC_OFF], if room.muted || room.deaf { "Muted" } else { "Mute" })?;
-        switch(DEAFEN_X, room.deaf, [&icons::HEADPHONES, &icons::HEADPHONES_OFF], if room.deaf { "Deaf" } else { "Deafen" })?;
+        switch(PAD, room.muted || room.deaf, [&icons::MIC, &icons::MIC_OFF], "Mute")?;
+        switch(DEAFEN_X, room.deaf, [&icons::HEADPHONES, &icons::HEADPHONES_OFF], "Deafen")?;
         if self.sound.is_some() {
             tinted(c, &icons::SPEAKER, (LOUD_X - 17.0, y + BUTTON.1 / 2.0), 19.0, (1.0, 1.0, 1.0), 0.6)?;
         }
@@ -394,13 +397,7 @@ impl Activity for Voice {
                     let middle = (left(W) + from + 22.0, top + BUTTON.1 / 2.0);
                     self.ripple.press(ui, middle, 24.0)?;
                     if let Some(remote) = &self.remote {
-                        // The chat app answers with the new state.
-                        match (deafen, self.room.deaf) {
-                            (true, on) => remote.deafen(!on),
-                            // Speaking again also means hearing again.
-                            (false, true) => remote.deafen(false),
-                            (false, false) => remote.mute(!self.room.muted),
-                        }
+                        if deafen { remote.deafen() } else { remote.mute() }
                     }
                     return Ok(true);
                 }
