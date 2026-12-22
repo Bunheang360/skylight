@@ -1,8 +1,9 @@
 # Installs for the current user. No administrator rights needed.
-# Build first: cargo build --release --workspace
+# Uses the programs beside this script, or else the ones just built.
 param([switch]$StartWithWindows, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
-$from = Join-Path $PSScriptRoot '..\target\release'
+$from = $PSScriptRoot
+if (-not (Test-Path (Join-Path $from 'island.exe'))) { $from = Join-Path $PSScriptRoot '..\target\release' }
 $to = Join-Path $env:LOCALAPPDATA 'DynamicIslet'
 $exe = Join-Path $to 'island.exe'
 $files = 'island.exe', 'island-hook.exe', 'islet.exe'

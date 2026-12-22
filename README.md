@@ -4,16 +4,18 @@ A lightweight, native island for the top of your Windows 11 desktop.
 
 One bar shows your music with a live waveform, and your AI usage limits. It opens
 for synced lyrics, AI sessions and replies, builds, a focus timer, and
-notifications from the apps you pick. Uses about 10 MB of memory.
+notifications from the apps you pick. Uses about 10 to 15 MB of memory.
 
 ## Install
 
-Build it as described below, then:
+Download the zip from the latest release, unpack it, open a terminal in that folder
+and run:
 
-    powershell -ExecutionPolicy Bypass -File packaging\install.ps1
+    powershell -ExecutionPolicy Bypass -File install.ps1
 
-Add `-StartWithWindows` to open it at sign-in. `packaging\uninstall.ps1`
-removes it again, including anything it added to other tools' settings.
+Windows may warn you, because the programs are not signed. Add `-StartWithWindows` to
+open it at sign-in. If you build it yourself, the scripts are in `packaging`.
+Keep the folder: `uninstall.ps1` in it removes the island again, including anything it added to other tools' settings.
 
 ## Use
 
