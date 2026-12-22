@@ -8,13 +8,12 @@ notifications from the apps you pick. Uses about 10 to 15 MB of memory.
 
 ## Install
 
-Download the zip from the latest release, unpack it, open a terminal in that folder
-and run:
+Download the zip from the latest release, unpack all of it, and double-click `Install`
+in the unpacked folder. Do the same with a newer zip to update. Windows may warn you,
+because the programs are not signed.
 
-    powershell -ExecutionPolicy Bypass -File install.ps1
-
-Windows may warn you, because the programs are not signed. Add `-StartWithWindows` to
-open it at sign-in. If you build it yourself, the scripts are in `packaging`.
+The island then opens when you sign in. Turn that off in its settings, under General, or
+install with `install.ps1 -NoStartup`. If you build it yourself, the scripts are in `packaging`.
 Keep the folder: `uninstall.ps1` in it removes the island again, including anything it added to other tools' settings.
 
 ## Use
@@ -44,9 +43,11 @@ When a session asks for permission, you can allow or deny it from the island or 
 the terminal, whichever you reach first. The whole command is shown, and the island
 never allows anything without your click. Without an answer, the terminal's prompt stays.
 
-Right-click and turn on "Connect AI tools" under "AI tools" to start. This adds a few
-entries to the tool's own settings file, after saving a copy, and turning it off
-removes them.
+One tool is found by itself. The other has a "Connect" switch: right-click, then "AI
+tools". It adds a few entries to that tool's own settings file, after saving a copy, and
+turning it off removes them. Its usage appears after your next message in a terminal.
+
+"Show AI usage" on the same page takes usage out of the bar.
 
 ## Players and sound
 

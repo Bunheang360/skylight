@@ -205,6 +205,8 @@ impl App {
             })?
         };
         let config = Config::load();
+        let mut state = State::new(config.wide, config.hide_when_idle);
+        state.no_ai = !config.usage;
         let windows = Windows::create(Some(input_proc))?;
         windows.private(config.private);
         let compositor = Compositor::new()?;
@@ -231,7 +233,7 @@ impl App {
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
             ui, windows, main, bubble,
             views: Views::default(),
-            state: State::new(config.wide, config.hide_when_idle),
+            state,
             config,
             shown: None,
             hover: false,
@@ -630,7 +632,7 @@ impl App {
     fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
         let c = &self.config;
         let more = |label, page| Row::new(label, End::More, Pick::Page(page));
-        let switch = |label, on, pick| Row::new(label, End::Switch(on), pick);
+        let switch = |label: &str, on, pick| Row::new(label, End::Switch(on), pick);
         let (title, rows) = match page {
             Page::Main => {
                 let timing = self.views.focus.as_ref().is_some_and(Focus::live);
@@ -650,14 +652,29 @@ impl App {
                 switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
             ]),
             Page::Ai => {
-                let mut rows = vec![
-                    switch("Show replies", c.replies, Pick::Replies),
-                    switch("Show usage as numbers", c.numbers, Pick::Numbers),
-                ];
+                let fixed = |label: String, note: &str, end| Row { label, note: note.into(), end, pick: None };
+                let mut rows = vec![];
+                let first = ai::name(ai::HOOKED);
                 if connect::available() {
-                    let note = trouble.unwrap_or("Usage, replies and permission requests".into());
-                    rows.insert(0, switch("Connect AI tools", connect::connected(), Pick::Connect).note(note));
+                    let on = connect::connected();
+                    let heard = self.views.ai.as_ref().is_some_and(Ai::heard);
+                    let note = trouble.unwrap_or(match (on, heard) {
+                        (false, _) => "Click to show its usage, replies and requests".into(),
+                        (true, false) => "Send it a message in a terminal to see usage".into(),
+                        (true, true) => "Connected".into(),
+                    });
+                    rows.push(switch(&format!("Connect {first}"), on, Pick::Connect).note(note));
+                } else {
+                    rows.push(fixed(first, "Not found on this PC", End::Nothing));
                 }
+                if ai::logged() {
+                    rows.push(fixed(ai::name(ai::LOGGED), "Found by itself, nothing to connect", End::Word("On")));
+                }
+                rows.push(switch("Show AI usage", c.usage, Pick::Usage).note("Finished work and requests still appear".into()));
+                if c.usage {
+                    rows.push(switch("Show usage as numbers", c.numbers, Pick::Numbers));
+                }
+                rows.push(switch("Show replies", c.replies, Pick::Replies));
                 ("AI tools", rows)
             }
             Page::Notices => {
@@ -728,6 +745,10 @@ impl App {
                     view.forget_replies();
                 }
             }
+            Pick::Usage => {
+                c.usage ^= true;
+                self.state.no_ai = !c.usage;
+            }
             Pick::Numbers => {
                 c.numbers ^= true;
                 if let Some(view) = &mut self.views.ai {
@@ -743,7 +764,12 @@ impl App {
                 self.notices.allow(c.notify.clone());
             }
             Pick::Connect => {
-                trouble = connect::set(!connect::connected()).err().map(|e| format!("Nothing was changed: {e}"));
+                let on = !connect::connected();
+                trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
+                if let Some(view) = self.views.ai.as_mut().filter(|_| !on && trouble.is_none()) {
+                    view.disconnect(&self.ui)?;
+                    self.sync_ai();
+                }
             }
             Pick::Calls => {
                 c.calls ^= true;
@@ -762,7 +788,10 @@ impl App {
                     }
                 }
             }
-            Pick::Start => autostart::set(!autostart::enabled()),
+            Pick::Start => {
+                c.startup = !autostart::enabled();
+                autostart::set(c.startup);
+            }
             Pick::Quit => unsafe { PostQuitMessage(0) },
             Pick::File => {
                 // Opening can take a while and must not hold up the island.

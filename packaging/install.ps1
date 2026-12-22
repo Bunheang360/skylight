@@ -1,6 +1,7 @@
 # Installs for the current user. No administrator rights needed.
 # Uses the programs beside this script, or else the ones just built.
-param([switch]$StartWithWindows, [switch]$NoLaunch)
+# Opens at sign-in, unless that was turned off in the island or with -NoStartup.
+param([switch]$NoStartup, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
 $from = $PSScriptRoot
 if (-not (Test-Path (Join-Path $from 'island.exe'))) { $from = Join-Path $PSScriptRoot '..\target\release' }
@@ -19,8 +20,14 @@ $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Dynamic Islet.lnk'))
 $link.TargetPath = $exe
 $link.Save()
-if ($StartWithWindows) {
-    Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' DynamicIslet "`"$exe`""
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$settings = Join-Path $env:APPDATA 'Dynamic Islet\settings.txt'
+$off = (Test-Path $settings) -and (Select-String -Path $settings -Pattern '^\s*start_with_windows\s*=\s*no' -Quiet)
+if ($NoStartup -or $off) {
+    Remove-ItemProperty $run DynamicIslet -ErrorAction SilentlyContinue
+} else {
+    Set-ItemProperty $run DynamicIslet "`"$exe`""
 }
 if (-not $NoLaunch) { Start-Process $exe }
 "Installed to $to. Open a new terminal to use the islet command."
+if (-not ($NoStartup -or $off)) { "It opens when you sign in. Turn that off in its settings, under General." }

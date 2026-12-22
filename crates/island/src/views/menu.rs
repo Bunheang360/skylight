@@ -38,6 +38,8 @@ pub enum Pick {
     Lyrics,
     Connect,
     Replies,
+    /// AI usage in the bar.
+    Usage,
     Numbers,
     Private,
     Keys,

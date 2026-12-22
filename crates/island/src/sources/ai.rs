@@ -118,6 +118,17 @@ pub enum Update {
     Activity(Activity),
 }
 
+/// Name of a tool, from its home folder.
+pub fn name(tool: &str) -> String {
+    let mut letters = tool.trim_start_matches('.').chars();
+    letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// The second tool keeps logs, so it needs no connection.
+pub fn logged() -> bool {
+    home().join(LOGGED).join("sessions").is_dir()
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("USERPROFILE").unwrap_or_default().into()
 }
@@ -137,7 +148,7 @@ fn restore() -> Option<Update> {
 }
 
 pub fn start() {
-    if let Some(update) = restore() {
+    if let Some(update) = restore().filter(|_| crate::connect::connected()) {
         post(Event::Ai(0, update));
     }
     if let Some(folder) = store().parent() {

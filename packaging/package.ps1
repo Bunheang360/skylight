@@ -14,7 +14,7 @@ foreach ($f in $files) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
     if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
 }
-$files += 'install.ps1', 'uninstall.ps1', 'path.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $files += (Join-Path $root 'README.md'), (Join-Path $root 'crates\island\assets\ui-font-license.txt')
 $zip = Join-Path $root 'target\dynamic-islet.zip'
 Compress-Archive $files $zip -Force
