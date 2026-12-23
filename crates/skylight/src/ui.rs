@@ -133,6 +133,23 @@ impl Canvas<'_> {
     pub fn white(&self, a: f32) -> Result<ID2D1SolidColorBrush> {
         self.color((1.0, 1.0, 1.0), a)
     }
+    /// A spot of colour that fades out towards `radius`.
+    pub fn glow(&self, (x, y): (f32, f32), radius: f32, (r, g, b): (f32, f32, f32), a: f32) -> Result<ID2D1RadialGradientBrush> {
+        let stop = |position, a| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } };
+        let spot = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+            center: Vector2 { x, y },
+            radiusX: radius,
+            radiusY: radius,
+            ..Default::default()
+        };
+        unsafe {
+            let base: &ID2D1RenderTarget = self.dc;
+            let stops = base.CreateGradientStopCollection(
+                &[stop(0.0, a), stop(0.35, a * 0.85), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            base.CreateRadialGradientBrush(&spot, None, &stops)
+        }
+    }
     pub fn disc(&self, (x, y): (f32, f32), radius: f32, brush: &ID2D1SolidColorBrush) {
         let area = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillEllipse(&area, brush) };

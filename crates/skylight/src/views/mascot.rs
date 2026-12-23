@@ -10,7 +10,14 @@ use windows::Foundation::Numerics::Vector3;
 use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavior, ContainerVisual};
 
 const CORAL: (f32, f32, f32) = (0.85, 0.47, 0.34);
-const SKY: (f32, f32, f32) = (0.36, 0.64, 1.0);
+const SKY: (f32, f32, f32) = (0.24, 0.55, 1.0);
+/// What lies over the blue of the arch: middle and radius on the grid of the
+/// icon, and the colour.
+const GLOWS: [((f32, f32), f32, (f32, f32, f32)); 3] = [
+    ((5.6, 6.0), 7.0, (0.25, 0.75, 0.38)),
+    ((15.2, 2.6), 8.6, (1.0, 0.27, 0.22)),
+    ((8.6, 0.8), 5.6, (1.0, 0.80, 0.12)),
+];
 
 /// Draws the mark of a tool.
 pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
@@ -19,7 +26,14 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
         1 => (&icons::KNOT, (1.0, 1.0, 1.0)),
         _ => (&icons::ARCH, SKY),
     };
-    tinted(c, icon, at, size, tint, alpha)
+    tinted(c, icon, at, size, tint, alpha)?;
+    if tool > 1 {
+        for (middle, radius, tint) in GLOWS {
+            let corner = (at.0 - size / 2.0, at.1 - size / 2.0, size);
+            icons::draw(c.dc, icon, corner, &*c.glow(middle, radius, tint, alpha)?)?;
+        }
+    }
+    Ok(())
 }
 
 pub struct Mascot {
