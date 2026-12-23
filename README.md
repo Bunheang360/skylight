@@ -11,7 +11,7 @@ and 10 to 20 MB while you use it.
 
 ## Install
 
-Download `SkylightSetup.exe` from the latest release and open it. Do the same with a newer one
+Download `SkylightSetup.exe` from the [latest release](https://github.com/COPPSARY/skylight/releases/latest) and open it. Do the same with a newer one
 to update. To remove it, use "Installed apps" in the Windows settings. Windows may warn you,
 because the programs are not signed.
 
@@ -214,7 +214,7 @@ browser are not sent unless you made the browser your favourite player.
 
 ## Build
 
-On Windows it needs Rust (MSVC toolchain) and the Windows 11 SDK. On Linux only Rust.
+On Windows it needs Rust (MSVC toolchain) and the Windows 11 SDK. On Linux it needs Rust and a C compiler.
 
     cargo build --release --workspace
     target\release\skylight.exe
@@ -227,3 +227,15 @@ What differs between the systems has its own folder, with the same file names in
 | `crates/skylight-hook/src/windows`, `crates/skylight-hook/src/linux` | How the helper programs reach the island |
 | `packaging/windows`, `packaging/linux` | Installing and removing |
 | `crates/skylight-compose` | Linux only: does the part of the Windows compositor that the island uses |
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) tells how.
+Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
+## License
+
+[MIT](LICENSE). The fonts, Inter and Noto Sans Khmer, are under the SIL Open Font License, whose text is
+beside them in `crates/skylight/assets`.
+
+Names and marks of other products belong to their owners. Skylight is not made or endorsed by them.
