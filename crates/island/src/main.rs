@@ -8,8 +8,10 @@ mod island;
 mod keys;
 mod launch;
 mod render;
+mod settings;
 mod shape;
 mod sources;
+mod theme;
 mod ui;
 mod views;
 mod window;
@@ -39,7 +41,11 @@ fn main() -> Result<()> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // After a restart the old process may still be on its way out.
             let again = std::env::args().any(|a| a == app::AGAIN);
-            if !again || WaitForSingleObject(_single, 5000) == WAIT_TIMEOUT {
+            if !again {
+                window::call_running();
+                return Ok(());
+            }
+            if WaitForSingleObject(_single, 5000) == WAIT_TIMEOUT {
                 return Ok(());
             }
         }

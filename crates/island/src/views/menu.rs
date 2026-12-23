@@ -13,7 +13,7 @@ const HEAD: f32 = 50.0;
 const ROW: f32 = 42.0;
 const FOOT: f32 = 14.0;
 /// More rows than this scroll.
-const SHOWN: usize = 7;
+const SHOWN: usize = 8;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
@@ -21,6 +21,12 @@ const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 pub enum Page {
     #[default]
     Main,
+    /// Themes. In the window also colours, glass and the picture.
+    Look,
+    /// Only in the window, like the ones below it.
+    Island,
+    Focus,
+    Keys,
     Music,
     Ai,
     Notices,
@@ -28,8 +34,56 @@ pub enum Page {
     General,
 }
 
+/// Settings that are a number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Slide {
+    Cover,
+    Blur,
+    Vivid,
+    Edge,
+    Shine,
+    Round,
+    Hue,
+    Rich,
+    Light,
+    Low,
+    Work,
+    Rest,
+}
+
+/// Settings with a few values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Which {
+    Style,
+    Animations,
+    Hide,
+    Swipe,
+    Memory,
+    Font,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
+    Theme(usize),
+    /// New value, and whether it was let go.
+    Slide(Slide, u32, bool),
+    Choose(Which, usize),
+    /// Choose a background, or do without.
+    Picture,
+    NoPicture,
+    /// A new shortcut, empty for none.
+    Key(usize, String),
+    /// Waits for keys, or stops waiting.
+    Listen,
+    Quiet,
+    /// Opens the settings window.
+    Window,
+    Fullscreen,
+    Edge,
+    Alerts,
+    Stretchy,
+    Power,
+    Devices,
     Page(Page),
     Focus,
     Hush,
@@ -48,7 +102,6 @@ pub enum Pick {
     /// Connect or disconnect the voice chat app.
     Voice,
     Start,
-    File,
     Quit,
     /// Notifications of this app.
     App(String),
@@ -59,7 +112,7 @@ pub enum End {
     Switch(bool),
     /// Leads to another page.
     More,
-    /// A word on the right, such as "Start".
+    /// A word on the right, such as "Start" or "On".
     Word(&'static str),
     Nothing,
 }

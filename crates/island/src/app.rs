@@ -1,36 +1,45 @@
 //! Ties state, views and windows together on the UI thread.
 
-use crate::config::Config;
-use crate::island::state::{Kind, State, View};
+use crate::config::{Config, Hide, Memory as Shown, Motion};
+use crate::island::pull::{self, Bend, Pull, Step};
+use crate::island::state::{Edge, Kind, State, View};
+use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
-use crate::sources::{self, ai, lyrics, media, notices, Event};
-use crate::ui::Ui;
+use crate::sources::{self, ai, behind, lyrics, media, memory, notices, power, Event};
+use crate::render::icons;
+use crate::ui::{Layer, Ui};
+use crate::views::parts::icon;
 use crate::views::ai::Ai;
 use crate::views::call::{self, Call};
 use crate::views::focus::{Change, Focus};
-use crate::views::menu::{End, Menu, Page, Pick, Row};
+use crate::views::memory::{Memory, CALM, HIGH};
+use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
+use crate::views::status::{Status, StatusView};
 use crate::views::voice::Voice;
 use crate::views::{left, Activity, Form, Pointer, PILL};
 use crate::window::{self, Windows, CANVAS};
-use crate::{autostart, connect, keys, launch};
+use crate::{connect, launch};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, Result, BOOL, HSTRING};
+use windows::core::{w, Interface, Result, BOOL};
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{ShellExecuteW, ABN_FULLSCREENAPP};
+use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::Compositor;
+use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush, Compositor};
+
+#[path = "options.rs"]
+mod options;
 
 /// Argument that lets a new process wait for the old one.
 pub const AGAIN: &str = "--again";
@@ -42,15 +51,20 @@ const SPARE: f32 = 40.0;
 const OPEN: Duration = Duration::from_millis(110);
 /// Pause before closing, so slipping off the edge does not count.
 const CLOSE: Duration = Duration::from_millis(300);
-/// Quiet time between two swipes.
-const PAUSE: Duration = Duration::from_millis(220);
-/// Scroll distance that counts as a deliberate swipe (a wheel notch is 120).
-const SWIPE: f32 = 80.0;
 /// Paused music leaves the island after this long.
 const REST: Duration = Duration::from_secs(90);
 /// How long a shortcut keeps the island open.
 const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
+/// Chargers and headsets say less.
+const BRIEF: Duration = Duration::from_millis(3600);
+/// Called back over an app window, it opens only after this long.
+const LINGER: Duration = Duration::from_millis(550);
+const LOOK: Duration = Duration::from_millis(250);
+/// How long it stays when called without the pointer reaching it.
+const CALLED: Duration = Duration::from_millis(1500);
+/// Part of the top edge that calls the island.
+const CALL: f32 = 200.0;
 
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -73,6 +87,14 @@ enum Timer {
     Second,
     /// Keeps limits and their age honest while nothing happens.
     Minute,
+    /// The fingers left the touchpad.
+    Quiet,
+    /// A pull has sprung back.
+    Still,
+    /// Looks for app windows in the way.
+    Look,
+    /// Reads memory use.
+    Memory,
 }
 
 pub struct App {
@@ -94,9 +116,14 @@ pub struct App {
     /// The current press already did something, so its release must not.
     spent: bool,
     fullscreen: bool,
-    /// Scroll distance gathered during this hover: sideways, up.
-    scroll: (f32, f32),
-    scrolled: Option<Instant>,
+    /// The gesture that moves the island now.
+    pull: Pull,
+    /// Where on the screen the island was grabbed.
+    press: Option<(i32, i32)>,
+    lean: f32,
+    edge: Edge,
+    /// Width of the bar when it was last seen.
+    usual: f32,
     /// Width of the island when it was last closed.
     rested: f32,
     /// What is drawn and what takes input, as canvas (left, right, bottom).
@@ -113,8 +140,26 @@ pub struct App {
     hushed: Option<String>,
     /// Shortcuts another app already has.
     taken: Vec<String>,
-    /// This gesture already hid or switched something.
-    swiped: bool,
+    power: power::Power,
+    /// Memory is low, until it is well below that again.
+    tight: bool,
+    beat: u32,
+    settings: Option<Settings>,
+    /// Colour as the sliders have it. Black alone would forget its hue.
+    hsv: (f32, f32, f32),
+    /// The screen behind the island, for glass, and its size in pixels.
+    screen: CompositionSurfaceBrush,
+    seen: Option<(u32, u32)>,
+    behind: Option<behind::Behind>,
+    /// The user's picture, and the file it came from.
+    picture: CompositionSurfaceBrush,
+    loaded: Option<String>,
+    choosing: bool,
+    /// Leads to the settings. Sits in the bubble beside the open island.
+    gear: Layer,
+    geared: bool,
+    /// The pointer is on it.
+    lit: bool,
     _target: DesktopWindowTarget,
     _queue: DispatcherQueueController,
 }
@@ -131,6 +176,8 @@ struct Views {
     voice: Option<Voice>,
     runs: Option<Runs>,
     focus: Option<Focus>,
+    status: Option<StatusView>,
+    memory: Option<Memory>,
     menu: Option<Menu>,
 }
 
@@ -146,6 +193,8 @@ impl Views {
             },
             Kind::Run => self.runs.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
+            Kind::Status => self.status.as_mut().map(|v| v as _),
+            Kind::Memory => self.memory.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
@@ -161,7 +210,14 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
     with(|a| {
+        a.windows.hang(a.config.notch)?;
+        a.dress()?;
         a.start(Timer::Minute, Duration::from_secs(60));
+        a.start(Timer::Look, LOOK);
+        let _ = power::start(a.windows.input);
+        a.powered()?;
+        sources::bluetooth::start();
+        a.measure()?;
         sources::calls::start((call::ICON * a.ui.scale) as u32);
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
@@ -216,14 +272,16 @@ impl App {
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
         let windows = Windows::create(Some(input_proc))?;
-        windows.private(config.private);
         let compositor = Compositor::new()?;
         let target = unsafe {
             compositor
                 .cast::<ICompositorDesktopInterop>()?
                 .CreateDesktopWindowTarget(windows.visual, true)?
         };
-        let ui = Ui::new(compositor, windows.scale, animations_on(), config.font.as_deref())?;
+        let ui = Ui::new(compositor, windows.scale, moves(&config), config.font.as_deref())?;
+        let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
+        screen.SetStretch(CompositionStretch::Fill)?;
+        picture.SetStretch(CompositionStretch::UniformToFill)?;
         let middle = CANVAS.0 / 2.0;
         let main = Shape::new(&ui, CANVAS, middle, IDLE)?;
         let bubble = Shape::new(&ui, CANVAS, middle, (PILL, PILL))?;
@@ -233,13 +291,16 @@ impl App {
         root.Children()?.InsertAtTop(&bubble.root)?;
         root.Children()?.InsertAtTop(&main.root)?;
         target.SetRoot(&root)?;
+        let gear = ui.layer((PILL, PILL), |c| icon(c, &icons::GEAR, (PILL / 2.0, PILL / 2.0), 22.0, 0.85))?;
+        bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
         Ok(Self {
             events: sources::connect(windows.input),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             chat: sources::voice::start((26.0 * windows.scale) as u32).ok(),
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
-            ui, windows, main, bubble,
+            hsv: crate::theme::to_hsv(config.theme.tint),
+            ui, windows, main, bubble, screen, picture,
             views: Views::default(),
             state,
             config,
@@ -248,9 +309,19 @@ impl App {
             pressed: false,
             spent: false,
             fullscreen: false,
-            scroll: (0.0, 0.0),
-            scrolled: None,
-            swiped: false,
+            pull: Pull::default(),
+            press: None,
+            lean: 0.0,
+            edge: Edge::default(),
+            usual: 0.0,
+            power: power::Power::default(),
+            tight: false,
+            beat: 0,
+            settings: None,
+            seen: None,
+            behind: None,
+            loaded: None,
+            choosing: false,
             rested: 0.0,
             drawn: (0.0, 0.0, 0.0),
             area: (0.0, 0.0, 0.0),
@@ -259,6 +330,9 @@ impl App {
             later: vec![],
             hushed: None,
             taken: vec![],
+            gear,
+            geared: false,
+            lit: false,
             _target: target,
             _queue: queue,
         })
@@ -277,7 +351,7 @@ impl App {
     fn size(&mut self, view: View) -> (f32, f32) {
         match view {
             View::Hidden => (IDLE.0, 0.0),
-            View::Idle if self.config.hide_when_idle => (IDLE.0, 0.0),
+            View::Idle if self.state.quiet => (IDLE.0, 0.0),
             View::Idle => IDLE,
             View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
             View::Bar { .. } => {
@@ -303,7 +377,7 @@ impl App {
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
                 View::Bar { bubble, .. } => (None, bubble),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => Form::Bar(left(size.0)),
@@ -314,6 +388,10 @@ impl App {
                     a.bubble().show(&self.ui, bubble == Some(kind))?;
                 }
             }
+            if view == View::Expanded(Kind::Memory) {
+                self.beat = 0;
+                self.start(Timer::Memory, Duration::from_millis(10));
+            }
             self.start(Timer::Trim, Duration::from_secs(3));
             // Come back above anything else that claimed the top.
             self.windows.place()?;
@@ -323,10 +401,14 @@ impl App {
         self.start_x = left(size.0);
         if !open {
             self.rested = size.0;
+            if size.1 > 0.0 {
+                self.usual = size.0;
+            }
         }
         // Opening never makes it narrower, or its ends would slip away from
         // under the pointer.
-        let wide = if open { size.0.max(self.rested) } else { size.0 };
+        let brief = view == View::Expanded(Kind::Status);
+        let wide = if open && !brief { size.0.max(self.rested) } else { size.0 };
         let grow = if self.hover && !open { 6.0 } else { 0.0 };
         let drawn = if size.1 > 0.0 { (wide + grow, size.1 + grow / 2.0) } else { size };
         if size.1 + SPARE > self.windows.room {
@@ -336,25 +418,47 @@ impl App {
         }
         self.main.morph(&self.ui, drawn)?;
         let middle = CANVAS.0 / 2.0;
-        let out = matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
+        // The quick menu leads to the settings by itself.
+        let geared = open && self.state.wanted() && view != View::Expanded(Kind::Menu);
+        if geared != self.geared {
+            self.geared = geared;
+            self.gear.show(&self.ui, geared)?;
+        }
+        let out = geared || matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
         let long = match view {
             View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } => {
                 self.views.get(kind).map_or(PILL, |a| a.ball())
             }
             _ => PILL,
         };
-        let reach = if out { size.0 / 2.0 + GAP + long / 2.0 } else { 0.0 };
+        let width = if open { wide } else { size.0 };
+        let reach = if out { width / 2.0 + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + reach)?;
         // Smaller while hidden, so its outline never peeks out.
         let ball = if out { PILL } else { (size.1 - 10.0).clamp(0.0, PILL - 10.0) };
         self.bubble.morph(&self.ui, (if out { long } else { ball }, ball))?;
+
+        // Glass would show what waits behind the main pill.
+        self.bubble.appear(&self.ui, out)?;
 
         self.follow_music();
 
         let end = left(wide) + wide + if out { GAP + long } else { 0.0 };
         self.drawn = (left(wide), end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
+        self.watch();
+        // Out of the way means that even clicks at the very top get through.
+        let gone = self.gone();
+        if gone {
+            self.hover = false;
+        }
+        self.windows.listen(!gone && !self.unseen());
         self.fit()
+    }
+
+    /// Made way, and nothing of it shows.
+    fn gone(&self) -> bool {
+        self.state.away() && self.state.view() == View::Hidden
     }
 
     /// Height of the canvas. The large one costs memory, so it is never kept.
@@ -366,16 +470,21 @@ impl App {
 
     fn fit(&self) -> Result<()> {
         let (from, to, height) = self.area;
-        self.windows.fit_input(from, to - from, height)
+        self.windows.fit_input(from, to - from, height, self.state.peeking())
+    }
+
+    /// Under a fullscreen app.
+    fn unseen(&self) -> bool {
+        self.fullscreen && !self.config.fullscreen
     }
 
     /// Runs the clock and the audio meter only while they are visible.
     fn follow_music(&self) {
         let music = self.views.music.as_ref();
-        let heard = music.filter(|m| !self.fullscreen && m.wants_levels());
+        let heard = music.filter(|m| !self.unseen() && m.wants_levels());
         self.levels.set(heard.map(|m| m.track().app.as_str()));
         match music.and_then(Music::next_tick) {
-            Some(after) if !self.fullscreen => self.start(Timer::Tick, after),
+            Some(after) if !self.unseen() => self.start(Timer::Tick, after),
             _ => self.stop(Timer::Tick),
         }
     }
@@ -406,14 +515,39 @@ impl App {
                         self.shown = None;
                     }
                     if page == Some(Page::Talk) && self.state.view() == View::Expanded(Kind::Menu) {
-                        self.fill_menu(Page::Talk, trouble)?;
+                        self.fill_menu(Page::Talk, trouble.clone())?;
                     }
+                    self.fill_settings(Some(Page::Talk), trouble)?;
                     self.refresh()?;
                 }
                 Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Ask(ask) => self.ask(*ask)?,
+                Event::Device(device) => {
+                    if self.config.devices {
+                        self.status(Status::Device(device))?;
+                    }
+                }
+                Event::PowerMode(mode) => {
+                    let change = self.power.mode(mode, Instant::now());
+                    if let Some(change) = change.filter(|_| self.config.power) {
+                        self.status(Status::Power(change))?;
+                    }
+                }
+                Event::Memory(apps) => {
+                    if let Some(view) = &mut self.views.memory {
+                        view.list(&self.ui, apps)?;
+                    }
+                }
+                Event::Picture(got) => self.pictured(got.map(|p| *p))?,
+                Event::Behind(shot) => {
+                    self.screen.SetSurface(&self.ui.gpu.picture(&shot.pixels, shot.size)?)?;
+                    if self.seen.replace(shot.real) != Some(shot.real) {
+                        self.main.seen(shot.real)?;
+                        self.bubble.seen(shot.real)?;
+                    }
+                }
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
                         m.volume_changed(&self.ui)?;
@@ -446,6 +580,9 @@ impl App {
             && self.state.view() == View::Expanded(Kind::Menu)
         {
             self.fill_menu(Page::Ai, None)?;
+        }
+        if first {
+            self.fill_settings(Some(Page::Ai), None)?;
         }
         // No need to announce what the user is already looking at.
         let reading = self.hover && self.state.view() == View::Expanded(Kind::Ai);
@@ -641,6 +778,90 @@ impl App {
         }
     }
 
+    /// Shows a message about power or a device.
+    fn status(&mut self, status: Status) -> Result<()> {
+        let news = match &mut self.views.status {
+            Some(view) => view.replace(&self.ui, status)?,
+            None => {
+                self.views.status = Some(StatusView::new(&self.ui, &self.main, status)?);
+                true
+            }
+        };
+        if news { self.alert(Kind::Status) } else { Ok(()) }
+    }
+
+    /// The charger or the battery may have changed.
+    fn powered(&mut self) -> Result<()> {
+        let Some(now) = power::read() else { return Ok(()) };
+        match self.power.look(now, self.config.low, Instant::now()) {
+            Some(change) if self.config.power => self.status(Status::Power(change)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Reads memory use, and again soon while someone looks at it.
+    fn measure(&mut self) -> Result<()> {
+        let on = self.config.memory != Shown::Off;
+        self.state.set_ready(Kind::Memory, on);
+        if !on {
+            self.stop(Timer::Memory);
+            self.state.set_live(Kind::Memory, false);
+            return self.refresh();
+        }
+        let now = memory::now();
+        self.tight = now.part() >= if self.tight { CALM } else { HIGH };
+        match &mut self.views.memory {
+            Some(view) => view.set(&self.ui, now)?,
+            None => self.views.memory = Some(Memory::new(&self.ui, &self.main, &self.bubble, now)?),
+        }
+        let live = self.tight || self.config.memory == Shown::Bar;
+        self.state.set_live(Kind::Memory, live);
+        let open = self.state.view() == View::Expanded(Kind::Memory);
+        if open {
+            if self.beat % 4 == 0 {
+                memory::look((18.0 * self.ui.scale).ceil() as u32);
+            }
+            self.beat += 1;
+        }
+        self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        self.refresh()
+    }
+
+    /// Makes way for app windows, and comes back when they are gone.
+    fn look(&mut self) -> Result<()> {
+        let wide = self.usual.max(IDLE.0);
+        // The settings window is about the island, so it stays while the user
+        // is in there, and only then.
+        let shown = self.fullscreen || self.settings.is_some() && self.windows.in_front();
+        let over = !shown
+            && match self.config.hide {
+                Hide::Off => false,
+                Hide::Apps => self.windows.covered(self.windows.on_screen(left(wide), wide, PILL)),
+                Hide::Always => true,
+            };
+        if !self.state.tuck(over) {
+            return self.called();
+        }
+        // Not from under the pointer.
+        self.state.peek(over && self.hover);
+        self.refresh()
+    }
+
+    /// Shows the bar when the pointer waits on the edge of the screen.
+    fn called(&mut self) -> Result<()> {
+        // Asked for even when not needed, as it tells about clicks since then.
+        let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } != 0;
+        let zone = self.windows.on_screen(left(CALL), CALL, 1.0);
+        let on = pointer().is_some_and(|(x, y)| y <= 1 && (zone.left..zone.right).contains(&x));
+        if !self.edge.look(on && self.config.edge && self.gone(), pressed) {
+            return Ok(());
+        }
+        self.state.reveal();
+        self.state.peek(true);
+        self.start(Timer::Close, CALLED);
+        self.refresh()
+    }
+
     /// Opens the settings, or closes them again.
     fn settings(&mut self) -> Result<()> {
         // A question must stay up until it is answered.
@@ -660,222 +881,16 @@ impl App {
         self.end_alert()
     }
 
-    fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
-        let c = &self.config;
-        let more = |label, page| Row::new(label, End::More, Pick::Page(page));
-        let switch = |label: &str, on, pick| Row::new(label, End::Switch(on), pick);
-        let (title, rows) = match page {
-            Page::Main => {
-                let timing = self.views.focus.as_ref().is_some_and(Focus::live);
-                let word = End::Word(if timing { "Stop" } else { "Start" });
-                ("Settings", vec![
-                    Row::new("Focus timer", word, Pick::Focus),
-                    more("Music", Page::Music),
-                    more("AI tools", Page::Ai),
-                    more("Notifications", Page::Notices),
-                    more("Calls", Page::Talk),
-                    more("General", Page::General),
-                    Row::new("Quit", End::Nothing, Pick::Quit),
-                ])
-            }
-            Page::Music => ("Music", vec![
-                switch("Synced lyrics", c.lyrics, Pick::Lyrics),
-                switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
-            ]),
-            Page::Ai => {
-                let tools = [
-                    (ai::HOOKED, connect::available(), connect::connected()),
-                    (ai::LOGGED, ai::logged(), c.logged),
-                ];
-                let mut rows = vec![];
-                for (i, (tool, found, on)) in tools.into_iter().enumerate() {
-                    let heard = self.views.ai.as_ref().is_some_and(|v| v.heard(i));
-                    let note = match (found, on, heard) {
-                        (false, ..) => "Not found on this PC",
-                        (_, false, _) => "Off",
-                        (_, true, false) => "On. Appears after your next message in a terminal",
-                        (_, true, true) => "On",
-                    };
-                    let note = trouble.clone().filter(|_| i == 0).unwrap_or(note.into());
-                    let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
-                    row.pick = row.pick.filter(|_| found);
-                    rows.push(row);
-                }
-                rows.push(switch("Show AI usage", c.usage, Pick::Usage).note("Finished work and requests still appear".into()));
-                if c.usage {
-                    rows.push(switch("Show usage as numbers", c.numbers, Pick::Numbers));
-                }
-                rows.push(switch("Show replies", c.replies, Pick::Replies));
-                ("AI tools", rows)
-            }
-            Page::Notices => {
-                let apps = self.notices.choices();
-                let mut rows: Vec<Row> =
-                    apps.into_iter().map(|(app, on)| Row::new(&app, End::Switch(on), Pick::App(app.clone()))).collect();
-                if rows.is_empty() {
-                    let label = "Apps appear here after they notify you".into();
-                    rows.push(Row { label, note: String::new(), end: End::Nothing, pick: None });
-                }
-                ("Notifications", rows)
-            }
-            Page::Talk => {
-                let (chat, on) = (sources::voice::name(), sources::voice::linked());
-                let note = trouble.unwrap_or(if on {
-                    "On. Shows who is talking".into()
-                } else {
-                    format!("Turn on, then click Allow in {chat}")
-                });
-                ("Calls", vec![
-                    switch("Show calls", c.calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into()),
-                    switch(&chat, on, Pick::Voice).note(note),
-                ])
-            }
-            Page::General => {
-                let taken = &self.taken;
-                let note = if taken.is_empty() { String::new() } else { format!("{} in use elsewhere", taken.join(", ")) };
-                ("General", vec![
-                    switch("Start with Windows", autostart::enabled(), Pick::Start),
-                    switch("Keyboard shortcuts", c.shortcuts, Pick::Keys).note(note),
-                    switch("Wide bar", c.wide, Pick::Wide),
-                    switch("Hide when nothing is active", c.hide_when_idle, Pick::Idle),
-                    switch("Hide from screen sharing", c.private, Pick::Private),
-                    Row::new("Open settings file", End::Nothing, Pick::File),
-                ])
-            }
-        };
-        if let Some(menu) = &mut self.views.menu {
-            menu.fill(&self.ui, page, title, rows)?;
-        }
-        Ok(())
-    }
-
-    /// Something in the settings was clicked.
-    fn picked(&mut self, pick: Pick) -> Result<()> {
-        let mut page = self.views.menu.as_ref().map(|m| m.page).unwrap_or_default();
-        let mut trouble = None;
-        let before = self.config.clone();
-        let c = &mut self.config;
-        match pick {
-            Pick::Page(to) => page = to,
-            Pick::Focus => {
-                if let Some(view) = &mut self.views.focus {
-                    if view.live() { view.stop(&self.ui)? } else { view.toggle(&self.ui)? }
-                }
-                self.focus_changed();
-            }
-            Pick::Hush => c.quiet_break ^= true,
-            Pick::Lyrics => c.lyrics ^= true,
-            Pick::Wide => {
-                c.wide ^= true;
-                self.state.wide = c.wide;
-            }
-            Pick::Idle => {
-                c.hide_when_idle ^= true;
-                self.state.quiet = c.hide_when_idle;
-            }
-            Pick::Private => {
-                c.private ^= true;
-                self.windows.private(c.private);
-            }
-            Pick::Replies => {
-                c.replies ^= true;
-                if let Some(view) = self.views.ai.as_mut().filter(|_| !c.replies) {
-                    view.forget_replies();
-                }
-            }
-            Pick::Usage => {
-                c.usage ^= true;
-                self.state.no_ai = !c.usage;
-            }
-            Pick::Numbers => {
-                c.numbers ^= true;
-                if let Some(view) = &mut self.views.ai {
-                    view.numbers = c.numbers;
-                }
-            }
-            Pick::Keys => {
-                c.shortcuts ^= true;
-                self.set_keys();
-            }
-            Pick::App(app) => {
-                if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
-                self.notices.allow(c.notify.clone());
-            }
-            Pick::Tool(i) => {
-                let on = if i == 0 { !connect::connected() } else { !c.logged };
-                if i == 0 {
-                    trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
-                    if trouble.is_none() {
-                        c.hooked = on;
-                    }
-                    ai::recall();
-                } else {
-                    c.logged = on;
-                    ai::follow(on);
-                }
-                if let Some(view) = self.views.ai.as_mut().filter(|_| !on && trouble.is_none()) {
-                    view.disconnect(&self.ui, i)?;
-                    self.sync_ai();
-                }
-            }
-            Pick::Calls => {
-                c.calls ^= true;
-                if !c.calls {
-                    self.voice(None)?;
-                    self.call(None)?;
-                }
-            }
-            Pick::Voice => {
-                if let Some(chat) = &self.chat {
-                    if sources::voice::linked() {
-                        chat.unlink();
-                    } else {
-                        chat.link();
-                        trouble = Some(format!("Now click Allow in {}", sources::voice::name()));
-                        // That is where the question appears.
-                        let all = sources::calls::running();
-                        let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
-                        launch::focus_process(&pids);
-                    }
-                }
-            }
-            Pick::Start => {
-                c.startup = !autostart::enabled();
-                autostart::set(c.startup);
-            }
-            Pick::Quit => unsafe { PostQuitMessage(0) },
-            Pick::File => {
-                // Opening can take a while and must not hold up the island.
-                if !Config::path().exists() {
-                    let _ = self.config.save();
-                }
-                std::thread::spawn(|| {
-                    let path = HSTRING::from(Config::path().as_os_str());
-                    unsafe { ShellExecuteW(None, w!("open"), &path, None, None, SW_SHOWNORMAL) };
-                });
-            }
-        }
-        // Leaves edits made in the file alone unless something changed here.
-        if self.config != before {
-            let _ = self.config.save();
-        }
-        self.fill_menu(page, trouble)?;
-        self.refresh()
-    }
-
-    fn set_keys(&mut self) {
-        keys::clear(self.windows.input, self.config.keys.len());
-        self.taken = if self.config.shortcuts { keys::set(self.windows.input, &self.config.keys) } else { vec![] };
-    }
-
     fn key(&mut self, id: usize) -> Result<()> {
         let kind = match id {
             1 if matches!(self.state.view(), View::Expanded(_)) => {
                 self.state.close();
+                self.state.peek(false);
                 return self.end_alert();
             }
             1 => {
                 self.state.reveal();
+                self.state.peek(true);
                 self.state.expand(None);
                 None
             }
@@ -1037,9 +1052,18 @@ impl App {
 
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
         self.pressed = true;
+        self.pull = Pull::default();
         if !matches!(self.state.view(), View::Expanded(_)) {
+            // Opens when let go, unless it is dragged first.
+            self.stop(Timer::Open);
+            self.spent = false;
+            self.press = pointer();
+            return Ok(());
+        }
+        if self.on_gear(x, y) {
             self.spent = true;
-            return self.open_now();
+            self.light(false)?;
+            return self.open_settings();
         }
         if !self.on_island(x, y) {
             self.spent = true;
@@ -1047,9 +1071,10 @@ impl App {
         }
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
+        self.press = pointer().filter(|_| !self.spent);
         self.focus_changed();
         if let Some(pick) = self.views.menu.as_mut().and_then(Menu::take) {
-            return self.picked(pick);
+            return self.picked(pick, false);
         }
         if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
             // That was the last question.
@@ -1059,6 +1084,12 @@ impl App {
     }
 
     fn moved(&mut self, x: f32, y: f32) -> Result<()> {
+        if let (Some(from), Some(at)) = (self.press, pointer()) {
+            let by = |a: i32, b: i32| (a - b) as f32 / self.ui.scale;
+            self.pull.drag((by(from.0, at.0), by(from.1, at.1)), Instant::now());
+            return if self.pull.pulling() { self.give(24) } else { Ok(()) };
+        }
+        self.light(self.on_gear(x, y))?;
         // Settings light up the row under the pointer.
         if self.pressed || self.state.view() == View::Expanded(Kind::Menu) {
             self.offer(Pointer::Move, x, y)?;
@@ -1083,16 +1114,106 @@ impl App {
             };
             unsafe { TrackMouseEvent(&mut track)? };
             self.stop(Timer::Close);
-            self.start(Timer::Open, OPEN);
+            // Over an app it may only be in passing.
+            self.start(Timer::Open, if self.state.peeking() { LINGER } else { OPEN });
             self.refresh()?;
         }
+        if !self.pull.busy() && self.stretchy() {
+            let half = (self.end() - self.drawn.0).max(1.0) / 2.0;
+            let to = pull::lean((x + self.start_x - self.drawn.0) / half - 1.0);
+            // Whole pixels, so text stays sharp.
+            let to = (to * self.ui.scale).round() / self.ui.scale;
+            if to != self.lean {
+                self.lean = to;
+                self.main.lean(&self.ui, to)?;
+                self.bubble.lean(&self.ui, to)?;
+            }
+        }
         Ok(())
+    }
+
+    fn stretchy(&self) -> bool {
+        self.ui.motion && self.config.stretchy
+    }
+
+    /// Bends as far as it is pulled.
+    fn give(&mut self, ms: u64) -> Result<()> {
+        if !self.stretchy() {
+            return Ok(());
+        }
+        self.stop(Timer::Still);
+        let free = !self.pull.sideways() || self.state.can_swipe();
+        let bend = self.pull.bend(self.drawn.2, free);
+        self.main.bend(&self.ui, bend, ms)?;
+        self.bubble.bend(&self.ui, Bend { shift: bend.shift, ..Bend::default() }, ms)
+    }
+
+    /// Springs back with the speed it had.
+    fn relax(&mut self, speed: f32) -> Result<()> {
+        self.lean = 0.0;
+        if !self.stretchy() {
+            return Ok(());
+        }
+        self.main.relax(&self.ui, speed)?;
+        self.bubble.relax(&self.ui, speed)?;
+        self.start(Timer::Still, Duration::from_millis(500));
+        Ok(())
+    }
+
+    /// A gesture went far enough.
+    fn step(&mut self, step: Step, speed: f32) -> Result<()> {
+        if step == Step::Up {
+            self.put_away()?;
+        } else {
+            self.state.swipe(step == Step::Next);
+            self.refresh()?;
+            self.main.enter(&self.ui, if step == Step::Next { 1.0 } else { -1.0 })?;
+        }
+        self.relax(speed)
+    }
+
+    /// Closes an open island, and hides a closed one.
+    fn put_away(&mut self) -> Result<()> {
+        self.stop(Timer::Open);
+        if let Some(view) = &mut self.views.ai {
+            view.drop_asks();
+        }
+        if matches!(self.state.view(), View::Expanded(_)) {
+            self.state.close();
+            self.parked = pointer();
+            // Over an app the bar does not stay without the pointer.
+            self.start(Timer::Close, CALLED);
+        } else if self.state.peeking() {
+            self.state.peek(false);
+        } else {
+            self.state.hide();
+        }
+        self.end_alert()
     }
 
     /// True over the island itself, not over what it left behind.
     fn on_island(&self, x: f32, y: f32) -> bool {
         let x = x + self.start_x;
-        x >= self.drawn.0 && x <= self.drawn.1 && y <= self.drawn.2
+        x >= self.drawn.0 && x <= self.end() && y <= self.drawn.2
+    }
+
+    /// Right end of the island, without the gear beside it.
+    fn end(&self) -> f32 {
+        self.drawn.1 - if self.geared { GAP + PILL } else { 0.0 }
+    }
+
+    fn on_gear(&self, x: f32, y: f32) -> bool {
+        let x = x + self.start_x;
+        self.geared && x > self.end() + GAP / 2.0 && x <= self.drawn.1 + 2.0 && y <= PILL + 4.0
+    }
+
+    /// Turns the gear a little while the pointer is on it.
+    fn light(&mut self, on: bool) -> Result<()> {
+        if self.lit == on {
+            return Ok(());
+        }
+        self.lit = on;
+        self.ui.spring(&self.gear.visual, "RotationAngleInDegrees", if on { 45.0 } else { 0.0 })
     }
 
     fn left_island(&mut self) -> Result<()> {
@@ -1100,8 +1221,10 @@ impl App {
             menu.unhover(&self.ui)?;
         }
         self.hover = false;
-        self.swiped = false;
-        self.scroll = (0.0, 0.0);
+        self.light(false)?;
+        if self.press.is_none() {
+            self.relax(0.0)?;
+        }
         self.stop(Timer::Open);
         self.start(Timer::Close, CLOSE);
         self.refresh()
@@ -1111,6 +1234,16 @@ impl App {
         self.offer(Pointer::Up, x, y)?;
         let tapped = self.pressed && !self.spent;
         self.pressed = false;
+        if self.press.take().is_some() && self.pull.busy() {
+            let (speed, free) = (self.pull.speed(), self.state.can_swipe());
+            return match self.pull.drop(Instant::now()) {
+                Some(step) if step == Step::Up || free => self.step(step, speed),
+                _ => self.relax(speed),
+            };
+        }
+        if tapped && !matches!(self.state.view(), View::Expanded(_)) {
+            return self.open_now();
+        }
         if tapped {
             let kind = match self.state.view() {
                 View::Expanded(kind) => Some(kind),
@@ -1190,9 +1323,25 @@ impl App {
                 self.stop(Timer::Close);
                 self.parked = pointer();
                 self.state.close();
+                self.state.peek(false);
                 self.refresh()?;
                 self.next_alert()?;
             }
+        } else if id == Timer::Quiet as usize {
+            self.stop(Timer::Quiet);
+            if self.press.is_none() && self.pull.pulling() {
+                let speed = self.pull.speed();
+                self.pull = Pull::default();
+                self.relax(speed)?;
+            }
+        } else if id == Timer::Still as usize {
+            self.stop(Timer::Still);
+            self.main.rest()?;
+            self.bubble.rest()?;
+        } else if id == Timer::Look as usize {
+            self.look()?;
+        } else if id == Timer::Memory as usize {
+            self.measure()?;
         } else if id == Timer::Second as usize {
             self.second()?;
         } else if id == Timer::Talk as usize {
@@ -1227,8 +1376,11 @@ impl App {
             self.later.push(kind);
             return self.refresh();
         }
+        if self.gone() && !self.config.alerts && !asks {
+            return self.end_alert();
+        }
         self.state.alert(kind);
-        self.start(Timer::Alert, ALERT);
+        self.start(Timer::Alert, if kind == Kind::Status { BRIEF } else { ALERT });
         self.shown = None;
         self.refresh()
     }
@@ -1244,50 +1396,31 @@ impl App {
         inside.then(|| (p.x - r.left) as f32 / self.ui.scale)
     }
 
-    /// Two fingers or the wheel: up hides, sideways switches activity.
+    /// Two fingers or the wheel: up closes, sideways switches activity.
     fn wheel(&mut self, delta: f32, sideways: bool) -> Result<()> {
-        // A pause means a new gesture.
-        if self.scrolled.replace(Instant::now()).is_none_or(|t| t.elapsed() > PAUSE) {
-            self.swiped = false;
-            self.scroll = (0.0, 0.0);
-        }
-        if !sideways && self.scroll.1 == 0.0 {
+        let now = Instant::now();
+        self.pull.wake(now);
+        self.start(Timer::Quiet, pull::QUIET + Duration::from_millis(20));
+        if !sideways && !self.pull.busy() {
             if let View::Expanded(kind) = self.state.view() {
-                let moved = self.views.get(kind).map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))?;
-                if moved {
-                    // The rest of this gesture must not hide the island.
-                    self.swiped = true;
+                if self.views.get(kind).map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))? {
+                    // The rest of this gesture must not close the island.
+                    self.pull.take(now);
                     return Ok(());
                 }
             }
         }
-        if self.swiped {
-            // Ignore the rest of the gesture and its inertia.
-            return Ok(());
+        // Touchpads send fine steps and may be set to move content with the
+        // fingers, which flips the sign. Wheels send whole notches.
+        let notch = delta % 120.0 == 0.0;
+        let by = if !sideways && !notch && touchpad_flipped() { -delta } else { delta };
+        let free = !sideways || self.state.can_swipe();
+        if let Some(step) = self.pull.scroll(by, sideways, notch, free, !self.config.single, now) {
+            let speed = self.pull.speed();
+            return self.step(step, speed);
         }
-        if sideways {
-            self.scroll.0 += delta;
-        } else {
-            // Touchpads send fine steps and may be set to move content with
-            // the fingers, which flips the sign. Wheels send whole notches.
-            let touchpad = delta % 120.0 != 0.0;
-            self.scroll.1 += if touchpad && touchpad_flipped() { -delta } else { delta };
-        }
-        if self.scroll.1 >= SWIPE {
-            self.stop(Timer::Open);
-            if let Some(view) = &mut self.views.ai {
-                view.drop_asks();
-            }
-            self.state.hide();
-            self.swiped = true;
-            return self.end_alert();
-        } else if self.scroll.0.abs() >= SWIPE {
-            self.state.swipe(self.scroll.0 > 0.0);
-        } else {
-            return Ok(());
-        }
-        self.swiped = true;
-        self.refresh()
+        // One notch comes all at once, so it needs a softer start.
+        if self.pull.pulling() { self.give(if notch { 110 } else { 45 }) } else { Ok(()) }
     }
 }
 
@@ -1317,6 +1450,14 @@ fn shell_restarted() -> u32 {
     *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
+fn moves(config: &Config) -> bool {
+    match config.motion {
+        Motion::Windows => animations_on(),
+        Motion::On => true,
+        Motion::Off => false,
+    }
+}
+
 fn animations_on() -> bool {
     let mut on = BOOL(1);
     let _ = unsafe {
@@ -1333,7 +1474,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = |a: &App| {
         let (x, y) = (l.0 as i16 as f32, (l.0 >> 16) as i16 as f32);
-        (x / a.ui.scale + a.area.0 - a.start_x, y / a.ui.scale)
+        // With the pointer called for, the air above the island counts too.
+        let top = if a.state.peeking() { a.windows.top() } else { 0.0 };
+        (x / a.ui.scale + a.area.0 - a.start_x, y / a.ui.scale - top)
     };
     let done = match m {
         WM_MOUSEMOVE => with(|a| { let (x, y) = at(a); a.moved(x, y) }),
@@ -1349,18 +1492,23 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         WM_MOUSELEAVE => with(App::left_island),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = (w.0 >> 16) as i16 as f32;
-            with(|a| a.wheel(delta, m == WM_MOUSEHWHEEL))
+            // With Shift, a wheel moves sideways, as everywhere else.
+            let shift = m == WM_MOUSEWHEEL && w.0 & 4 != 0;
+            with(|a| a.wheel(if shift { -delta } else { delta }, shift || m == WM_MOUSEHWHEEL))
         }
         WM_APP => with(App::drain),
+        window::WM_AGAIN => with(App::open_settings),
         WM_HOTKEY => with(|a| a.key(w.0)),
         WM_RBUTTONUP => with(App::settings),
         WM_TIMER => with(|a| a.timer(w.0)),
         window::WM_SHELL if w.0 as u32 == ABN_FULLSCREENAPP => with(|a| {
             a.fullscreen = l.0 != 0;
-            a.windows.show(!a.fullscreen);
+            a.windows.show(!a.unseen());
             a.follow_music();
-            Ok(())
+            a.look()?;
+            a.refresh()
         }),
+        WM_POWERBROADCAST if matches!(w.0 as u32, PBT_POWERSETTINGCHANGE | PBT_APMPOWERSTATUSCHANGE) => with(App::powered),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => with(App::display_changed),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE | WM_ENDSESSION => { unsafe { PostQuitMessage(0) }; None }

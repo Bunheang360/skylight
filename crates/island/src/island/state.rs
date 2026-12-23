@@ -6,12 +6,16 @@ pub enum Kind {
     Music,
     Ai,
     Notice,
+    /// Charger, battery, power mode or a Bluetooth device.
+    Status,
     /// An app using the microphone.
     Call,
     /// A build or test.
     Run,
     /// The focus timer.
     Focus,
+    /// Memory in use.
+    Memory,
     /// Settings.
     Menu,
 }
@@ -42,6 +46,9 @@ pub struct State {
     /// Briefly expanded without the user asking.
     alert: Option<Kind>,
     hidden: bool,
+    /// An app window is in the way, and whether the user looks anyway.
+    tucked: bool,
+    peek: bool,
     /// Show the wide bar instead of the small pill.
     pub wide: bool,
     /// Leave parts out of the bar unless they are live.
@@ -65,7 +72,7 @@ impl State {
         if let Some(kind) = self.alert.or(self.expanded) {
             return View::Expanded(kind);
         }
-        if self.hidden {
+        if self.hidden || self.away() {
             return View::Hidden;
         }
         if self.wide {
@@ -150,6 +157,40 @@ impl State {
         self.hidden = false;
     }
 
+    /// Makes way for an app window, or comes back. True when that changed.
+    pub fn tuck(&mut self, on: bool) -> bool {
+        let changed = self.tucked != on;
+        self.tucked = on;
+        self.peek &= on;
+        changed
+    }
+
+    /// Out of the way of an app window right now.
+    pub fn away(&self) -> bool {
+        self.tucked && !self.peek
+    }
+
+    /// Shows it over the app window, until told otherwise.
+    pub fn peek(&mut self, on: bool) {
+        self.peek = on && self.tucked;
+    }
+
+    pub fn peeking(&self) -> bool {
+        self.peek
+    }
+
+    /// Open because the user wanted it, not for an alert.
+    pub fn wanted(&self) -> bool {
+        self.expanded.is_some() && self.alert.is_none()
+    }
+
+    /// True when swiping sideways leads anywhere.
+    pub fn can_swipe(&self) -> bool {
+        let mut copy = Self { live: self.live.clone(), ready: self.ready.clone(), ..*self };
+        copy.swipe(true);
+        copy.view() != self.view()
+    }
+
     /// Moves to the next live activity, keeping the current form.
     pub fn swipe(&mut self, forward: bool) {
         if self.wide && self.expanded.is_none() {
@@ -192,6 +233,27 @@ impl State {
 
     pub fn alert_over(&mut self) {
         self.alert = None;
+    }
+}
+
+/// Tells a pointer that waits on the edge of the screen from one that is on
+/// its way to a tab there.
+#[derive(Default)]
+pub struct Edge {
+    looks: u32,
+    clicked: bool,
+}
+
+impl Edge {
+    /// Looked at a few times a second. True once, when the island is wanted.
+    pub fn look(&mut self, on: bool, pressed: bool) -> bool {
+        if !on {
+            *self = Self::default();
+            return false;
+        }
+        self.clicked |= pressed;
+        self.looks += 1;
+        self.looks == 3 && !self.clicked
     }
 }
 
@@ -363,6 +425,61 @@ mod tests {
         assert_eq!(s.view(), View::Hidden);
         s.reveal();
         assert_eq!(s.view(), View::Compact { main: Music, bubble: Some(Ai) });
+    }
+
+    #[test]
+    fn makes_way_for_apps_but_can_be_called_back() {
+        let mut s = with(&[Music]);
+        let bar = s.view();
+        assert!(s.tuck(true) && !s.tuck(true));
+        assert_eq!(s.view(), View::Hidden);
+        // Alerts still show, and it leaves again after them.
+        s.alert(Status);
+        assert!(s.view() == View::Expanded(Status) && !s.wanted());
+        s.alert_over();
+        assert_eq!(s.view(), View::Hidden);
+        s.peek(true);
+        assert_eq!(s.view(), bar);
+        s.expand(None);
+        assert!(s.view() == View::Expanded(Music) && s.wanted());
+        s.close();
+        s.peek(false);
+        assert_eq!(s.view(), View::Hidden);
+        // A shortcut works without touching the edge.
+        s.open(Music);
+        assert_eq!(s.view(), View::Expanded(Music));
+        s.close();
+        s.peek(true);
+        s.tuck(false);
+        assert!(s.view() == bar && !s.peeking());
+        s.peek(true);
+        assert!(!s.peeking());
+    }
+
+    #[test]
+    fn only_waiting_on_the_edge_calls_it() {
+        let mut e = Edge::default();
+        let mut go = |all: &[(bool, bool)]| all.iter().filter(|(on, pressed)| e.look(*on, *pressed)).count();
+        assert_eq!(go(&[(true, false); 2]), 0);
+        assert_eq!(go(&[(false, false), (true, false), (true, false)]), 0);
+        // Once, however long it stays.
+        assert_eq!(go(&[(true, false); 9]), 1);
+        // Clicked a tab, and stays there.
+        assert_eq!(go(&[(false, false), (true, false), (true, true), (true, false), (true, false)]), 0);
+    }
+
+    #[test]
+    fn swiping_needs_somewhere_to_go() {
+        let mut s = with(&[Music]);
+        assert!(!s.can_swipe());
+        s.set_live(Memory, true);
+        assert!(s.can_swipe());
+        s.expand(None);
+        assert!(s.can_swipe());
+        s.wide = true;
+        s.close();
+        // The bar already shows everything.
+        assert!(!s.can_swipe());
     }
 
     #[test]

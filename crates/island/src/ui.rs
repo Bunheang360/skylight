@@ -67,6 +67,21 @@ impl Ui {
         start(on, what, &s)
     }
 
+    /// Like `spring`, but starting with a speed, in pixels a second.
+    pub fn spring_on<T: Param<CompositionObject>>(&self, on: T, what: &str, to: f32, speed: f32) -> Result<()> {
+        let s = self.c.CreateSpringScalarAnimation()?;
+        s.SetPeriod(ms(if self.motion { PERIOD } else { 10 }))?;
+        s.SetDampingRatio(if self.motion { 0.62 } else { 1.0 })?;
+        s.SetInitialVelocity(if self.motion { speed } else { 0.0 })?;
+        s.SetFinalValue(&IReference::from(to))?;
+        start(on, what, &s)
+    }
+
+    /// Blur for a whole layer of visuals.
+    pub fn haze(&self) -> Result<CompositionEffectBrush> {
+        blur::whole(&self.blur)
+    }
+
     /// Eases a scalar to `to` over `time` milliseconds.
     pub fn ease<T: Param<CompositionObject>>(&self, on: T, what: &str, to: f32, time: u64) -> Result<()> {
         let a = self.c.CreateScalarKeyFrameAnimation()?;
@@ -127,6 +142,16 @@ impl Canvas<'_> {
         let rect = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
         let shape = D2D1_ROUNDED_RECT { rect, radiusX: h / 2.0, radiusY: h / 2.0 };
         unsafe { self.dc.FillRoundedRectangle(&shape, brush) };
+    }
+    /// Box with corners of any radius.
+    pub fn card(&self, (x, y, w, h): (f32, f32, f32, f32), radius: f32, brush: &ID2D1SolidColorBrush) {
+        let rect = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, brush) };
+    }
+    /// Its outline.
+    pub fn frame(&self, (x, y, w, h): (f32, f32, f32, f32), radius: f32, pen: f32, brush: &ID2D1SolidColorBrush) {
+        let rect = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, brush, pen, None) };
     }
     /// Straight line with round ends.
     pub fn line(&self, a: (f32, f32), b: (f32, f32), pen: f32, brush: &ID2D1SolidColorBrush) -> Result<()> {

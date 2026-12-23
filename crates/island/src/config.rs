@@ -1,9 +1,60 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
+use crate::theme::{hex, unhex, Back, Theme};
 use std::{fs, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Like the rest of the system, which may have animations switched off.
+    Windows,
+    On,
+    Off,
+}
+
+/// When the island gets out of the way by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hide {
+    Off,
+    /// While an app window is where the island is.
+    Apps,
+    /// Until it is called.
+    Always,
+}
+
+/// Where memory use appears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    Off,
+    /// Only in the open island, until memory runs low.
+    Open,
+    /// Always beside the bar as well.
+    Bar,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub theme: Theme,
+    /// Hangs from the edge of the screen instead of floating below it.
+    pub notch: bool,
+    /// Stay visible over fullscreen apps.
+    pub fullscreen: bool,
+    pub hide: Hide,
+    /// Resting on the top edge of the screen calls it back.
+    pub edge: bool,
+    /// Alerts show even while it is out of the way.
+    pub alerts: bool,
+    pub motion: Motion,
+    /// Bend and stretch when pulled, and lean towards the pointer.
+    pub stretchy: bool,
+    /// One swipe moves one card, however strong it is.
+    pub single: bool,
+    /// Say when the charger, the power mode or the battery changes.
+    pub power: bool,
+    /// Say when a Bluetooth device comes or goes.
+    pub devices: bool,
+    /// Battery level to warn at.
+    pub low: u32,
+    pub memory: Memory,
     /// Slide away when nothing is active instead of leaving an empty pill.
     pub hide_when_idle: bool,
     /// Wide bar instead of the small pill.
@@ -47,7 +98,8 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, offered: false, hooked: true, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+        Self { theme: Theme::default(), notch: false, fullscreen: false, hide: Hide::Apps, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
+            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, offered: false, hooked: true, logged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -73,7 +125,53 @@ impl Config {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
             let on = matches!(value, "yes" | "true" | "on" | "1");
+            let number = |or: u32| value.parse().unwrap_or(or);
             match key.trim() {
+                "theme" => {
+                    c.theme.back = match value {
+                        "glass" => Back::Glass,
+                        "picture" => Back::Picture,
+                        _ => Back::Solid,
+                    }
+                }
+                "theme_colour" => c.theme.tint = unhex(value).unwrap_or(c.theme.tint),
+                "theme_cover" => c.theme.cover = number(c.theme.cover),
+                "theme_blur" => c.theme.blur = number(c.theme.blur),
+                "theme_vivid" => c.theme.vivid = number(c.theme.vivid),
+                "theme_edge" => c.theme.edge = number(c.theme.edge),
+                "theme_shine" => c.theme.shine = number(c.theme.shine),
+                "theme_corners" => c.theme.round = number(c.theme.round),
+                "theme_picture" => c.theme.picture = (!value.is_empty()).then(|| value.into()),
+                "notch" => c.notch = on,
+                "show_in_fullscreen" => c.fullscreen = on,
+                "stretchy" => c.stretchy = on,
+                "swipe_moves_one" => c.single = on,
+                "auto_hide" => {
+                    c.hide = match value {
+                        "off" => Hide::Off,
+                        "always" => Hide::Always,
+                        _ => Hide::Apps,
+                    }
+                }
+                "top_edge" => c.edge = on,
+                "alerts_while_hidden" => c.alerts = on,
+                "animations" => {
+                    c.motion = match value {
+                        "on" => Motion::On,
+                        "off" => Motion::Off,
+                        _ => Motion::Windows,
+                    }
+                }
+                "power_alerts" => c.power = on,
+                "bluetooth_alerts" => c.devices = on,
+                "low_battery" => c.low = number(20).clamp(5, 50),
+                "memory" => {
+                    c.memory = match value {
+                        "off" => Memory::Off,
+                        "bar" => Memory::Bar,
+                        _ => Memory::Open,
+                    }
+                }
                 "hide_when_idle" => c.hide_when_idle = on,
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
@@ -101,13 +199,76 @@ impl Config {
                 _ => {}
             }
         }
+        c.theme = c.theme.tidy();
         c
     }
 
     fn text(&self) -> String {
         let yes = |b| if b { "yes" } else { "no" };
-        format!(
-            "# Dynamic Islet settings. Restart the app after editing.\n\
+        let t = &self.theme;
+        let looks = format!(
+            "# Dynamic Islet settings. The settings window changes all of these.\n\
+             # Restart the app after editing them here.\n\
+             # solid, glass or picture, and its colour.\n\
+             theme = {}\n\
+             theme_colour = {}\n\
+             # Percent of the colour over glass or a picture, blur in pixels, and\n\
+             # percent of colour strength, outline and light.\n\
+             theme_cover = {}\n\
+             theme_blur = {}\n\
+             theme_vivid = {}\n\
+             theme_edge = {}\n\
+             theme_shine = {}\n\
+             theme_corners = {}\n\
+             theme_picture = {}\n\
+             # Hang from the edge of the screen like a notch.\n\
+             notch = {}\n\
+             show_in_fullscreen = {}\n\
+             # Hide by itself: off, apps (while an app window is in the way) or always.\n\
+             auto_hide = {}\n\
+             # Resting on the top edge of the screen calls it back.\n\
+             top_edge = {}\n\
+             alerts_while_hidden = {}\n\
+             # windows (like the system), on or off.\n\
+             animations = {}\n\
+             # Bend when pulled and lean towards the pointer.\n\
+             stretchy = {}\n\
+             # One swipe moves one card, or several if it is long or strong.\n\
+             swipe_moves_one = {}\n\
+             # Say when charging, power mode or battery change, and at which percent it is low.\n\
+             power_alerts = {}\n\
+             low_battery = {}\n\
+             bluetooth_alerts = {}\n\
+             # Memory use: off, open (in the open island), or bar (always).\n\
+             memory = {}\n",
+            match t.back {
+                Back::Solid => "solid",
+                Back::Glass => "glass",
+                Back::Picture => "picture",
+            },
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, t.round,
+            t.picture.as_deref().unwrap_or(""),
+            yes(self.notch), yes(self.fullscreen),
+            match self.hide {
+                Hide::Off => "off",
+                Hide::Apps => "apps",
+                Hide::Always => "always",
+            },
+            yes(self.edge), yes(self.alerts),
+            match self.motion {
+                Motion::Windows => "windows",
+                Motion::On => "on",
+                Motion::Off => "off",
+            },
+            yes(self.stretchy), yes(self.single), yes(self.power), self.low, yes(self.devices),
+            match self.memory {
+                Memory::Off => "off",
+                Memory::Open => "open",
+                Memory::Bar => "bar",
+            },
+        );
+        looks + &format!(
+            "\
              hide_when_idle = {}\n\
              # Wide bar with music and AI usage, or the small pill.\n\
              wide = {}\n\
@@ -170,6 +331,19 @@ mod tests {
     #[test]
     fn survives_a_round_trip() {
         let c = Config {
+            theme: Theme { picture: Some("C:\\a b\\c.png".into()), blur: 9, back: Back::Picture, tint: [1, 2, 3], ..Default::default() },
+            notch: true,
+            fullscreen: true,
+            stretchy: false,
+            single: false,
+            hide: Hide::Always,
+            edge: false,
+            alerts: false,
+            motion: Motion::On,
+            power: false,
+            devices: false,
+            low: 15,
+            memory: Memory::Bar,
             hide_when_idle: true,
             wide: false,
             lyrics: false,
@@ -193,6 +367,12 @@ mod tests {
         };
         assert_eq!(Config::parse(&c.text()), c);
         assert_eq!(Config::parse(&Config::default().text()), Config::default());
+    }
+
+    #[test]
+    fn a_file_from_an_older_version_keeps_the_old_look() {
+        let c = Config::parse("wide = no\nlyrics = no");
+        assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), false, false));
     }
 
     #[test]

@@ -119,12 +119,18 @@ impl Faces {
         if let Some(face) = self.known.get(id) {
             return face.clone();
         }
-        let found = if id.contains('!') { packaged(id, self.side).ok() } else { None };
-        let found = found.or_else(|| path.map(|p| program(p, self.side)));
-        if let Some(face) = &found {
+        let store = if id.contains('!') { packaged(id, self.side).ok() } else { None };
+        let own = path.map(|p| program(p, self.side));
+        // The icon in the program is the one people know. What the store has
+        // is a tile, often with a small white logo on a plain colour.
+        let found = match (store, own) {
+            (Some(store), Some(own)) => Some(Face { icon: own.icon.or(store.icon), ..store }),
+            (store, own) => own.or(store),
+        };
+        if let Some(face) = found.as_ref().filter(|_| path.is_some()) {
             self.known.insert(id.into(), face.clone());
         }
-        // Not kept: the program may just not be running yet.
+        // Not kept without a path: the program may just not be running yet.
         found.unwrap_or_else(|| Face { name: plain(id), icon: None })
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod blur;
 pub mod icons;
+pub mod path;
 pub mod text;
 
 use windows::core::{Interface, Result};
@@ -90,7 +91,15 @@ impl Gpu {
     /// Surface holding a square premultiplied BGRA image.
     pub fn image(&self, pixels: &[u8], side: u32) -> Result<CompositionDrawingSurface> {
         self.surface((side as f32, side as f32), 1.0, |dc| unsafe {
-            dc.DrawBitmap(&bitmap(dc, pixels, side)?, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            dc.DrawBitmap(&bitmap(dc, pixels, (side, side))?, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            Ok(())
+        })
+    }
+
+    /// The same for an image of any shape.
+    pub fn picture(&self, pixels: &[u8], size: (u32, u32)) -> Result<CompositionDrawingSurface> {
+        self.surface((size.0 as f32, size.1 as f32), 1.0, |dc| unsafe {
+            dc.DrawBitmap(&bitmap(dc, pixels, size)?, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
             Ok(())
         })
     }
@@ -100,7 +109,7 @@ impl Gpu {
         &self, dc: &ID2D1DeviceContext, pixels: &[u8], side: u32, (x, y): (f32, f32), radius: f32,
     ) -> Result<()> {
         unsafe {
-            let brush = dc.CreateBitmapBrush(&bitmap(dc, pixels, side)?, None, None)?;
+            let brush = dc.CreateBitmapBrush(&bitmap(dc, pixels, (side, side))?, None, None)?;
             brush.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             let zoom = radius * 2.0 / side as f32;
             brush.SetTransform(&Matrix3x2 {
@@ -117,7 +126,7 @@ impl Gpu {
         &self, dc: &ID2D1DeviceContext, pixels: &[u8], side: u32, (x, y): (f32, f32), size: f32, radius: f32,
     ) -> Result<()> {
         unsafe {
-            let brush = dc.CreateBitmapBrush(&bitmap(dc, pixels, side)?, None, None)?;
+            let brush = dc.CreateBitmapBrush(&bitmap(dc, pixels, (side, side))?, None, None)?;
             brush.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             let (zoom, left, top) = (size / side as f32, x - size / 2.0, y - size / 2.0);
             brush.SetTransform(&Matrix3x2 { m11: zoom, m22: zoom, m31: left, m32: top, ..Default::default() });
@@ -133,7 +142,7 @@ impl Gpu {
     }
 }
 
-unsafe fn bitmap(dc: &ID2D1DeviceContext, pixels: &[u8], side: u32) -> Result<ID2D1Bitmap> {
+unsafe fn bitmap(dc: &ID2D1DeviceContext, pixels: &[u8], (w, h): (u32, u32)) -> Result<ID2D1Bitmap> {
     let format = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -142,9 +151,9 @@ unsafe fn bitmap(dc: &ID2D1DeviceContext, pixels: &[u8], side: u32) -> Result<ID
         dpiX: 96.0,
         dpiY: 96.0,
     };
-    let size = D2D_SIZE_U { width: side, height: side };
+    let size = D2D_SIZE_U { width: w, height: h };
     unsafe {
         dc.cast::<ID2D1RenderTarget>()?
-            .CreateBitmap(size, Some(pixels.as_ptr().cast()), side * 4, &format)
+            .CreateBitmap(size, Some(pixels.as_ptr().cast()), w * 4, &format)
     }
 }

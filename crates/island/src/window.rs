@@ -1,18 +1,36 @@
 //! Two windows: a click-through one for pixels and an invisible one for input
 //! that always matches the island, so nothing around it blocks the desktop.
 
-use windows::core::{w, Result, PCWSTR};
+use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Canvas in DIPs. Large enough for the biggest view plus spring overshoot.
 pub const CANVAS: (f32, f32) = (820.0, 400.0);
+/// Air above the island when it floats. A notch has none.
 const TOP: f32 = 8.0;
 /// Sent by the shell when a fullscreen app opens or closes.
 pub const WM_SHELL: u32 = WM_USER + 1;
+
+/// Sent by a second start of the program, which means the user looks for it.
+pub const WM_AGAIN: u32 = WM_APP + 1;
+
+/// Asks the island that already runs to open its settings.
+pub fn call_running() {
+    unsafe {
+        let Ok(window) = FindWindowW(w!("IsletInput"), None) else { return };
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        // Only the program the user just started may bring a window to the front.
+        let _ = AllowSetForegroundWindow(pid);
+        let _ = PostMessageW(Some(window), WM_AGAIN, WPARAM(0), LPARAM(0));
+    }
+}
 
 /// Tallest an island may get: down to the taskbar, with some air.
 pub fn tallest(scale: f32) -> f32 {
@@ -30,6 +48,8 @@ pub struct Windows {
     pub scale: f32,
     /// Height of the canvas now, in DIPs. Grows only for a tall view.
     pub room: f32,
+    /// Hangs from the edge of the screen.
+    notch: bool,
 }
 
 impl Windows {
@@ -61,12 +81,36 @@ impl Windows {
             // Alpha 1 is invisible but still receives the mouse.
             SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
 
-            let me = Self { visual, input, scale: GetDpiForWindow(visual) as f32 / 96.0, room: CANVAS.1 };
+            let me = Self { visual, input, scale: GetDpiForWindow(visual) as f32 / 96.0, room: CANVAS.1, notch: false };
             me.join();
             me.place()?;
             me.show(true);
             Ok(me)
         }
+    }
+
+    pub fn top(&self) -> f32 {
+        if self.notch { 0.0 } else { TOP }
+    }
+
+    /// Changes between floating and hanging from the edge.
+    pub fn hang(&mut self, notch: bool) -> Result<()> {
+        self.notch = notch;
+        self.place()
+    }
+
+    /// Part of the canvas in pixels on the screen, `height` in DIPs.
+    pub fn on_screen(&self, left: f32, width: f32, height: f32) -> RECT {
+        let (x, y) = (self.origin() + self.px(left), self.px(self.top()));
+        RECT { left: x, top: y, right: x + self.px(width), bottom: y + self.px(height) }
+    }
+
+    /// True while an app window covers part of `area`.
+    pub fn covered(&self, area: RECT) -> bool {
+        let mut look = Look { area, found: false };
+        // Stops early once something is found, which is reported as an error.
+        let _ = unsafe { EnumWindows(Some(in_the_way), LPARAM(&mut look as *mut Look as isize)) };
+        look.found
     }
 
     /// Joins as an app bar that reserves no space, only to hear about
@@ -94,16 +138,20 @@ impl Windows {
         let (w, h) = (self.px(CANVAS.0), self.px(self.room));
         unsafe {
             SetWindowPos(
-                self.visual, Some(HWND_TOPMOST), self.origin(), self.px(TOP), w, h, SWP_NOACTIVATE,
+                self.visual, Some(HWND_TOPMOST), self.origin(), self.px(self.top()), w, h, SWP_NOACTIVATE,
             )
         }
     }
 
     /// Covers `width` x `height` DIPs starting at canvas x `left`.
-    pub fn fit_input(&self, left: f32, width: f32, height: f32) -> Result<()> {
+    /// With `edge` also the air above it.
+    pub fn fit_input(&self, left: f32, width: f32, height: f32, edge: bool) -> Result<()> {
         // A hidden island leaves a thin strip on the screen edge to find it by.
-        let (top, height) =
-            if height > 0.0 { (self.px(TOP), self.px(height)) } else { (0, 2) };
+        let (top, height) = match (height > 0.0, edge) {
+            (false, _) => (0, 2),
+            (true, true) => (0, self.px(self.top() + height)),
+            (true, false) => (self.px(self.top()), self.px(height)),
+        };
         unsafe {
             SetWindowPos(
                 self.input, Some(HWND_TOPMOST),
@@ -125,6 +173,22 @@ impl Windows {
         }
     }
 
+    /// Lets every click through to what is below, or takes them again.
+    pub fn listen(&self, on: bool) {
+        unsafe {
+            if IsWindowVisible(self.input).as_bool() != on {
+                let _ = ShowWindow(self.input, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+        }
+    }
+
+    /// True while the user works in a window of this app.
+    pub fn in_front(&self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        pid == unsafe { GetCurrentProcessId() }
+    }
+
     fn origin(&self) -> i32 {
         (unsafe { GetSystemMetrics(SM_CXSCREEN) } - self.px(CANVAS.0)) / 2
     }
@@ -140,6 +204,65 @@ impl Drop for Windows {
     }
 }
 
+struct Look {
+    area: RECT,
+    found: bool,
+}
+
+/// Looks for a normal app window over the island, whichever is in front.
+unsafe extern "system" fn in_the_way(h: HWND, look: LPARAM) -> BOOL {
+    unsafe {
+        let look = &mut *(look.0 as *mut Look);
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return BOOL(1);
+        }
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let aside = WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        // The settings window shows what the island looks like, so it stays.
+        if style & aside.0 != 0 || pid == GetCurrentProcessId() {
+            return BOOL(1);
+        }
+        // Without the invisible edges Windows adds for resizing.
+        let mut r = RECT::default();
+        let size = size_of::<RECT>() as u32;
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut r as *mut RECT).cast(), size).is_err() {
+            return BOOL(1);
+        }
+        if !meets(&r, &look.area) {
+            return BOOL(1);
+        }
+        // Apps that sleep in the background keep a window nobody sees.
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
+        let mut name = [0u16; 64];
+        let len = GetClassNameW(h, &mut name) as usize;
+        let desktop = matches!(String::from_utf16_lossy(&name[..len]).as_str(), "Progman" | "WorkerW");
+        look.found = cloaked == 0 && !desktop;
+        BOOL(!look.found as i32)
+    }
+}
+
+fn meets(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
 unsafe extern "system" fn pass_through(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_that_only_touch_are_not_in_the_way() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let island = r(700, 8, 1200, 45);
+        assert!(meets(&r(0, 0, 1920, 1040), &island));
+        assert!(meets(&r(1100, 40, 1300, 300), &island));
+        assert!(!meets(&r(0, 45, 1920, 1040), &island));
+        assert!(!meets(&r(1200, 0, 1920, 1040), &island));
+    }
 }

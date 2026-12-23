@@ -2,12 +2,17 @@
 
 pub mod ai;
 pub mod apps;
+pub mod behind;
+pub mod bluetooth;
 pub mod calls;
 pub mod levels;
 pub mod lyrics;
 pub mod media;
+pub mod memory;
 pub mod mixer;
 pub mod notices;
+pub mod picture;
+pub mod power;
 pub mod run;
 pub mod voice;
 pub mod volume;
@@ -37,6 +42,16 @@ pub enum Event {
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,
+    /// A Bluetooth device came or went, or told its battery level.
+    Device(bluetooth::Device),
+    /// The system's number for the power mode now in effect.
+    PowerMode(i32),
+    /// Apps that use most memory.
+    Memory(Vec<memory::App>),
+    /// A picture for the background was chosen, or why that failed.
+    Picture(std::result::Result<Box<picture::Picture>, String>),
+    /// The screen behind the island changed.
+    Behind(Box<behind::Shot>),
 }
 
 static OUT: OnceLock<(Sender<Event>, isize)> = OnceLock::new();

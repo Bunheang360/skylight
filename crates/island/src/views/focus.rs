@@ -115,6 +115,12 @@ impl Focus {
         Ok(me)
     }
 
+    /// New lengths in minutes. A round that runs keeps its end.
+    pub fn lengths(&mut self, ui: &Ui, work: u32, rest: u32) -> Result<()> {
+        (self.clock.work, self.clock.rest) = (work as i64 * 60, rest as i64 * 60);
+        self.draw(ui)
+    }
+
     pub fn live(&self) -> bool {
         self.clock.state != State::Ready
     }
@@ -194,8 +200,10 @@ impl Activity for Focus {
     }
 
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, _: f32) -> Result<bool> {
+        let mut hit = false;
         if what == Pointer::Down {
             let near = [(PLAY_X, 25.0), (SKIP_X, 21.0), (STOP_X, 21.0)].into_iter().find(|b| (x - b.0).abs() <= 24.0);
+            hit = near.is_some();
             if let Some((middle, radius)) = near {
                 self.ripple.press(ui, (left(W) + middle, TALL / 2.0), radius)?;
             }
@@ -210,7 +218,8 @@ impl Activity for Focus {
                 self.stop(ui)?;
             }
         }
-        Ok(true)
+        // Everywhere else it can be dragged.
+        Ok(hit)
     }
 
     fn open(&self) {}

@@ -21,11 +21,42 @@ Keep the folder: `uninstall.ps1` in it removes the island again, including anyth
 | Do this | To |
 |---|---|
 | Hover | Open it. Move away to close |
-| Two fingers up, or wheel up, while over it | Hide it |
+| Two fingers up, or wheel up, while over it | Close it. Again hides it |
 | Touch the top edge of the screen where it was | Bring it back |
-| Scroll sideways | Switch activity |
+| Scroll sideways, or drag it, while it is open | Switch activity, back and forth |
 | Click the song title | Go to the app that is playing |
-| Right-click | Settings and quit |
+| Click the gear beside the open island, or open the app again from the Start menu | All settings |
+| Right-click | Quick settings, all settings, and quit |
+
+The island hides while an app window is where it sits, such as a maximized browser, and
+clicks go to the app. To call it back, rest the pointer on the middle of the top edge for a moment, or
+press Ctrl+Alt+I. Under Island in the settings you can turn this off, keep it hidden
+always, use only the shortcut, or silence alerts while it is hidden.
+
+## Look
+
+Open the island and click the gear beside it. Everything you change shows on the island at once.
+
+- **Themes:** plain colours, three kinds of glass, or your own picture. Each has its own
+  colour, blur, tint, outline, light and corners to adjust.
+- **Style:** a floating island, or a notch joined to the edge of the screen.
+- **Movement:** it stretches when you pull it and springs back. One swipe moves one card, or
+  several if you choose so. If animations are switched
+  off in Windows, turn them on here for the island only.
+
+Glass blurs what is behind the island. To see that without seeing itself, the island is
+left out of screenshots and screen sharing while a glass theme is on.
+
+## Alerts
+
+A short alert shows when you plug in or unplug, when the battery is low, when energy saver
+or the power mode changes, and when a Bluetooth device connects or leaves, with its
+battery level if it tells one.
+
+## Memory
+
+Swipe to it in the open island for the total and the four largest apps. It shows as a small
+ring beside the bar only when memory runs low, or always if you prefer. Click it for the task manager.
 
 ## Lyrics
 
@@ -71,7 +102,7 @@ arguments can hold secrets.
 ## Focus timer
 
 Right-click to start it: 25 minutes of work, then a 5 minute break, and
-round again. It can pause your music during breaks.
+round again. Settings can change both lengths, and pause your music during breaks.
 
 ## Shortcuts
 
@@ -81,9 +112,8 @@ round again. It can pause your music during breaks.
 | Ctrl+Alt+M | Show the next player |
 | Ctrl+Alt+P | Play or pause |
 
-Change them, and the timer lengths, in `%APPDATA%\Dynamic Islet\settings.txt`, then
-restart the island. Settings can turn shortcuts off, and says when
-another app already uses one.
+Change them under "Shortcuts" in settings, which also says when another app already
+uses one.
 
 ## Calls
 
@@ -104,7 +134,7 @@ look as described above.
 
 ## Notifications
 
-Nothing is shown until you pick apps under "Notifications" in
+Nothing from other apps is shown until you pick them under "Alerts" in
 settings. The system may still show its own banner as well.
 
 ## Privacy
@@ -118,6 +148,9 @@ The voice chat app tells the island who is in your channel and who is talking. T
 never saved, and the island does not hear or record the call. Pictures come from the
 chat service. The sign-in is kept encrypted for your Windows account until you turn
 this off or uninstall.
+
+For glass, the island looks at the part of the screen behind it. That picture is blurred, kept
+in memory only, and replaced many times a second.
 
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in settings. Titles from a web
