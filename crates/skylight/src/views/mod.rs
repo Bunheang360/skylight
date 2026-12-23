@@ -5,6 +5,7 @@ pub mod ai;
 pub mod call;
 pub mod draft;
 pub mod focus;
+pub mod guide;
 pub mod lyrics;
 pub mod mascot;
 pub mod memory;

@@ -222,7 +222,7 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             with(|a| a.wheel(if shift { -delta } else { delta }, shift || m == WM_MOUSEHWHEEL))
         }
         WM_APP => with(App::drain),
-        window::WM_AGAIN => with(App::open_settings),
+        window::WM_AGAIN => with(|a| a.open_settings(Page::Look)),
         WM_HOTKEY => with(|a| a.key(w.0)),
         WM_RBUTTONUP => with(App::settings),
         WM_TIMER => with(|a| a.timer(w.0)),
@@ -289,7 +289,11 @@ unsafe extern "system" fn adjust_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             with(|a| a.adjust(|s, _| Ok(s.key(w.0 as u32))))
         }
         WM_CLOSE => with(App::close_settings),
-        WM_ACTIVATE if w.0 & 0xffff == 0 => {
+        WM_ACTIVATE if w.0 & 0xffff != 0 => {
+            let _ = with(App::returned);
+            return unsafe { DefWindowProcW(h, m, w, l) };
+        }
+        WM_ACTIVATE => {
             // Another window takes the keys now, so stop waiting for them.
             with(|a| a.adjust(|s, _| Ok(if s.listens() { s.key(VK_ESCAPE.0 as u32) } else { None })));
             return unsafe { DefWindowProcW(h, m, w, l) };

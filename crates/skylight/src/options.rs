@@ -2,7 +2,9 @@
 //! happens when something is changed.
 
 use super::*;
+use crate::guide::Step;
 use crate::settings::Item;
+use crate::sources::voice::BACK;
 use crate::sources::picture::{self, Picture};
 use crate::theme::{from_hsv, to_hsv, Back, BLUR, COVER, LIGHT, PRESETS, ROUND, VIVID};
 use crate::render::text::Text;
@@ -21,48 +23,46 @@ fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
 }
 
+/// Brings up the chat app, where the question appears.
+fn show_chat() {
+    let all = sources::calls::running();
+    let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
+    launch::focus_process(&pids);
+}
+
 /// Where one app is set up on the developer site.
 fn app_page(id: &str) -> String {
     format!("{}/{id}/oauth2", sources::voice::DEVELOPERS)
 }
 
-/// The Calls page. Most people only need the switch. Whom the built-in app
-/// does not let in is taken through making one of their own, a step at a time.
-fn talk_rows(chat: &str, calls: bool, on: bool, own: Option<&str>, steps: bool, trouble: Option<String>) -> Vec<Row> {
-    let note = trouble.unwrap_or(if on {
-        "On. Shows who is talking".into()
-    } else {
-        format!("Turn on, then approve it in {chat}")
-    });
-    let mut rows = vec![
-        switch("Show calls", calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into()),
-        switch(chat, on, Pick::Voice).note(note),
-    ];
-    let told = |label: &str, end, note: String| Row { label: label.into(), note, end, pick: None };
-    if on {
-        if own.is_some() {
-            let remove = Row::new(&format!("Your own {chat} app"), End::Word("Remove"), Pick::RemoveApp);
-            rows.push(remove.note("Signs out and goes back to the built-in one".into()));
-        }
-    } else if !steps && own.is_none() {
-        let help = Row::new("Trouble connecting?", End::More, Pick::Help);
-        rows.push(help.note(format!("If {chat} refuses your account")));
-    } else if let Some(id) = own {
-        rows.push(told(&format!("1. Make a {chat} app"), End::Word("Done"), String::new()));
-        let page = Row::new("2. Paste its ID", End::Word("Done"), Pick::AppPage);
-        rows.push(page.note("Click to check: redirect http://127.0.0.1, Public Client on".into()));
-        let link = Row::new("3. Connect", End::Word("Connect"), Pick::Voice);
-        rows.push(link.note(format!("Then approve it in {chat}")));
-        let back = Row::new("Use the built-in app instead", End::Word("Remove"), Pick::RemoveApp);
-        rows.push(back.note(format!("Forgets the ID {id}")));
-    } else {
-        let make = Row::new(&format!("1. Make a {chat} app"), End::Word("Open"), Pick::CreateApp);
-        rows.push(make.note("Create it, then copy its Application ID".into()));
-        let paste = Row::new("2. Paste its ID", End::Word("Paste"), Pick::PasteApp);
-        rows.push(paste.note("Then add redirect http://127.0.0.1, turn on Public Client, save".into()));
-        rows.push(told("3. Connect", End::Nothing, "After steps 1 and 2".into()));
+/// The Calls page: the switch and the chat app, or one step of the guide.
+fn talk_items(calls: bool, own: bool, stage: &Stage, step: Option<Step>, gone: bool, warn: Option<String>) -> Vec<Item> {
+    if let Some(step) = step.filter(|_| *stage != Stage::On) {
+        return vec![Item::Guide(Box::new(guide::shown(step, gone, stage, warn)))];
     }
-    rows
+    let chat = sources::voice::name();
+    let (note, button) = stage.say();
+    let note = match stage {
+        Stage::Offer => "See who is talking, and mute yourself from the island".into(),
+        Stage::On => "Connected. The island shows who is talking".into(),
+        _ => note,
+    };
+    let good = match stage {
+        Stage::On => Some(true),
+        Stage::Trouble(_) => Some(false),
+        _ => None,
+    };
+    let mut items = vec![
+        Item::Head(""),
+        Item::Row(switch("Show calls", calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into())),
+        Item::Head("Who is talking"),
+        Item::Link { label: chat.clone(), note, good, button },
+    ];
+    if own {
+        let remove = Row::new(&format!("Your own {chat} app"), End::Word("Remove"), Pick::RemoveApp);
+        items.push(Item::Row(remove.note("Goes back to the one that comes with Skylight".into())));
+    }
+    items
 }
 
 impl App {
@@ -111,8 +111,24 @@ impl App {
             }
             Page::Notices => {
                 let apps = self.notices.choices();
-                let mut rows: Vec<Row> =
-                    apps.into_iter().map(|(app, on)| Row::new(&app, End::Switch(on), Pick::App(app.clone()))).collect();
+                let mut rows = vec![];
+                for (app, on) in apps {
+                    let row = Row::new(&app, End::Switch(on), Pick::App(app.clone()));
+                    if !notices::chat(&app) {
+                        rows.push(row);
+                        continue;
+                    }
+                    let note = match (on, cfg!(windows)) {
+                        (true, true) => "Needs \u{201c}Use Windows notifications\u{201d} on in its own settings",
+                        _ => "Shows who wrote, never what they wrote",
+                    };
+                    rows.push(row.note(note.into()));
+                    #[cfg(windows)]
+                    if on {
+                        let hide = Row::new(&format!("Hide the {app} pop-up"), End::More, Pick::Popups);
+                        rows.push(hide.note(format!("Click {app} there, then turn off notification banners")));
+                    }
+                }
                 if rows.is_empty() {
                     let label = if cfg!(target_os = "macos") {
                         "macOS keeps them to itself".into()
@@ -123,10 +139,11 @@ impl App {
                 }
                 rows
             }
-            Page::Talk => {
-                let own = (!c.discord_app.is_empty()).then_some(c.discord_app.as_str());
-                talk_rows(&sources::voice::name(), c.calls, sources::voice::linked(), own, self.steps, trouble)
-            }
+            // In the window it looks different.
+            Page::Talk => vec![
+                switch("Show calls", c.calls, Pick::Calls),
+                Row::new(&sources::voice::name(), End::More, Pick::Chat).note(self.stage().say().0),
+            ],
             _ => vec![],
         }
     }
@@ -305,6 +322,9 @@ impl App {
                 items.push(Item::Row(Row { label: "Version".into(), note: String::new(), end: version, pick: None }));
                 items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
+            Page::Talk => {
+                return talk_items(c.calls, !c.discord_app.is_empty(), &self.stage(), self.step, self.gone, trouble);
+            }
             _ => items.extend(self.rows(page, trouble).into_iter().map(Item::Row)),
         }
         items
@@ -325,7 +345,96 @@ impl App {
         }
     }
 
-    pub(super) fn open_settings(&mut self) -> Result<()> {
+    /// How connecting the chat app is going.
+    pub(super) fn stage(&self) -> Stage {
+        if sources::voice::linked() && guide::pretended().is_none() {
+            Stage::On
+        } else if self.waiting {
+            Stage::Waiting
+        } else {
+            self.trouble.clone().map_or(Stage::Offer, Stage::Trouble)
+        }
+    }
+
+    /// Connecting the chat app worked or did not, or it was disconnected.
+    pub(super) fn linked(&mut self, trouble: Option<Trouble>) -> Result<()> {
+        let on = sources::voice::linked();
+        // Signing out of another app says so too, while this one is asked.
+        let asked = (on || trouble.is_some()) && std::mem::take(&mut self.waiting);
+        self.trouble = trouble;
+        let page = self.settings.as_ref().map(|s| s.page);
+        if on {
+            self.step = None;
+        } else if let Some(step) = self.trouble.as_ref().and_then(Trouble::step).filter(|_| page == Some(Page::Talk)) {
+            self.go(Some(step));
+        }
+        self.follow_link()?;
+        if self.state.view() == View::Expanded(Kind::Menu) && self.views.menu.as_ref().is_some_and(|m| m.page == Page::Talk) {
+            self.fill_menu(Page::Talk, None)?;
+        }
+        self.fill_settings(Some(Page::Talk), None)?;
+        // Otherwise nobody would see why nothing happens.
+        if asked && self.trouble.is_some() && page.is_none() && self.views.call.as_ref().is_some_and(Call::offers) {
+            return self.alert(Kind::Call);
+        }
+        self.refresh()
+    }
+
+    /// Brings the call card up to date with how connecting is going.
+    fn follow_link(&mut self) -> Result<()> {
+        let stage = self.stage();
+        if let Some(call) = &mut self.views.call {
+            call.follow(&self.ui, stage)?;
+            self.shown = None;
+        }
+        Ok(())
+    }
+
+    fn go(&mut self, step: Option<Step>) {
+        if step != self.step {
+            (self.step, self.gone) = (step, false);
+        }
+    }
+
+    /// Uses a copied ID of the user's own app.
+    fn adopt(&mut self, id: String) {
+        // A sign-in belongs to the app that made it.
+        if let Some(chat) = &self.chat {
+            chat.unlink();
+        }
+        self.config.discord_app = id;
+        self.trouble = None;
+        self.go(Some(Step::Allow));
+    }
+
+    /// The user is back at the window, maybe from the website.
+    pub(super) fn returned(&mut self) -> Result<()> {
+        let at = self.settings.as_ref().and_then(Settings::step);
+        if at == Some(Step::Make) && self.gone {
+            self.go(Some(Step::Copy));
+        }
+        if at.is_none() || self.step != Some(Step::Copy) {
+            return Ok(());
+        }
+        // Not the one that is in use, which may be here because it is wrong.
+        let copied = window::clipboard(self.windows.input).and_then(|text| discord_id(&text));
+        let before = self.config.clone();
+        if let Some(id) = copied.filter(|id| *id != before.discord_app) {
+            self.adopt(id);
+            self.follow(&before)?;
+            let _ = self.config.save();
+            self.follow_link()?;
+        }
+        if self.step == at {
+            return Ok(());
+        }
+        if let Some(settings) = &mut self.settings {
+            settings.turning();
+        }
+        self.fill_settings(Some(Page::Talk), None)
+    }
+
+    pub(super) fn open_settings(&mut self, page: Page) -> Result<()> {
         match &self.settings {
             Some(s) => s.front(),
             None => self.settings = Some(Settings::open(&self.ui, os::settings_proc())?),
@@ -335,7 +444,7 @@ impl App {
         self.state.reveal();
         self.state.quiet = false;
         self.look()?;
-        self.turn(Page::Look, None)
+        self.turn(page, None)
     }
 
     pub(super) fn close_settings(&mut self) -> Result<()> {
@@ -361,7 +470,8 @@ impl App {
         let c = &mut self.config;
         match pick {
             Pick::Page(to) => page = to,
-            Pick::Window => return self.open_settings(),
+            Pick::Window => return self.open_settings(Page::Look),
+            Pick::Chat => return self.open_settings(Page::Talk),
             Pick::Theme(i) => {
                 c.theme.apply(i);
                 self.hsv = to_hsv(c.theme.tint);
@@ -495,31 +605,33 @@ impl App {
             }
             Pick::Voice => {
                 if let Some(chat) = &self.chat {
-                    if sources::voice::linked() {
+                    self.trouble = guide::pretended();
+                    if sources::voice::linked() && self.trouble.is_none() {
                         chat.unlink();
-                    } else {
+                    } else if self.trouble.is_none() {
                         chat.link();
-                        trouble = Some(format!("Now approve it in {}", sources::voice::name()));
-                        // That is where the question appears.
-                        let all = sources::calls::running();
-                        let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
-                        launch::focus_process(&pids);
+                        self.waiting = true;
+                        show_chat();
                     }
                 }
             }
+            Pick::ShowChat => show_chat(),
+            Pick::Guide(step) => {
+                self.go(Some(step));
+                // What went wrong was with a step that is behind now.
+                if window && self.trouble.as_ref().and_then(Trouble::step).is_some_and(|s| s != step) {
+                    self.trouble = None;
+                }
+                if !window {
+                    return self.open_settings(Page::Talk);
+                }
+            }
+            Pick::Unguide => self.go(None),
             Pick::PasteApp => {
                 let copied = window::clipboard(self.windows.input);
                 match copied.and_then(|text| discord_id(&text)) {
-                    Some(id) => {
-                        // Where the redirect and Public Client are set.
-                        launch::web(&app_page(&id));
-                        // A sign-in belongs to the app that made it.
-                        if let Some(chat) = &self.chat {
-                            chat.unlink();
-                        }
-                        c.discord_app = id;
-                    }
-                    None => trouble = Some("Copy the Application ID, then click Paste".into()),
+                    Some(id) => self.adopt(id),
+                    None => trouble = Some("No ID copied yet. Click Copy under Application ID first".into()),
                 }
             }
             Pick::RemoveApp => {
@@ -527,11 +639,22 @@ impl App {
                     chat.unlink();
                 }
                 c.discord_app.clear();
-                self.steps = false;
+                (self.waiting, self.trouble) = (false, None);
             }
-            Pick::CreateApp => launch::web(&format!("{}?new_application=true", sources::voice::DEVELOPERS)),
-            Pick::AppPage => launch::web(&app_page(&c.discord_app)),
-            Pick::Help => self.steps = true,
+            Pick::CreateApp => {
+                self.gone = true;
+                launch::web(&format!("{}?new_application=true", sources::voice::DEVELOPERS));
+            }
+            Pick::Site => launch::web(sources::voice::DEVELOPERS),
+            Pick::AppPage => {
+                self.gone = true;
+                window::copy(self.windows.input, BACK);
+                launch::web(&app_page(&c.discord_app));
+            }
+            Pick::Popups => {
+                #[cfg(windows)]
+                launch::settings(launch::Place::Notifications);
+            }
             Pick::Start => {
                 c.startup = !autostart::enabled();
                 autostart::set(c.startup);
@@ -543,6 +666,7 @@ impl App {
         if let_go || (save && self.config != before) {
             let _ = self.config.save();
         }
+        self.follow_link()?;
         if window {
             self.turn(page, trouble)?;
         } else {
@@ -690,19 +814,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discord_asks_for_one_step_at_a_time() {
-        let page = |on, own, steps| talk_rows("Discord", true, on, own, steps, None);
-        let labels = |rows: &[Row]| rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
-        // At first only the switch, and where to turn if it does not work.
-        assert_eq!(labels(&page(false, None, false)), ["Show calls", "Discord", "Trouble connecting?"]);
-        assert_eq!(labels(&page(true, None, true)), ["Show calls", "Discord"]);
-        let steps = page(false, None, true);
-        assert_eq!(labels(&steps)[2..], ["1. Make a Discord app", "2. Paste its ID", "3. Connect"]);
-        assert!(steps[4].pick.is_none(), "there is nothing to connect with yet");
-        // With an ID pasted the first two are done, whatever led here.
-        let ready = page(false, Some("123456789012345678"), false);
-        assert!(matches!(ready[2].end, End::Word("Done")) && matches!(ready[3].end, End::Word("Done")));
-        assert!(matches!(ready[4].pick, Some(Pick::Voice)));
+    fn the_calls_page_asks_for_one_thing_at_a_time() {
+        let links = |items: &[Item]| items.iter().filter(|i| matches!(i, Item::Link { .. })).count();
+        let page = talk_items(true, false, &Stage::Offer, None, false, None);
+        assert_eq!((page.len(), links(&page)), (4, 1));
+        // A step has the page to itself.
+        let trouble = Stage::Trouble(sources::voice::Trouble::NotLetIn);
+        assert!(matches!(&talk_items(true, false, &trouble, Some(Step::Make), false, None)[..], [Item::Guide(_)]));
+        // Once connected there is nothing left to guide to.
+        let on = talk_items(true, true, &Stage::On, Some(Step::Approve), true, None);
+        assert!(links(&on) == 1 && matches!(&on[4], Item::Row(r) if r.pick == Some(Pick::RemoveApp)));
     }
 
     #[test]

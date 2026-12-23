@@ -386,6 +386,13 @@ extern "C-unwind" fn resigned(_: &AnyObject, _: Sel, note: &AnyObject) {
     post(hwnd(id), message, WPARAM(0), LPARAM(0));
 }
 
+extern "C-unwind" fn became(_: &AnyObject, _: Sel, note: &AnyObject) {
+    let window: Option<Object> = unsafe { msg_send![note, object] };
+    if let Some((id, true)) = window.and_then(|w| owner(&w)) {
+        post(hwnd(id), WM_ACTIVATE, WPARAM(1), LPARAM(0));
+    }
+}
+
 extern "C-unwind" fn reopen(_: &AnyObject, _: Sel, _: &AnyObject, _: Bool) -> Bool {
     if let Some(message) = REOPEN.get() {
         send_to_input(*message, WPARAM(0), LPARAM(0));
@@ -408,6 +415,7 @@ fn delegate() -> Object {
     let class = class_of(&CLASS, c"SkylightDelegate", class!(NSObject), |b| unsafe {
         b.add_method(sel!(windowShouldClose:), should_close as extern "C-unwind" fn(_, _, _) -> _);
         b.add_method(sel!(windowDidResignKey:), resigned as extern "C-unwind" fn(_, _, _));
+        b.add_method(sel!(windowDidBecomeKey:), became as extern "C-unwind" fn(_, _, _));
         b.add_method(
             sel!(applicationShouldHandleReopen:hasVisibleWindows:),
             reopen as extern "C-unwind" fn(_, _, _, _) -> _,
@@ -952,6 +960,17 @@ pub fn clipboard() -> Option<String> {
         let kind = NSString::from_str("public.utf8-plain-text");
         let text: Option<Retained<NSString>> = msg_send![&*board, stringForType: &*kind];
         text.map(|t| t.to_string())
+    }
+}
+
+/// Puts text on the clipboard.
+pub fn copy(text: &str) {
+    unsafe {
+        let board: Object = msg_send![class!(NSPasteboard), generalPasteboard];
+        let kind = NSString::from_str("public.utf8-plain-text");
+        let text = NSString::from_str(text);
+        let _: isize = msg_send![&*board, clearContents];
+        let _: Bool = msg_send![&*board, setString: &*text, forType: &*kind];
     }
 }
 

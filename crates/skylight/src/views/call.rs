@@ -1,7 +1,9 @@
 //! An app that is using the microphone: how long, mute, and its volume.
 
 use super::parts::{tinted, Slider};
+use super::menu::Pick;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::guide::Stage;
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -10,14 +12,15 @@ use crate::sources::ai::now;
 use crate::sources::apps::{app, stem};
 use crate::sources::calls::{Call as Data, Mic};
 use crate::sources::mixer::{sounds, Sound};
-use crate::sources::voice::{self, Remote};
+use crate::sources::voice;
 use crate::ui::{Layer, Ui};
 use windows::core::Result;
 
 const PAD: f32 = 22.0;
 const TALL: f32 = 138.0;
-/// Connect button, below the rest, while the chat app is not connected.
-const LINK: (f32, f32, f32, f32) = (PAD, 132.0, W - PAD * 2.0, 38.0);
+/// Row below the rest, while the chat app is not connected.
+const LINK_Y: f32 = 132.0;
+const LINK_H: f32 = 38.0;
 const OFFER: f32 = 188.0;
 const COMPACT: f32 = 204.0;
 pub const ICON: f32 = 42.0;
@@ -31,6 +34,7 @@ type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
 const BLUE: Rgb = (0.04, 0.52, 1.0);
 const RED: Rgb = (1.0, 0.27, 0.23);
+pub const AMBER: Rgb = (1.0, 0.7, 0.2);
 
 pub struct Call {
     data: Data,
@@ -42,20 +46,23 @@ pub struct Call {
     pill: Layer,
     bubble: Layer,
     loud: Slider,
-    remote: Option<Remote>,
     /// The app can tell who is talking, but is not connected.
     offer: bool,
     /// How connecting is going.
-    note: Option<String>,
+    stage: Stage,
+    /// Width of the button for it, and whether it was pressed.
+    wide: f32,
+    pick: Option<Pick>,
 }
 
 impl Call {
-    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, data: Data, remote: Option<Remote>) -> Result<Self> {
-        let me = Self {
+    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, data: Data, stage: Stage) -> Result<Self> {
+        let mut me = Self {
             mic: Mic::of(&data.path),
-            offer: remote.is_some() && voice::is(&data.path) && !voice::linked(),
-            remote,
-            note: None,
+            offer: voice::is(&data.path) && stage != Stage::On,
+            stage: Stage::On,
+            wide: 0.0,
+            pick: None,
             data,
             sound: None,
             grab: false,
@@ -74,6 +81,7 @@ impl Call {
         me.loud.root.SetOpacity(0.0)?;
         put.InsertAtTop(&me.loud.root)?;
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
+        me.follow(ui, stage)?;
         Ok(me)
     }
 
@@ -89,11 +97,24 @@ impl Call {
         self.offer
     }
 
-    /// Connecting worked, or did not for this reason.
-    pub fn linked(&mut self, ui: &Ui, trouble: Option<String>) -> Result<()> {
-        self.offer &= !voice::linked();
-        self.note = trouble;
+    /// Connecting went on, worked, or did not.
+    pub fn follow(&mut self, ui: &Ui, stage: Stage) -> Result<()> {
+        if stage == self.stage {
+            return Ok(());
+        }
+        self.offer = voice::is(&self.data.path) && stage != Stage::On;
+        self.stage = stage;
+        self.wide = ui.text.width(&self.stage.say().1.text, style(14.0, 640.0, Align::Center))? + 34.0;
         self.draw(ui)
+    }
+
+    /// What was pressed since the last call.
+    pub fn take(&mut self) -> Option<Pick> {
+        self.pick.take()
+    }
+
+    fn link(&self) -> (f32, f32, f32, f32) {
+        (W - PAD - self.wide, LINK_Y, self.wide, LINK_H)
     }
 
     /// False once the app is gone.
@@ -145,12 +166,18 @@ impl Call {
                     c.text.draw(c.dc, word, style(15.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)?;
                 }
                 if self.offer {
-                    let text = match &self.note {
-                        Some(note) => note.clone(),
-                        None => format!("Connect {} to see who is talking", voice::name()),
-                    };
-                    c.pill(LINK, &if self.note.is_some() { c.white(0.16)? } else { c.color(BLUE, 1.0)? });
-                    c.text.draw(c.dc, &text, style(14.5, 620.0, Align::Center), LINK, &c.white(1.0)?)?;
+                    let (text, button) = self.stage.say();
+                    let mut x = PAD;
+                    if self.stage.trouble().is_some() {
+                        c.disc((x + 9.0, LINK_Y + LINK_H / 2.0), 9.0, &c.color(AMBER, 1.0)?);
+                        tinted(c, &icons::ALERT, (x + 9.0, LINK_Y + LINK_H / 2.0), 15.0, (0.0, 0.0, 0.0), 1.0)?;
+                        x += 26.0;
+                    }
+                    let area = self.link();
+                    let room = area.0 - x - 10.0;
+                    c.text.draw(c.dc, &text, style(14.0, 540.0, Align::Left), (x, LINK_Y, room, LINK_H), &c.white(0.85)?)?;
+                    c.pill(area, &if button.main { c.color(BLUE, 1.0)? } else { c.white(0.16)? });
+                    c.text.draw(c.dc, &button.text, style(14.0, 640.0, Align::Center), area, &c.white(1.0)?)?;
                 }
                 if self.sound.is_some() {
                     tinted(c, &icons::SPEAKER, (LOUD_X - 18.0, LOUD_Y), 20.0, (1.0, 1.0, 1.0), 0.6)?;
@@ -193,15 +220,10 @@ impl Activity for Call {
             if self.grab {
                 self.loud.hold(ui, true)?;
             }
-            let (bx, by, bw, bh) = LINK;
-            if self.offer && (bx..=bx + bw).contains(&x) && (by..=by + bh).contains(&y) {
-                if let Some(remote) = &self.remote {
-                    remote.link();
-                    self.note = Some(format!("Now approve it in {}", voice::name()));
-                    // That is where the question appears.
-                    launch::focus_process(&self.data.pids);
-                }
-                self.draw(ui)?;
+            if self.offer && (LINK_Y..=LINK_Y + LINK_H).contains(&y) {
+                // Beside the button nothing happens, not even a jump elsewhere.
+                let (bx, _, bw, _) = self.link();
+                self.pick = (bx..=bx + bw).contains(&x).then(|| self.stage.say().1.pick);
                 return Ok(true);
             }
             let (bx, by, bw, bh) = MUTE;

@@ -9,6 +9,8 @@ use std::sync::Arc;
 #[cfg_attr(target_os = "linux", path = "../linux/sources/apps.rs")]
 mod sys;
 pub use sys::exe;
+#[cfg(windows)]
+pub use sys::{icon, opener};
 #[cfg(target_os = "linux")]
 pub use sys::{entries, entry, picture};
 

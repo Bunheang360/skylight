@@ -191,7 +191,7 @@ impl App {
     pub(super) fn desktop(&mut self, news: Desktop) -> Result<()> {
         match news {
             Desktop::Key(id) => self.key(id),
-            Desktop::Again => self.open_settings(),
+            Desktop::Again => self.open_settings(crate::views::menu::Page::Look),
             Desktop::Power => self.powered(),
         }
     }
@@ -569,6 +569,7 @@ impl Loop {
                     Ok(if s.listens() { s.key(number) } else { None })
                 }))
             }
+            Event::FocusIn(e) if e.event == window && e.mode == NotifyMode::NORMAL => with(App::returned),
             // Another window takes the keys now, so stop waiting for them.
             Event::FocusOut(e) if e.event == window && e.mode == NotifyMode::NORMAL => {
                 with(|a| a.adjust(|s: &mut Settings, _| Ok(if s.listens() { s.key(ESCAPE) } else { None })))
