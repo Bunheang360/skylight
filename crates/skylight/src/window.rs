@@ -32,6 +32,40 @@ pub fn call_running() {
     }
 }
 
+/// Text on the clipboard.
+pub fn clipboard(owner: HWND) -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(owner: *mut c_void) -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalLock(block: *mut c_void) -> *const u16;
+        fn GlobalUnlock(block: *mut c_void) -> i32;
+        fn GlobalSize(block: *mut c_void) -> usize;
+    }
+    const UNICODE_TEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(owner.0) == 0 {
+            return None;
+        }
+        let block = GetClipboardData(UNICODE_TEXT);
+        let start = if block.is_null() { std::ptr::null() } else { GlobalLock(block) };
+        let text = (!start.is_null()).then(|| {
+            // The block may lack the zero that should end it.
+            let all = std::slice::from_raw_parts(start, GlobalSize(block) / 2);
+            let text = String::from_utf16_lossy(all.split(|c| *c == 0).next().unwrap_or(&[]));
+            GlobalUnlock(block);
+            text
+        });
+        CloseClipboard();
+        text
+    }
+}
+
 /// Tallest an island may get: down to the taskbar, with some air.
 pub fn tallest(scale: f32) -> f32 {
     let mut area = RECT::default();

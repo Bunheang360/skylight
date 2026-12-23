@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod call;
+pub mod draft;
 pub mod focus;
 pub mod lyrics;
 pub mod mascot;

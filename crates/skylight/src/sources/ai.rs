@@ -1,10 +1,11 @@
 //! AI coding tools: how much of each limit is used, and what they are doing.
-//! One tool reports through hooks and a named pipe. The other keeps a local
-//! log that is read from the end. No account tokens are touched.
+//! Two tools report through hooks and a named pipe. The other keeps a local
+//! log that is read from the end, and uses the hooks only for its questions.
+//! No account tokens are touched.
 
 use super::apps::{exe, stem};
 use super::{post, Event};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock};
 use std::thread::Thread;
 use std::collections::{HashMap, HashSet};
@@ -20,9 +21,11 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Pipes::*;
 
-/// Home folders of the two tools. Labels on screen come from these.
+/// Home folders of the tools. Labels on screen come from these.
 pub const HOOKED: &str = ".claude";
 pub const LOGGED: &str = ".codex";
+pub const AGENT: &str = ".gemini/antigravity";
+pub const TOOLS: [&str; 3] = [HOOKED, LOGGED, AGENT];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Limit {
@@ -72,18 +75,57 @@ pub struct Activity {
     pub mark: Option<String>,
 }
 
-/// A tool call that waits for the user. Dropping it leaves the decision to
-/// the tool's own prompt.
+/// Something a tool wants to know. Dropping it leaves the decision to the
+/// tool's own prompt.
 pub struct Ask {
+    pub from: usize,
     pub session: String,
     pub folder: String,
     pub pids: Vec<u32>,
-    pub tool: String,
-    pub detail: String,
-    /// False when `detail` is only the beginning.
-    pub whole: bool,
+    pub want: Want,
     pub mark: Option<String>,
     line: Line,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Want {
+    /// To use a tool, or to start on a plan. `whole` is false when `detail` is
+    /// only the beginning.
+    Leave { tool: String, detail: String, whole: bool, plan: bool },
+    Choice(Vec<Question>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub header: String,
+    /// Label and explanation.
+    pub options: Vec<(String, String)>,
+    pub many: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub picks: Vec<usize>,
+    pub text: String,
+}
+
+/// A finished session that waits a while for what the user writes back.
+pub struct Desk {
+    pub from: usize,
+    pub session: String,
+    pub pids: Vec<u32>,
+    line: Line,
+}
+
+impl Desk {
+    pub fn send(self, text: &str) {
+        self.line.say(text.into());
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.line.waiting()
+    }
 }
 
 /// Connection to a waiting hook.
@@ -96,22 +138,70 @@ impl Drop for Line {
     }
 }
 
-impl Ask {
-    pub fn answer(self, allow: bool) {
-        let line = self.line;
+impl Line {
+    fn say(self, text: String) {
         // The other side reads at its own pace.
         std::thread::spawn(move || unsafe {
-            let line = line;
-            let text: &[u8] = if allow { b"allow" } else { b"deny" };
-            let _ = WriteFile(line.0, Some(text), None, None);
+            let line = self;
+            let _ = WriteFile(line.0, Some(text.as_bytes()), None, None);
             let _ = FlushFileBuffers(line.0);
         });
     }
 
     /// True while the hook still waits.
-    pub fn waiting(&self) -> bool {
-        unsafe { PeekNamedPipe(self.line.0, None, 0, None, None, None) }.is_ok()
+    fn waiting(&self) -> bool {
+        unsafe { PeekNamedPipe(self.0, None, 0, None, None, None) }.is_ok()
     }
+}
+
+impl Ask {
+    /// One that nobody waits for.
+    #[cfg(test)]
+    pub fn sample(want: Want) -> Self {
+        let line = Line(HANDLE::default());
+        Self { from: 0, session: "s".into(), folder: "site".into(), pids: vec![], want, mark: None, line }
+    }
+
+    pub fn answer(self, allow: bool) {
+        self.line.say(if allow { "allow" } else { "deny" }.into());
+    }
+
+    pub fn choose(self, answers: &[Answer]) {
+        let all: Vec<Value> = answers.iter().map(|a| json!({ "picks": a.picks, "text": a.text })).collect();
+        self.line.say(Value::Array(all).to_string());
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.line.waiting()
+    }
+}
+
+/// The program of the tool that keeps logs, among the processes of a session.
+/// It takes messages for its sessions.
+pub fn program(pids: &[u32]) -> Option<String> {
+    pids.iter().filter_map(|p| exe(*p)).find(|path| {
+        // Its desktop app has the same name, but only opens a window.
+        stem(path) == LOGGED.trim_start_matches('.')
+            && !Path::new(path).parent().is_some_and(|dir| dir.join("resources").is_dir())
+    })
+}
+
+/// Leaves a message for a session of that tool, and tells how it went.
+pub fn queue(program: String, session: String, text: String) {
+    use std::os::windows::process::CommandExt;
+    std::thread::spawn(move || {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let done = std::process::Command::new(program)
+            .args(["queue", "--thread", &session, "--resume", &format!("--message={text}")])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if !done.is_ok_and(|s| s.success()) {
+            post(Event::Unsent(session, text));
+        }
+    });
 }
 
 #[derive(Debug, PartialEq)]
@@ -122,7 +212,8 @@ pub enum Update {
 
 /// Name of a tool, from its home folder.
 pub fn name(tool: &str) -> String {
-    let mut letters = tool.trim_start_matches('.').chars();
+    let last = tool.rsplit('/').next().unwrap_or(tool);
+    let mut letters = last.trim_start_matches('.').chars();
     letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
@@ -162,7 +253,7 @@ pub fn follow(on: bool) {
 
 /// Shows the hooked tool's last known limits until it reports new ones.
 pub fn recall() {
-    if let Some(update) = restore().filter(|_| crate::connect::connected()) {
+    if let Some(update) = restore().filter(|_| crate::connect::connected(0)) {
         post(Event::Ai(0, update));
     }
 }
@@ -196,7 +287,8 @@ fn pipe(first: bool) -> Option<HANDLE> {
             w!(r"\\.\pipe\skylight"),
             if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX },
             PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            32, 256, 4096, 0, Some(&access),
+            // Finished sessions keep theirs for a while.
+            PIPE_UNLIMITED_INSTANCES, 256, 4096, 0, Some(&access),
         );
         LocalFree(Some(HLOCAL(rules.0)));
         (!pipe.is_invalid()).then_some(pipe)
@@ -239,26 +331,53 @@ fn listen() {
             let _ = fs::write(store(), &text);
             saved.clone_from(&text);
         }
-        let ask = if v["kind"] == "ask" { question(&v, &update, line) } else { None };
-        post(Event::Ai(0, update));
-        if let Some(ask) = ask {
-            post(Event::Ask(Box::new(ask)));
+        let from = v["from"].as_u64().map_or(0, |f| f as usize);
+        if from >= TOOLS.len() {
+            continue;
+        }
+        let more = match v["kind"].as_str() {
+            Some("ask") => question(&v, from, &update, line).map(|ask| Event::Ask(Box::new(ask))),
+            Some("reply") => desk(from, &update, line).map(Event::Desk),
+            _ => None,
+        };
+        post(Event::Ai(from, update));
+        if let Some(more) = more {
+            post(more);
         }
     }
 }
 
-fn question(v: &Value, update: &Update, line: Line) -> Option<Ask> {
+fn desk(from: usize, update: &Update, line: Line) -> Option<Desk> {
+    let Update::Activity(a) = update else { return None };
+    Some(Desk { from, session: a.session.clone(), pids: a.pids.clone(), line })
+}
+
+fn question(v: &Value, from: usize, update: &Update, line: Line) -> Option<Ask> {
     let Update::Activity(a) = update else { return None };
     Some(Ask {
+        from,
         session: a.session.clone(),
         folder: a.folder.clone(),
         pids: a.pids.clone(),
-        tool: visible(v["tool"].as_str()?),
-        detail: visible(v["detail"].as_str()?),
-        whole: v["whole"] == true,
+        want: want(v)?,
         mark: a.mark.clone(),
         line,
     })
+}
+
+fn want(v: &Value) -> Option<Want> {
+    let text = |v: &Value| v.as_str().map(visible);
+    let Some(all) = v["questions"].as_array() else {
+        return Some(Want::Leave {
+            tool: text(&v["tool"])?, detail: text(&v["detail"])?, whole: v["whole"] == true, plan: v["plan"] == true,
+        });
+    };
+    let all: Option<Vec<Question>> = all.iter().map(|q| {
+        let options: Option<Vec<_>> = q["options"].as_array()?.iter().map(|o| Some((text(&o[0])?, text(&o[1])?))).collect();
+        Some(Question { text: text(&q["text"])?, header: text(&q["header"])?, options: options?, many: q["many"] == true })
+    }).collect();
+    // More options than fit on the island are for the tool's own prompt.
+    all.filter(|a| !a.is_empty() && a.iter().all(|q| q.options.len() <= 6)).map(Want::Choice)
 }
 
 /// Shows characters that could hide or reorder text as a plain mark.
@@ -282,7 +401,7 @@ fn message(v: &Value, now: i64) -> Option<Update> {
         return (limits.short.is_some() || limits.week.is_some()).then_some(Update::Limits(limits));
     }
     let pids = v["pids"].as_array()?.iter().filter_map(|p| Some(p.as_u64()? as u32)).collect();
-    let (pids, owner) = lineage(pids, HOOKED);
+    let (pids, owner) = lineage(pids, TOOLS[v["from"].as_u64().map_or(0, |f| f as usize).min(TOOLS.len() - 1)]);
     Some(Update::Activity(Activity {
         session: v["session"].as_str()?.into(),
         phase: match v["phase"].as_str()? {
@@ -304,7 +423,12 @@ fn message(v: &Value, now: i64) -> Option<Update> {
 fn lineage(mut pids: Vec<u32>, tool: &str) -> (Vec<u32>, Option<u32>) {
     let name = |p: &u32| exe(*p).map(|e| stem(&e)).unwrap_or_default();
     pids.retain(|p| name(p) != "explorer");
-    let owner = pids.iter().copied().find(|p| [tool.trim_start_matches('.'), "node"].contains(&name(p).as_str()));
+    let tool = tool.rsplit('/').next().unwrap_or(tool).trim_start_matches('.');
+    // One comes in several editions, whose names begin the same.
+    let owner = pids.iter().copied().find(|p| {
+        let name = name(p);
+        name == "node" || !tool.is_empty() && (name == tool || name.strip_prefix(tool).is_some_and(|rest| rest.starts_with(' ')))
+    });
     (pids, owner)
 }
 
@@ -387,7 +511,7 @@ fn watch(root: &Path) {
             let pids = running(LOGGED.trim_start_matches('.'));
             let (pids, owner) = lineage(pids, LOGGED);
             post(Event::Ai(1, Update::Activity(Activity {
-                session: path.to_string_lossy().into(),
+                session: thread(&path),
                 // What finished before we started is not news.
                 phase: if first && phase == Phase::Done { Phase::Idle } else { phase },
                 folder: folder(&path).unwrap_or_default(),
@@ -507,6 +631,13 @@ fn scan(text: &str, at: i64) -> Found {
     Found { limits, phase, reply }
 }
 
+/// The session's own id, which ends the name of its log.
+fn thread(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let id = name.len().checked_sub(36).and_then(|from| name.get(from..));
+    id.map_or_else(|| name.to_string(), Into::into)
+}
+
 /// Project folder name from the log's first line.
 fn folder(path: &Path) -> Option<String> {
     let mut head = vec![];
@@ -578,5 +709,27 @@ mod tests {
         let v = serde_json::json!({ "kind": "phase", "phase": "waiting", "session": "s", "folder": "site", "pids": [4, 5] });
         let Some(Update::Activity(a)) = message(&v, 0) else { panic!() };
         assert_eq!((a.phase, a.folder.as_str(), a.pids), (Phase::Waiting, "site", vec![4, 5]));
+    }
+
+    #[test]
+    fn logs_and_hooks_agree_on_the_session() {
+        let id = "01a29f31-85e5-7871-a708-af07caa18139";
+        assert_eq!(thread(Path::new(&format!("C:/x/rollout-2026-12-23T02-19-12-{id}.jsonl"))), id);
+        assert_eq!(thread(Path::new("C:/x/odd.jsonl")), "odd");
+    }
+
+    #[test]
+    fn questions_parse_and_hide_nothing() {
+        let q = |n: usize| json!({ "questions": [{ "text": "Which\u{202e}?", "header": "Kind", "many": true, "options": vec![json!(["Red", "warm"]); n] }] });
+        let Some(Want::Choice(all)) = want(&q(2)) else { panic!() };
+        assert_eq!((all[0].text.as_str(), all[0].options.len(), all[0].many), ("Which\u{25a1}?", 2, true));
+        assert_eq!(want(&q(7)), None);
+        let leave = json!({ "tool": "Bash", "detail": "ls", "whole": true });
+        assert_eq!(want(&leave), Some(Want::Leave { tool: "Bash".into(), detail: "ls".into(), whole: true, plan: false }));
+    }
+
+    #[test]
+    fn names_come_from_the_folders() {
+        assert!(TOOLS.iter().all(|t| name(t).chars().all(char::is_alphabetic) && name(t).starts_with(char::is_uppercase)));
     }
 }

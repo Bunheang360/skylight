@@ -37,8 +37,9 @@ impl App {
             ],
             Page::Ai => {
                 let tools = [
-                    (ai::HOOKED, connect::available(), connect::connected()),
+                    (ai::HOOKED, connect::available(0), connect::connected(0)),
                     (ai::LOGGED, ai::logged(), c.logged),
+                    (ai::AGENT, connect::available(2), connect::connected(2)),
                 ];
                 let mut rows = vec![];
                 for (i, (tool, found, on)) in tools.into_iter().enumerate() {
@@ -46,10 +47,13 @@ impl App {
                     let note = match (found, on, heard) {
                         (false, ..) => "Not found on this PC",
                         (_, false, _) => "Off",
+                        // It runs nothing of others until the user agrees.
+                        (_, true, _) if i == 1 => "On. To answer it here, type /hooks in it and trust Skylight",
+                        (_, true, false) if i == 2 => "On. Appears after your next message",
                         (_, true, false) => "On. Appears after your next message in a terminal",
                         (_, true, true) => "On",
                     };
-                    let note = trouble.clone().filter(|_| i == 0).unwrap_or(note.into());
+                    let note = trouble.clone().filter(|t| t.contains(&ai::name(tool))).unwrap_or(note.into());
                     let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
                     row.pick = row.pick.filter(|_| found);
                     rows.push(row);
@@ -387,16 +391,19 @@ impl App {
                 self.notices.allow(c.notify.clone());
             }
             Pick::Tool(i) => {
-                let on = if i == 0 { !connect::connected() } else { !c.logged };
-                if i == 0 {
-                    trouble = connect::set(on).err().map(|e| format!("Nothing was changed: {e}"));
-                    if trouble.is_none() {
-                        c.hooked = on;
+                let on = if i == 1 { !c.logged } else { !connect::connected(i) };
+                let failed = connect::set(i, on).err();
+                trouble = failed.map(|e| format!("{} was not changed: {e}", ai::name(ai::TOOLS[i])));
+                if trouble.is_none() {
+                    match i {
+                        0 => c.hooked = on,
+                        1 => c.logged = on,
+                        _ => c.agent = on,
                     }
-                    ai::recall();
-                } else {
-                    c.logged = on;
-                    ai::follow(on);
+                    if i == 0 {
+                        ai::recall();
+                    }
+                    ai::follow(c.logged);
                 }
                 if let Some(view) = self.views.ai.as_mut().filter(|_| !on && trouble.is_none()) {
                     view.disconnect(&self.ui, i)?;

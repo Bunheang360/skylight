@@ -4,7 +4,7 @@ $to = Join-Path $env:LOCALAPPDATA 'Skylight'
 $exe = Join-Path $to 'skylight.exe'
 Get-Process skylight -ErrorAction SilentlyContinue | Stop-Process
 Start-Sleep -Milliseconds 500
-# Takes our entries out of the AI tool's settings, and ends the voice chat sign-in.
+# Takes our entries out of the AI tools' settings, and ends the voice chat sign-in.
 if (Test-Path $exe) { Start-Process $exe '--disconnect' -Wait }
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' Skylight -ErrorAction SilentlyContinue
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Skylight.lnk') -ErrorAction SilentlyContinue
