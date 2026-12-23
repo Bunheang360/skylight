@@ -238,6 +238,8 @@ pub fn run() -> Result<()> {
             }
         }
         ai::follow(a.config.logged);
+        // Starting up leaves a lot behind.
+        a.start(Timer::Trim, Duration::from_secs(8));
     });
     ai::start();
     unsafe {
@@ -1083,7 +1085,6 @@ impl App {
         } else {
             self.start(Timer::Rest, REST);
         }
-        self.start(Timer::Trim, Duration::from_secs(3));
         self.refresh()
     }
 
@@ -1383,6 +1384,7 @@ impl App {
                 self.make_room(CANVAS.1)?;
             }
             self.ui.gpu.trim();
+            self.save_memory();
         } else if id == Timer::Tick as usize {
             self.stop(Timer::Tick);
             if let Some(m) = &mut self.views.music {
@@ -1427,6 +1429,10 @@ impl App {
             self.main.rest()?;
             self.bubble.rest()?;
         } else if id == Timer::Look as usize {
+            // Drawing takes about 4 MB that stay until they are handed back.
+            if !matches!(self.state.view(), View::Expanded(_)) && self.ui.gpu.drew() {
+                self.start(Timer::Trim, Duration::from_secs(3));
+            }
             self.look()?;
         } else if id == Timer::Memory as usize {
             self.measure()?;
@@ -1452,8 +1458,18 @@ impl App {
             }
             self.sync_ai();
             self.refresh()?;
+            if id == Timer::Minute as usize {
+                self.save_memory();
+            }
         }
         Ok(())
+    }
+
+    /// Not while something is open, which is about to be used.
+    fn save_memory(&self) {
+        if self.settings.is_none() && !matches!(self.state.view(), View::Expanded(_)) {
+            crate::thrift::rest();
+        }
     }
 
     fn alert(&mut self, kind: Kind) -> Result<()> {

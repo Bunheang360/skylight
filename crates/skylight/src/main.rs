@@ -12,6 +12,7 @@ mod settings;
 mod shape;
 mod sources;
 mod theme;
+mod thrift;
 mod ui;
 mod views;
 mod window;

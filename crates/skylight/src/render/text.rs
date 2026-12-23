@@ -45,12 +45,15 @@ impl Text {
             let factory: IDWriteFactory6 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let loader = factory.CreateInMemoryFontFileLoader()?;
             factory.RegisterFontFileLoader(&loader)?;
-            let load = |bytes: &[u8]| -> Result<IDWriteFontCollection> {
+            // The fonts are part of the program. Naming an owner says that they
+            // stay, or each would be copied.
+            let owner: windows::core::IUnknown = factory.cast()?;
+            let load = |bytes: &'static [u8]| -> Result<IDWriteFontCollection> {
                 let file = loader.CreateInMemoryFontFileReference(
                     &factory,
                     bytes.as_ptr().cast(),
                     bytes.len() as u32,
-                    None::<&windows::core::IUnknown>,
+                    &owner,
                 )?;
                 let set = factory.CreateFontSetBuilder()?;
                 set.cast::<IDWriteFontSetBuilder1>()?.AddFontFile(&file)?;
