@@ -10,14 +10,8 @@ use crate::shape::Under;
 use crate::views::menu::{End, Pick, Row, Slide, Which};
 use crate::{autostart, keys};
 
-/// Fonts that come with Windows and suit small sizes. Inter is built in, so it has no name here.
-const FONTS: [(&str, Option<&str>); 5] = [
-    ("Inter", None),
-    ("Segoe UI", Some("Segoe UI Variable")),
-    ("Bahnschrift", Some("Bahnschrift")),
-    ("Georgia", Some("Georgia")),
-    ("Consolas", Some("Consolas")),
-];
+use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
+
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
@@ -188,9 +182,9 @@ impl App {
                 items.push(on("Show over fullscreen apps", c.fullscreen, Pick::Fullscreen, "Such as games and videos"));
                 items.push(on("Hide when nothing is active", c.hide_when_idle, Pick::Idle, ""));
                 items.push(Item::Head("Movement"));
-                let note = if animations_on() { "" } else { "Animations are switched off in Windows" };
+                let note = if os::animations_on() { "" } else { UNANIMATED };
                 items.push(Item::Choice {
-                    label: "Animations", note: note.into(), options: vec!["Like Windows", "On", "Off"],
+                    label: "Animations", note: note.into(), options: vec![LIKE_SYSTEM, "On", "Off"],
                     at: MOTIONS.iter().position(|m| *m == c.motion), what: Which::Animations,
                 });
                 items.push(Item::Choice {
@@ -228,8 +222,10 @@ impl App {
                 }
             }
             Page::General => {
-                items.push(on("Start with Windows", autostart::enabled(), Pick::Start, ""));
+                items.push(on(STARTUP, autostart::enabled(), Pick::Start, ""));
+                #[cfg(windows)]
                 let glass = if t.back == Back::Glass { "Glass always does this, or it would see itself" } else { "" };
+                #[cfg(windows)]
                 items.push(on("Hide from screenshots and sharing", c.private, Pick::Private, glass));
                 items.push(Item::Choice {
                     label: "Font", note: String::new(), options: FONTS.iter().map(|f| f.0).collect(),
@@ -263,7 +259,7 @@ impl App {
     pub(super) fn open_settings(&mut self) -> Result<()> {
         match &self.settings {
             Some(s) => s.front(),
-            None => self.settings = Some(Settings::open(&self.ui, Some(settings_proc))?),
+            None => self.settings = Some(Settings::open(&self.ui, os::settings_proc())?),
         }
         self.state.close();
         self.state.peek(false);
@@ -273,7 +269,7 @@ impl App {
         self.turn(Page::Look, None)
     }
 
-    fn close_settings(&mut self) -> Result<()> {
+    pub(super) fn close_settings(&mut self) -> Result<()> {
         if self.settings.as_ref().is_some_and(Settings::listens) {
             self.set_keys();
         }
@@ -449,7 +445,7 @@ impl App {
                 c.startup = !autostart::enabled();
                 autostart::set(c.startup);
             }
-            Pick::Quit => unsafe { PostQuitMessage(0) },
+            Pick::Quit => os::quit(),
         }
         self.follow(&before)?;
         // Leaves edits made in the file alone unless something changed here.
@@ -563,7 +559,7 @@ impl App {
     }
 
     /// Passes something on to the window, and does what it asks for.
-    fn adjust(&mut self, f: impl FnOnce(&mut Settings, &Ui) -> Result<Option<Pick>>) -> Result<()> {
+    pub(super) fn adjust(&mut self, f: impl FnOnce(&mut Settings, &Ui) -> Result<Option<Pick>>) -> Result<()> {
         let Some(settings) = &mut self.settings else { return Ok(()) };
         match f(settings, &self.ui)? {
             Some(pick) => self.picked(pick, true),
@@ -581,52 +577,6 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
         Slide::Rich => (h, to, lit),
         _ => (h, s, to * LIGHT),
     }
-}
-
-unsafe extern "system" fn settings_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let spot = |a: &App| (l.0 as i16 as f32 / a.ui.scale, (l.0 >> 16) as i16 as f32 / a.ui.scale);
-    let done = match m {
-        WM_MOUSEMOVE => with(|a| {
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0,
-            };
-            unsafe { TrackMouseEvent(&mut track)? };
-            let (x, y) = spot(a);
-            a.adjust(|s, ui| s.moved(ui, x, y))
-        }),
-        WM_LBUTTONDOWN => {
-            unsafe { SetCapture(h) };
-            with(|a| {
-                let (x, y) = spot(a);
-                a.adjust(|s, _| Ok(s.down(x, y)))
-            })
-        }
-        WM_LBUTTONUP => {
-            let done = with(|a| {
-                let x = spot(a).0;
-                a.adjust(|s, _| Ok(s.up(x)))
-            });
-            let _ = unsafe { ReleaseCapture() };
-            done
-        }
-        WM_MOUSELEAVE => with(|a| a.adjust(|s, ui| s.left(ui).map(|_| None))),
-        WM_MOUSEWHEEL => with(|a| a.adjust(|s, ui| s.wheel(ui, (w.0 >> 16) as i16 as f32).map(|_| None))),
-        WM_KEYDOWN | WM_SYSKEYDOWN if with(|a| a.settings.as_ref().is_some_and(Settings::listens)) == Some(true) => {
-            with(|a| a.adjust(|s, _| Ok(s.key(w.0 as u32))))
-        }
-        WM_CLOSE => with(App::close_settings),
-        WM_ACTIVATE if w.0 & 0xffff == 0 => {
-            // Another window takes the keys now, so stop waiting for them.
-            with(|a| a.adjust(|s, _| Ok(if s.listens() { s.key(VK_ESCAPE.0 as u32) } else { None })));
-            return unsafe { DefWindowProcW(h, m, w, l) };
-        }
-        _ => return unsafe { DefWindowProcW(h, m, w, l) },
-    };
-    if let Some(Err(_e)) = done {
-        #[cfg(debug_assertions)]
-        eprintln!("{_e:?}");
-    }
-    LRESULT(0)
 }
 
 #[cfg(test)]

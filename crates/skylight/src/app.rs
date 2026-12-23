@@ -26,20 +26,14 @@ use crate::{connect, launch};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, Result, BOOL};
-use windows::System::DispatcherQueueController;
-use windows::Win32::Foundation::*;
-use windows::Win32::System::Registry::*;
-use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-use windows::Win32::System::WinRT::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush, Compositor};
+use windows::core::Result;
+use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
 #[path = "options.rs"]
 mod options;
+#[cfg_attr(windows, path = "windows/app.rs")]
+#[cfg_attr(not(windows), path = "linux/app.rs")]
+mod os;
 
 /// Argument that lets a new process wait for the old one.
 pub const AGAIN: &str = "--again";
@@ -115,7 +109,7 @@ pub struct App {
     chat: Option<sources::voice::Remote>,
     hover: bool,
     /// The keyboard is ours, and the window that had it before.
-    keys: Option<HWND>,
+    keys: Option<os::Before>,
     pressed: bool,
     /// The current press already did something, so its release must not.
     spent: bool,
@@ -164,8 +158,8 @@ pub struct App {
     geared: bool,
     /// The pointer is on it.
     lit: bool,
-    _target: DesktopWindowTarget,
-    _queue: DispatcherQueueController,
+    #[cfg_attr(windows, allow(dead_code))]
+    host: os::Host,
 }
 
 /// Every activity the app knows, separate from `App` so views and drawing
@@ -242,15 +236,9 @@ pub fn run() -> Result<()> {
         a.start(Timer::Trim, Duration::from_secs(8));
     });
     ai::start();
-    unsafe {
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    let done = os::listen();
     APP.set(None);
-    Ok(())
+    done
 }
 
 /// Canvas left, right and bottom.
@@ -261,31 +249,12 @@ fn cover(old: Area, new: Area) -> Area {
     (old.0.min(new.0), old.1.max(new.1), old.2.max(new.2))
 }
 
-fn pointer() -> Option<(i32, i32)> {
-    let mut p = POINT::default();
-    unsafe { GetCursorPos(&mut p) }.ok()?;
-    Some((p.x, p.y))
-}
-
 impl App {
     fn new() -> Result<Self> {
-        let queue = unsafe {
-            CreateDispatcherQueueController(DispatcherQueueOptions {
-                dwSize: size_of::<DispatcherQueueOptions>() as u32,
-                threadType: DQTYPE_THREAD_CURRENT,
-                apartmentType: DQTAT_COM_STA,
-            })?
-        };
         let config = Config::load();
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
-        let windows = Windows::create(Some(input_proc))?;
-        let compositor = Compositor::new()?;
-        let target = unsafe {
-            compositor
-                .cast::<ICompositorDesktopInterop>()?
-                .CreateDesktopWindowTarget(windows.visual, true)?
-        };
+        let (windows, compositor, host) = os::open()?;
         let ui = Ui::new(compositor, windows.scale, moves(&config), config.font.as_deref())?;
         let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
         screen.SetStretch(CompositionStretch::Fill)?;
@@ -298,11 +267,11 @@ impl App {
         // The bubble waits behind the main pill and slides out from under it.
         root.Children()?.InsertAtTop(&bubble.root)?;
         root.Children()?.InsertAtTop(&main.root)?;
-        target.SetRoot(&root)?;
+        host.show(&root)?;
         let gear = ui.layer((PILL, PILL), |c| icon(c, &icons::GEAR, (PILL / 2.0, PILL / 2.0), 22.0, 0.85))?;
         bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
         Ok(Self {
-            events: sources::connect(windows.input),
+            events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             chat: sources::voice::start((26.0 * windows.scale) as u32).ok(),
             levels: Levels::start(),
@@ -342,8 +311,7 @@ impl App {
             gear,
             geared: false,
             lit: false,
-            _target: target,
-            _queue: queue,
+            host,
         })
     }
 
@@ -556,6 +524,8 @@ impl App {
                         view.list(&self.ui, apps)?;
                     }
                 }
+                #[cfg(not(windows))]
+                Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
                 Event::Behind(shot) => {
                     self.screen.SetSurface(&self.ui.gpu.picture(&shot.pixels, shot.size)?)?;
@@ -642,23 +612,6 @@ impl App {
 
     fn typing(&self) -> bool {
         self.views.ai.as_ref().is_some_and(Ai::typing)
-    }
-
-    /// Takes the keyboard while the user writes, and gives it back after.
-    fn follow_keys(&mut self) {
-        let typing = self.typing();
-        unsafe {
-            if typing && self.keys.is_none() {
-                self.keys = Some(GetForegroundWindow());
-                let _ = SetForegroundWindow(self.windows.input);
-                let _ = SetFocus(Some(self.windows.input));
-            } else if !typing {
-                // Not if the user has gone elsewhere by now.
-                if let Some(before) = self.keys.take().filter(|_| GetForegroundWindow() == self.windows.input) {
-                    let _ = SetForegroundWindow(before);
-                }
-            }
-        }
     }
 
     fn typed(&mut self, unit: u16) -> Result<()> {
@@ -940,9 +893,9 @@ impl App {
     /// Shows the bar when the pointer waits on the edge of the screen.
     fn called(&mut self) -> Result<()> {
         // Asked for even when not needed, as it tells about clicks since then.
-        let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } != 0;
+        let pressed = os::clicked();
         let zone = self.windows.on_screen(left(CALL), CALL, 1.0);
-        let on = pointer().is_some_and(|(x, y)| y <= 1 && (zone.left..zone.right).contains(&x));
+        let on = os::pointer().is_some_and(|(x, y)| y <= 1 && (zone.left..zone.right).contains(&x));
         if !self.edge.look(on && self.config.edge && self.gone(), pressed) {
             return Ok(());
         }
@@ -1102,20 +1055,12 @@ impl App {
             // Everything is drawn for one scale, so begin afresh.
             if let Ok(exe) = std::env::current_exe() {
                 if std::process::Command::new(exe).arg(AGAIN).spawn().is_ok() {
-                    unsafe { PostQuitMessage(0) };
+                    os::quit();
                 }
             }
             return Ok(());
         }
         self.refresh()
-    }
-
-    fn start(&self, timer: Timer, after: Duration) {
-        unsafe { SetTimer(Some(self.windows.input), timer as usize, after.as_millis() as u32, None) };
-    }
-
-    fn stop(&self, timer: Timer) {
-        let _ = unsafe { KillTimer(Some(self.windows.input), timer as usize) };
     }
 
     /// Activity at input-window x (in DIPs) while closed.
@@ -1146,7 +1091,7 @@ impl App {
             // Opens when let go, unless it is dragged first.
             self.stop(Timer::Open);
             self.spent = false;
-            self.press = pointer();
+            self.press = os::pointer();
             return Ok(());
         }
         if self.on_gear(x, y) {
@@ -1160,7 +1105,7 @@ impl App {
         }
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
-        self.press = pointer().filter(|_| !self.spent);
+        self.press = os::pointer().filter(|_| !self.spent);
         self.focus_changed();
         if let Some(pick) = self.views.menu.as_mut().and_then(Menu::take) {
             return self.picked(pick, false);
@@ -1173,7 +1118,7 @@ impl App {
     }
 
     fn moved(&mut self, x: f32, y: f32) -> Result<()> {
-        if let (Some(from), Some(at)) = (self.press, pointer()) {
+        if let (Some(from), Some(at)) = (self.press, os::pointer()) {
             let by = |a: i32, b: i32| (a - b) as f32 / self.ui.scale;
             self.pull.drag((by(from.0, at.0), by(from.1, at.1)), Instant::now());
             return if self.pull.pulling() { self.give(24) } else { Ok(()) };
@@ -1184,7 +1129,7 @@ impl App {
             self.offer(Pointer::Move, x, y)?;
         }
         // Closing brings the bar back under a pointer that did not move.
-        let at = pointer();
+        let at = os::pointer();
         if self.parked.is_some_and(|p| Some(p) == at) {
             return Ok(());
         }
@@ -1195,13 +1140,7 @@ impl App {
         }
         if !self.hover {
             self.hover = true;
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.windows.input,
-                dwHoverTime: 0,
-            };
-            unsafe { TrackMouseEvent(&mut track)? };
+            os::watch_leave(&self.windows)?;
             self.stop(Timer::Close);
             // Over an app it may only be in passing.
             self.start(Timer::Open, if self.state.peeking() { LINGER } else { OPEN });
@@ -1269,7 +1208,7 @@ impl App {
         }
         if matches!(self.state.view(), View::Expanded(_)) {
             self.state.close();
-            self.parked = pointer();
+            self.parked = os::pointer();
             // Over an app the bar does not stay without the pointer.
             self.start(Timer::Close, CALLED);
         } else if self.state.peeking() {
@@ -1411,7 +1350,7 @@ impl App {
             // A slider being dragged keeps the island open.
             if !self.pressed && !self.hover && !self.typing() {
                 self.stop(Timer::Close);
-                self.parked = pointer();
+                self.parked = os::pointer();
                 self.state.close();
                 self.state.peek(false);
                 self.refresh()?;
@@ -1491,17 +1430,6 @@ impl App {
         self.refresh()
     }
 
-    /// Pointer x inside the input window in DIPs, if it is over it.
-    fn cursor(&self) -> Option<f32> {
-        let (mut p, mut r) = (POINT::default(), RECT::default());
-        unsafe {
-            GetCursorPos(&mut p).ok()?;
-            GetWindowRect(self.windows.input, &mut r).ok()?;
-        }
-        let inside = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-        inside.then(|| (p.x - r.left) as f32 / self.ui.scale)
-    }
-
     /// Two fingers or the wheel: up closes, sideways switches activity.
     fn wheel(&mut self, delta: f32, sideways: bool) -> Result<()> {
         let now = Instant::now();
@@ -1519,7 +1447,7 @@ impl App {
         // Touchpads send fine steps and may be set to move content with the
         // fingers, which flips the sign. Wheels send whole notches.
         let notch = delta % 120.0 == 0.0;
-        let by = if !sideways && !notch && touchpad_flipped() { -delta } else { delta };
+        let by = if !sideways && !notch && os::touchpad_flipped() { -delta } else { delta };
         let free = !sideways || self.state.can_swipe();
         if let Some(step) = self.pull.scroll(by, sideways, notch, free, !self.config.single, now) {
             let speed = self.pull.speed();
@@ -1530,108 +1458,17 @@ impl App {
     }
 }
 
-/// True when two fingers up scrolls down, the system default.
-fn touchpad_flipped() -> bool {
-    let mut value = 0u32;
-    let mut size = 4;
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad"),
-            w!("ScrollDirection"), RRF_RT_REG_DWORD, None,
-            Some(&mut value as *mut _ as _), Some(&mut size),
-        )
-    };
-    read.is_err() || value == 0
-}
-
 /// Identifies a song across updates. Length matters because it arrives late.
 fn lyrics_key(t: &media::Track) -> String {
     format!("{}\n{}\n{}", t.title, t.artist, t.length.round())
 }
 
-/// Message the shell broadcasts after it restarts.
-fn shell_restarted() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
-}
-
 fn moves(config: &Config) -> bool {
     match config.motion {
-        Motion::Windows => animations_on(),
+        Motion::Windows => os::animations_on(),
         Motion::On => true,
         Motion::Off => false,
     }
-}
-
-fn animations_on() -> bool {
-    let mut on = BOOL(1);
-    let _ = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    on.as_bool()
-}
-
-const WM_MOUSELEAVE: u32 = 0x02A3;
-
-unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let at = |a: &App| {
-        let (x, y) = (l.0 as i16 as f32, (l.0 >> 16) as i16 as f32);
-        // With the pointer called for, the air above the island counts too.
-        let top = if a.state.peeking() { a.windows.top() } else { 0.0 };
-        (x / a.ui.scale + a.area.0 - a.start_x, y / a.ui.scale - top)
-    };
-    let done = match m {
-        WM_MOUSEMOVE => with(|a| { let (x, y) = at(a); a.moved(x, y) }),
-        WM_LBUTTONDOWN => {
-            unsafe { SetCapture(h) };
-            with(|a| { let (x, y) = at(a); a.down(x, y) })
-        }
-        WM_LBUTTONUP => {
-            let done = with(|a| { let (x, y) = at(a); a.up(x, y) });
-            let _ = unsafe { ReleaseCapture() };
-            done
-        }
-        WM_MOUSELEAVE => with(App::left_island),
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            let delta = (w.0 >> 16) as i16 as f32;
-            // With Shift, a wheel moves sideways, as everywhere else.
-            let shift = m == WM_MOUSEWHEEL && w.0 & 4 != 0;
-            with(|a| a.wheel(if shift { -delta } else { delta }, shift || m == WM_MOUSEHWHEEL))
-        }
-        WM_APP => with(App::drain),
-        window::WM_AGAIN => with(App::open_settings),
-        WM_HOTKEY => with(|a| a.key(w.0)),
-        WM_RBUTTONUP => with(App::settings),
-        WM_TIMER => with(|a| a.timer(w.0)),
-        window::WM_SHELL if w.0 as u32 == ABN_FULLSCREENAPP => with(|a| {
-            a.fullscreen = l.0 != 0;
-            a.windows.show(!a.unseen());
-            a.follow_music();
-            a.look()?;
-            a.refresh()
-        }),
-        WM_POWERBROADCAST if matches!(w.0 as u32, PBT_POWERSETTINGCHANGE | PBT_APMPOWERSTATUSCHANGE) => with(App::powered),
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => with(App::display_changed),
-        WM_CHAR => with(|a| a.typed(w.0 as u16)),
-        WM_KILLFOCUS => with(App::unfocused),
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_CLOSE | WM_ENDSESSION => { unsafe { PostQuitMessage(0) }; None }
-        _ if m == shell_restarted() => with(|a| {
-            a.windows.join();
-            a.windows.place()?;
-            a.refresh()
-        }),
-        _ => return unsafe { DefWindowProcW(h, m, w, l) },
-    };
-    if let Some(Err(_e)) = done {
-        #[cfg(debug_assertions)]
-        eprintln!("{_e:?}");
-    }
-    LRESULT(0)
 }
 
 #[cfg(test)]

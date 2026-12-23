@@ -128,7 +128,11 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> PathBuf {
-        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Skylight").join("settings.txt")
+        #[cfg(windows)]
+        let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+        #[cfg(not(windows))]
+        let base = crate::boot::folder("XDG_CONFIG_HOME", ".config");
+        base.join("Skylight").join("settings.txt")
     }
 
     pub fn load() -> Self {

@@ -26,12 +26,12 @@ ChangesEnvironment=yes
 ; The app is asked to close below, and opened again at the end.
 CloseApplications=no
 WizardStyle=modern dynamic
-SetupIconFile=..\crates\skylight\assets\app.ico
+SetupIconFile=..\..\crates\skylight\assets\app.ico
 UninstallDisplayIcon={app}\skylight.exe
 UninstallDisplayName={#App}
 Compression=lzma2/max
 SolidCompression=yes
-OutputDir=..\target
+OutputDir=..\..\target
 OutputBaseFilename={#App}Setup
 
 [Messages]
@@ -46,7 +46,7 @@ Name: path; Description: "Add the ""sky"" command to terminals, to follow builds
 Source: "{#Built}\skylight.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\skylight-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\sky.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "old-name.ps1"; Flags: dontcopy
 Source: "path.ps1"; Flags: dontcopy
 

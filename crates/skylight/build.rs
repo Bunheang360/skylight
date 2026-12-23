@@ -1,4 +1,8 @@
 fn main() {
+    // Icon, version and manifest are parts of a Windows program only.
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=app.manifest");
     embed_resource::compile("assets/app.rc", embed_resource::NONE).manifest_optional().unwrap();

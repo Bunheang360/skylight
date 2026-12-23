@@ -2,7 +2,7 @@
 
 # Skylight
 
-A lightweight, native island for the top of your Windows 11 desktop.
+A lightweight, native island for the top of your Windows 11 or Linux desktop.
 
 One bar shows your music with a live waveform, and your AI usage limits. It opens
 for synced lyrics, AI sessions and replies, builds, a focus timer, and
@@ -19,9 +19,30 @@ Skylight was called Dynamic Islet before. Installing it replaces that version an
 settings. The command for builds and tests is now `sky`.
 
 The island then opens when you sign in. Turn that off in its settings, under General, or
-install with `install.ps1 -NoStartup`. If you build it yourself, the scripts are in `packaging`.
+install with `install.ps1 -NoStartup`. If you build it yourself, the scripts are in `packaging\windows`.
 The zip does the same with scripts: unpack all of it and double-click `Install`. Keep the folder, as `uninstall.ps1` in it
 removes the island again. Either way, what it added to other tools' settings goes too.
+
+### Linux
+
+Build it, then install it for your user. No root needed:
+
+    cargo build --release --workspace
+    ./packaging/linux/install.sh
+
+It looks and works the same as on Windows, and opens when you sign in unless you add
+`--no-startup`. `./packaging/linux/uninstall.sh` removes it again, with what it added to other tools' settings.
+
+It is made for GNOME on Wayland, where it runs through XWayland, and needs PipeWire for sound
+(`pw-dump`, `pw-record` and `wpctl`). The keyboard shortcuts are added to those of the desktop.
+The desktop keeps some things from it:
+
+- It cannot see the windows of native Wayland apps. So it only hides by itself over X apps, and
+  only for those in full screen. To keep it out of the way everywhere, choose "Always" for "Auto hide"
+  under Island in the settings.
+- Glass is clear instead of blurred, as no app may look at the screen.
+- It cannot be left out of screenshots and screen sharing.
+- The sign-in of the voice chat app is kept in a file only you can read, but not encrypted.
 
 ## Use
 
@@ -193,7 +214,16 @@ browser are not sent unless you made the browser your favourite player.
 
 ## Build
 
-Needs Rust (MSVC toolchain) and the Windows 11 SDK.
+On Windows it needs Rust (MSVC toolchain) and the Windows 11 SDK. On Linux only Rust.
 
     cargo build --release --workspace
     target\release\skylight.exe
+
+What differs between the systems has its own folder, with the same file names in both. All else is shared:
+
+| Folder | For |
+|---|---|
+| `crates/skylight/src/windows`, `crates/skylight/src/linux` | Windows, drawing, sound, keys and start-up of the island |
+| `crates/skylight-hook/src/windows`, `crates/skylight-hook/src/linux` | How the helper programs reach the island |
+| `packaging/windows`, `packaging/linux` | Installing and removing |
+| `crates/skylight-compose` | Linux only: does the part of the Windows compositor that the island uses |

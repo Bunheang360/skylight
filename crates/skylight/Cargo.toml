@@ -3,7 +3,10 @@ name = "skylight"
 version.workspace = true
 edition.workspace = true
 
-[dependencies.windows]
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
 features = [
     "ApplicationModel",
@@ -68,9 +71,28 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-[dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
+[target.'cfg(windows)'.dependencies]
 windows-core = "0.101"
+
+[target.'cfg(not(windows))'.dependencies]
+# The part of the Windows drawing API the views use, done in software.
+skylight-compose = { path = "../skylight-compose" }
+skylight-hook = { path = "../skylight-hook" }
+tiny-skia = "0.11"
+rustybuzz = "0.20"
+ttf-parser = "0.25"
+fontdb = "0.23"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+x11rb = { version = "0.13", features = ["xinput", "shape", "randr"] }
+zbus = "5"
+libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+resvg = { version = "0.45", default-features = false }
+ureq = "3"
+sha2 = "0.10"
+xkeysym = "0.2"
 
 [build-dependencies]
 embed-resource = "3"
