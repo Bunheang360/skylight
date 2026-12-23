@@ -146,9 +146,12 @@ pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (
 pub const PROMPT: Icon = Icon { fill: "", line: "M5.5 7 L10.5 12 L5.5 17 M13 17.5 L19 17.5", pen: (0.0, 2.4) };
 /// Sends what was written.
 pub const SEND: Icon = Icon { fill: "", line: "M12 19 L12 5.4 M6 11.2 L12 5.2 L18 11.2", pen: (0.0, 2.4) };
-/// An arch, for the third AI tool.
+/// Mark of the third AI tool.
 pub const ARCH: Icon = Icon {
-    fill: "", line: "M2.4 21 C8.4 19.4 6.8 3.4 12 3.4 C17.2 3.4 15.6 19.4 21.6 21", pen: (0.0, 3.6),
+    fill: "M21.751 22.607 C23.091 23.612 25.101 22.942 23.259 21.099 C17.73 15.74 18.904 1 12.037 1 \
+           C5.17 1 6.342 15.74 0.815 21.1 C-1.195 23.109 0.982 23.611 2.322 22.606 \
+           C7.514 19.089 7.179 12.892 12.037 12.892 C16.894 12.892 16.559 19.089 21.751 22.607 Z",
+    line: "", pen: (0.0, 0.0),
 };
 /// Marks of the AI tools, from a public domain icon set.
 pub const SPARK: Icon = Icon {
@@ -212,7 +215,7 @@ pub fn draw(
     dc: &ID2D1DeviceContext,
     icon: &Icon,
     (x, y, size): (f32, f32, f32),
-    brush: &ID2D1SolidColorBrush,
+    brush: &ID2D1Brush,
 ) -> Result<()> {
     unsafe {
         let factory = dc.GetFactory()?;
