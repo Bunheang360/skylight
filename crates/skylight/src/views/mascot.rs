@@ -10,10 +10,15 @@ use windows::Foundation::Numerics::Vector3;
 use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavior, ContainerVisual};
 
 const CORAL: (f32, f32, f32) = (0.85, 0.47, 0.34);
+const SKY: (f32, f32, f32) = (0.36, 0.64, 1.0);
 
 /// Draws the mark of a tool.
 pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
-    let (icon, tint) = if tool == 0 { (&icons::SPARK, CORAL) } else { (&icons::KNOT, (1.0, 1.0, 1.0)) };
+    let (icon, tint) = match tool {
+        0 => (&icons::SPARK, CORAL),
+        1 => (&icons::KNOT, (1.0, 1.0, 1.0)),
+        _ => (&icons::ARCH, SKY),
+    };
     tinted(c, icon, at, size, tint, alpha)
 }
 
@@ -79,14 +84,17 @@ impl Mascot {
             self.root.SetRotationAngleInDegrees(0.0)?;
             return self.root.SetScale(Vector3 { x: 1.0, y: 1.0, z: 1.0 });
         }
-        // The spark flares up and shrinks; the knot mostly turns.
-        let (turn, beat, low) = if self.tool == 0 { (9000, 1300, 0.55) } else { (4200, 2100, 0.86) };
-        let a = ui.c.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(0.0, 0.0)?;
-        a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &ui.c.CreateLinearEasingFunction()?)?;
-        a.SetDuration(ms(turn))?;
-        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-        self.root.StartAnimation(&"RotationAngleInDegrees".into(), &a)?;
+        // The spark flares up and shrinks; the knot mostly turns. The arch has
+        // an up and a down, so it only breathes.
+        let (turn, beat, low) = match self.tool { 0 => (9000, 1300, 0.55), 1 => (4200, 2100, 0.86), _ => (0, 1500, 0.68) };
+        if turn > 0 {
+            let a = ui.c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 0.0)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &ui.c.CreateLinearEasingFunction()?)?;
+            a.SetDuration(ms(turn))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            self.root.StartAnimation(&"RotationAngleInDegrees".into(), &a)?;
+        }
         let b = ui.c.CreateVector3KeyFrameAnimation()?;
         for (at, zoom) in [(0.0, 1.0), (0.5, low), (1.0, 1.0)] {
             b.InsertKeyFrame(at, Vector3 { x: zoom, y: zoom, z: 1.0 })?;

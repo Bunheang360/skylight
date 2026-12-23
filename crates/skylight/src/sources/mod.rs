@@ -32,6 +32,10 @@ pub enum Event {
     Ai(usize, ai::Update),
     /// A tool call waiting for the user's answer.
     Ask(Box<ai::Ask>),
+    /// A finished session waits for a reply.
+    Desk(ai::Desk),
+    /// A reply that did not arrive: its session and the text.
+    Unsent(String, String),
     Run(run::Run),
     /// An app opened or closed the microphone.
     Call(Option<Box<calls::Call>>),

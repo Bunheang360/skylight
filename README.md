@@ -75,14 +75,42 @@ The bar shows how much of the 5-hour limit each tool has used. Open it for the
 weekly limit and a list of sessions. When a session finishes, a preview of its
 reply appears. Hover to read it all.
 
-When a session asks for permission, you can allow or deny it from the island or in
-the terminal, whichever you reach first. The whole command is shown, and the island
-never allows anything without your click. Without an answer, the terminal's prompt stays.
+### Answer from the island
 
-The island connects to both tools when it opens. One keeps logs the island can read. For
-the other, the island adds a few entries to that tool's own settings file, after saving a
-copy. Its usage appears after your next message in a terminal. To disconnect a tool,
-right-click, then "AI tools", and turn it off. That removes the entries, and it stays off.
+- **Questions:** when a tool gives you choices, they appear as buttons. Click one, tick several
+  where that is allowed, or write something else.
+- **Permission:** allow or deny a command, or approve a plan. The whole text is shown, and the
+  island never allows anything without your click.
+- **Replies:** open a finished session, click "Reply", write, and press Enter. Esc stops writing.
+
+You can always answer in the tool itself instead. Some tools show their own prompt only after the
+island lets go, which it does when you switch to that window, close the island, or wait a while.
+
+What works depends on the tool:
+
+| | Hooked tool | Tool that keeps logs | Third tool |
+|---|---|---|---|
+| Usage limits | Yes | Yes | No |
+| Questions | Yes | Yes | Yes |
+| Permission | Yes | Yes | Commands, if you turn it on |
+| Replies | For an hour | While it is open | For 20 seconds, longer once you open the reply |
+
+The third tool does not tell when it needs permission. "Approve commands here" under "AI tools" therefore
+asks before every command, even those it would run by itself. It is off until you turn it on.
+
+The third tool counts as busy while the island waits for your reply, which is why that time is short.
+
+### Connecting
+
+The island connects to every tool it finds when it opens. It adds a few entries to that tool's own
+settings, after saving a copy of the file. "AI tools" in the settings shows each tool by name.
+
+The tool that keeps logs runs nothing of others until you agree: type `/hooks` in it once and trust
+Skylight. Its usage and replies work without that. The hooked tool's usage appears after your next
+message in a terminal.
+
+To disconnect a tool, right-click, then "AI tools", and turn it off. That removes the entries, and
+it stays off.
 
 "Show AI usage" on the same page takes usage out of the bar.
 
@@ -144,9 +172,9 @@ settings. The system may still show its own banner as well.
 
 ## Privacy
 
-Replies of finished sessions, and commands waiting for your permission, go from the
-tool to the island on this PC only. They are kept in memory, never saved. Prompts
-and account tokens are never passed on. Settings can turn reply text off, or hide
+Replies of finished sessions, questions, and commands waiting for your permission, go from the
+tool to the island on this PC only. What you write back goes only to the tool you answer. All of it
+is kept in memory, never saved. Prompts and account tokens are never passed on. Settings can turn reply text off, or hide
 the island from screen sharing.
 
 The voice chat app tells the island who is in your channel and who is talking. This is

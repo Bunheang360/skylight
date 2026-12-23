@@ -92,6 +92,8 @@ pub enum Pick {
     Lyrics,
     /// Show or leave out this AI tool.
     Tool(usize),
+    /// Ask here before each command of the third tool.
+    Commands,
     Replies,
     /// AI usage in the bar.
     Usage,

@@ -24,9 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--disconnect") {
-        if connect::present() {
-            let _ = connect::set(false);
-        }
+        connect::leave();
         sources::voice::forget();
         return Ok(());
     }

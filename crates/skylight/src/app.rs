@@ -81,6 +81,8 @@ enum Timer {
     Tidy,
     /// Watches questions waiting for an answer.
     Asks,
+    /// Watches a finished session that waits for a reply.
+    Desks,
     /// Someone in the call stopped talking.
     Talk,
     /// Builds and the focus timer.
@@ -112,6 +114,8 @@ pub struct App {
     notices: notices::Notices,
     chat: Option<sources::voice::Remote>,
     hover: bool,
+    /// The keyboard is ours, and the window that had it before.
+    keys: Option<HWND>,
     pressed: bool,
     /// The current press already did something, so its release must not.
     spent: bool,
@@ -226,10 +230,12 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
-        if a.config.hooked && connect::available() && !connect::connected() {
-            // If this fails, the switch in settings stays off and says why
-            // when clicked.
-            let _ = connect::set(true);
+        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
+            if on && connect::available(tool) {
+                // If this fails, the switch in settings stays off and says why
+                // when clicked.
+                let _ = connect::renew(tool, a.config.commands);
+            }
         }
         ai::follow(a.config.logged);
     });
@@ -306,6 +312,7 @@ impl App {
             config,
             shown: None,
             hover: false,
+            keys: None,
             pressed: false,
             spent: false,
             fullscreen: false,
@@ -453,6 +460,7 @@ impl App {
             self.hover = false;
         }
         self.windows.listen(!gone && !self.unseen());
+        self.follow_keys();
         self.fit()
     }
 
@@ -524,6 +532,12 @@ impl App {
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Ask(ask) => self.ask(*ask)?,
+                Event::Desk(desk) => self.desk(desk)?,
+                Event::Unsent(session, text) => {
+                    if self.views.ai.as_mut().map_or(Ok(false), |v| v.unsent(&self.ui, session, text))? {
+                        self.alert(Kind::Ai)?;
+                    }
+                }
                 Event::Device(device) => {
                     if self.config.devices {
                         self.status(Status::Device(device))?;
@@ -560,7 +574,7 @@ impl App {
 
     fn ai(&mut self, tool: usize, mut update: ai::Update) -> Result<()> {
         // Sent before the user switched it off.
-        if tool == 1 && !self.config.logged {
+        if !self.wanted(tool) {
             return Ok(());
         }
         if let ai::Update::Activity(a) = &mut update {
@@ -585,7 +599,7 @@ impl App {
             self.fill_settings(Some(Page::Ai), None)?;
         }
         // No need to announce what the user is already looking at.
-        let reading = self.hover && self.state.view() == View::Expanded(Kind::Ai);
+        let reading = (self.hover || self.typing()) && self.state.view() == View::Expanded(Kind::Ai);
         if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
             if let Some(view) = &mut self.views.ai {
                 view.announce(&self.ui, Some(news))?;
@@ -599,7 +613,81 @@ impl App {
         self.refresh()
     }
 
+    fn wanted(&self, tool: usize) -> bool {
+        match tool {
+            1 => self.config.logged,
+            2 => self.config.agent,
+            _ => true,
+        }
+    }
+
+    fn desk(&mut self, desk: ai::Desk) -> Result<()> {
+        if !self.config.replies || !self.wanted(desk.from) {
+            return Ok(());
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        view.seat(&self.ui, desk)?;
+        self.desks()
+    }
+
+    /// Follows finished sessions that wait for a reply.
+    fn desks(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let (left, watch) = view.sort_desks(&self.ui)?;
+        if watch { self.start(Timer::Desks, Duration::from_secs(1)) } else { self.stop(Timer::Desks) }
+        if left { self.refresh() } else { Ok(()) }
+    }
+
+    fn typing(&self) -> bool {
+        self.views.ai.as_ref().is_some_and(Ai::typing)
+    }
+
+    /// Takes the keyboard while the user writes, and gives it back after.
+    fn follow_keys(&mut self) {
+        let typing = self.typing();
+        unsafe {
+            if typing && self.keys.is_none() {
+                self.keys = Some(GetForegroundWindow());
+                let _ = SetForegroundWindow(self.windows.input);
+                let _ = SetFocus(Some(self.windows.input));
+            } else if !typing {
+                // Not if the user has gone elsewhere by now.
+                if let Some(before) = self.keys.take().filter(|_| GetForegroundWindow() == self.windows.input) {
+                    let _ = SetForegroundWindow(before);
+                }
+            }
+        }
+    }
+
+    fn typed(&mut self, unit: u16) -> Result<()> {
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let asked = view.has_asks();
+        if view.key(&self.ui, unit)? {
+            if let Some(text) = window::clipboard(self.windows.input) {
+                view.paste(&self.ui, &text)?;
+            }
+        }
+        if asked && !view.has_asks() {
+            return self.asked();
+        }
+        self.refresh()
+    }
+
+    /// The user went to another window. What was written stays.
+    fn unfocused(&mut self) -> Result<()> {
+        self.keys = None;
+        let Some(view) = self.views.ai.as_mut().filter(|v| v.typing()) else { return Ok(()) };
+        view.stop_typing(&self.ui)?;
+        if !self.hover {
+            self.start(Timer::Close, CLOSE);
+        }
+        self.refresh()
+    }
+
     fn ask(&mut self, ask: ai::Ask) -> Result<()> {
+        if !self.wanted(ask.from) {
+            return Ok(());
+        }
         // With its window in front the tool's own prompt is right there.
         // Not keeping the question leaves the decision to that prompt.
         if launch::in_front(&ask.pids) {
@@ -843,7 +931,7 @@ impl App {
             return self.called();
         }
         // Not from under the pointer.
-        self.state.peek(over && self.hover);
+        self.state.peek(over && (self.hover || self.typing()));
         self.refresh()
     }
 
@@ -1319,7 +1407,7 @@ impl App {
             self.open_now()?;
         } else if id == Timer::Close as usize {
             // A slider being dragged keeps the island open.
-            if !self.pressed && !self.hover {
+            if !self.pressed && !self.hover && !self.typing() {
                 self.stop(Timer::Close);
                 self.parked = pointer();
                 self.state.close();
@@ -1349,9 +1437,11 @@ impl App {
             self.quieten()?;
         } else if id == Timer::Asks as usize {
             self.asked()?;
+        } else if id == Timer::Desks as usize {
+            self.desks()?;
         } else if id == Timer::Alert as usize {
             // While being read or waiting for an answer, look again shortly.
-            if self.hover || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            if self.hover || self.typing() || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
                 self.start(Timer::Alert, Duration::from_secs(1));
             } else {
                 self.end_alert()?;
@@ -1370,7 +1460,7 @@ impl App {
         // A permission request matters more and must stay up. Nothing else
         // may replace what the user has the pointer on.
         let asks = self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks());
-        let used = self.hover && matches!(self.state.view(), View::Expanded(k) if k != kind);
+        let used = (self.hover || self.typing()) && matches!(self.state.view(), View::Expanded(k) if k != kind);
         if if kind == Kind::Ai { used && !asks } else { used || asks } {
             self.later.retain(|k| *k != kind);
             self.later.push(kind);
@@ -1510,6 +1600,8 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }),
         WM_POWERBROADCAST if matches!(w.0 as u32, PBT_POWERSETTINGCHANGE | PBT_APMPOWERSTATUSCHANGE) => with(App::powered),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => with(App::display_changed),
+        WM_CHAR => with(|a| a.typed(w.0 as u16)),
+        WM_KILLFOCUS => with(App::unfocused),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE | WM_ENDSESSION => { unsafe { PostQuitMessage(0) }; None }
         _ if m == shell_restarted() => with(|a| {

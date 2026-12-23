@@ -144,6 +144,12 @@ pub const ISLAND: Icon = Icon { fill: "M8 9 L16 9 C20 9 20 15 16 15 L8 15 C4 15 
 pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
 /// Command prompt, for builds.
 pub const PROMPT: Icon = Icon { fill: "", line: "M5.5 7 L10.5 12 L5.5 17 M13 17.5 L19 17.5", pen: (0.0, 2.4) };
+/// Sends what was written.
+pub const SEND: Icon = Icon { fill: "", line: "M12 19 L12 5.4 M6 11.2 L12 5.2 L18 11.2", pen: (0.0, 2.4) };
+/// An arch, for the third AI tool.
+pub const ARCH: Icon = Icon {
+    fill: "", line: "M2.4 21 C8.4 19.4 6.8 3.4 12 3.4 C17.2 3.4 15.6 19.4 21.6 21", pen: (0.0, 3.6),
+};
 /// Marks of the AI tools, from a public domain icon set.
 pub const SPARK: Icon = Icon {
     fill: "M4.714 15.956 L9.432 13.308 L9.511 13.078 L9.432 12.95 L9.201 12.95 L8.412 12.902 L5.716 12.829 \

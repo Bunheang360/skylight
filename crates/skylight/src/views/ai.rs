@@ -1,5 +1,6 @@
 //! AI tools: limits as rings, and what each session is doing.
 
+use super::draft::{self, Draft, Key, FIELD};
 use super::mascot::{self, Mascot};
 use super::parts::tinted;
 use super::tick::Tick;
@@ -8,7 +9,7 @@ use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
-use crate::sources::ai::{self, Ask, Limit, Limits, Phase, Update, HOOKED, LOGGED};
+use crate::sources::ai::{self, Answer, Ask, Desk, Limit, Limits, Phase, Question, Update, Want};
 use crate::ui::{Canvas, Layer, Ui};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -18,7 +19,10 @@ const PAD: f32 = 22.0;
 const ROW: f32 = 84.0;
 const TOP: f32 = 8.0;
 const COMPACT: f32 = 204.0;
-const TOOLS: usize = 2;
+const TOOLS: usize = ai::TOOLS.len();
+/// The one that keeps a log, and the one that tells no limits.
+const LOGGED: usize = 1;
+const AGENT: usize = 2;
 /// Most room one tool can need in the wide bar.
 const GAUGE: f32 = 120.0;
 /// Sizes of the figures.
@@ -44,6 +48,16 @@ const ASK_PAGE: f32 = 108.0;
 const BUTTON: f32 = 36.0;
 /// Hand the question back to the tool's own prompt after this long.
 const PATIENCE: i64 = 60;
+/// The same for choices and plans, which take reading.
+const THINKING: i64 = 240;
+/// The third tool cannot go on while a reply may still come, so it is let go
+/// this soon, or this late when the user has the reply open.
+const HOLD: i64 = 20;
+const WRITING: i64 = 280;
+/// One option of a question, with the gap below it.
+const OPTION: f32 = 46.0;
+/// The tallest thing drawn on one sheet: a question with six options.
+const SHEET: f32 = 520.0;
 /// Clicks this soon were meant for something else.
 const SETTLE: Duration = Duration::from_millis(500);
 const NEWS_X: f32 = PAD + 56.0;
@@ -215,6 +229,18 @@ struct Card {
     from: f32,
     /// The end of the text has been on screen.
     read: bool,
+    /// Answers so far, one for each question. The last is being given.
+    answers: Vec<Answer>,
+    draft: Draft,
+}
+
+/// What a press on a card means.
+#[derive(Debug, PartialEq)]
+enum Press {
+    Pick(usize),
+    Write,
+    Next,
+    Nothing,
 }
 
 impl Card {
@@ -223,12 +249,92 @@ impl Card {
     }
 
     fn height(&self) -> f32 {
-        ASK_TOP + self.page() + 14.0 + BUTTON + 16.0
+        match self.question() {
+            Some(q) => self.options() + q.options.len() as f32 * OPTION + FIELD + 16.0,
+            None => ASK_TOP + self.page() + 14.0 + BUTTON + 16.0,
+        }
+    }
+
+    /// Top of the options.
+    fn options(&self) -> f32 {
+        ASK_TOP + self.page() + 12.0
+    }
+
+    /// Top of the field for an answer of one's own.
+    fn field(&self) -> f32 {
+        self.height() - 16.0 - FIELD
+    }
+
+    fn question(&self) -> Option<&Question> {
+        match &self.ask.want {
+            Want::Choice(all) => all.get(self.answers.len().checked_sub(1)?),
+            _ => None,
+        }
+    }
+
+    fn text(&self) -> &str {
+        match &self.ask.want {
+            Want::Choice(_) => self.question().map_or("", |q| &q.text),
+            Want::Leave { detail, .. } => detail,
+        }
+    }
+
+    fn patience(&self) -> i64 {
+        if matches!(self.ask.want, Want::Leave { plan: false, .. }) { PATIENCE } else { THINKING }
     }
 
     /// Allow needs the whole text to have been shown.
     fn can_allow(&self) -> bool {
-        self.ask.whole && self.read
+        matches!(self.ask.want, Want::Leave { whole: true, .. }) && self.read
+    }
+
+    /// There is an answer to go on with.
+    fn answered(&self) -> bool {
+        !self.draft.empty() || self.answers.last().is_some_and(|a| !a.picks.is_empty())
+    }
+
+    fn press(&self, x: f32, y: f32) -> Press {
+        let Some(q) = self.question() else { return Press::Nothing };
+        if !(PAD..=W - PAD).contains(&x) {
+            return Press::Nothing;
+        }
+        if y >= self.field() {
+            return if draft::on_button(x, (PAD, W - PAD * 2.0)) { Press::Next } else { Press::Write };
+        }
+        let row = (y - self.options()) / OPTION;
+        // The gap between two options belongs to neither.
+        let hit = row >= 0.0 && (row as usize) < q.options.len() && row.fract() * OPTION < OPTION - 6.0;
+        if hit { Press::Pick(row as usize) } else { Press::Nothing }
+    }
+
+    fn pick(&mut self, i: usize) {
+        let Some(answer) = self.answers.last_mut() else { return };
+        match answer.picks.iter().position(|p| *p == i) {
+            Some(at) => { answer.picks.remove(at); }
+            None => answer.picks.push(i),
+        }
+        answer.picks.sort();
+    }
+
+    /// Moves to the next question. True when that was the last.
+    fn next(&mut self) -> bool {
+        let text = self.draft.take();
+        if let Some(answer) = self.answers.last_mut() {
+            answer.text = text;
+        }
+        let Want::Choice(all) = &self.ask.want else { return true };
+        if self.answers.len() >= all.len() {
+            return true;
+        }
+        self.answers.push(Answer::default());
+        false
+    }
+
+    fn measure(&mut self, ui: &Ui) -> Result<()> {
+        self.long = ui.text.height(self.text(), BODY, W - PAD * 2.0)?;
+        self.from = 0.0;
+        self.read = self.long <= ASK_PAGE;
+        Ok(())
     }
 }
 
@@ -237,6 +343,14 @@ pub struct Ai {
     news: Option<News>,
     /// Questions waiting for an answer; the first is on screen.
     asks: VecDeque<Card>,
+    /// Finished sessions that take a reply, and since when.
+    desks: Vec<(Desk, i64)>,
+    /// The reply being written, for the session that is open.
+    draft: Draft,
+    /// The keyboard belongs to the field on screen.
+    typing: bool,
+    /// The last reply did not arrive.
+    failed: bool,
     /// Session whose reply is open, and how far down it is scrolled.
     reading: Option<(usize, String, f32)>,
     /// Height of the open reply and lines of the preview.
@@ -269,10 +383,15 @@ pub struct Ai {
 impl Ai {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
         let blank = |size| ui.layer(size, |_| Ok(()));
+        let figures = |size| each(|i| Mascot::new(ui, main, i, size));
         let me = Self {
             model: Model::default(),
             news: None,
             asks: VecDeque::new(),
+            desks: vec![],
+            draft: Draft::default(),
+            typing: false,
+            failed: false,
             reading: None,
             long: 0.0,
             preview: 0,
@@ -281,15 +400,15 @@ impl Ai {
             numbers: false,
             mark: blank((PILL, PILL))?,
             ring: blank((PILL, PILL))?,
-            rows: blank((W, HEAD + PAGE + 40.0))?,
+            rows: blank((W, SHEET))?,
             banner: blank((W, 142.0))?,
             bubble: blank((PILL, PILL))?,
-            gauges: [blank((GAUGE, PILL))?, blank((GAUGE, PILL))?],
-            small: [Mascot::new(ui, main, 0, SMALL)?, Mascot::new(ui, main, 1, SMALL)?],
-            large: [Mascot::new(ui, main, 0, LARGE)?, Mascot::new(ui, main, 1, LARGE)?],
-            hero: [Mascot::new(ui, main, 0, HERO)?, Mascot::new(ui, main, 1, HERO)?],
+            gauges: each(|_| blank((GAUGE, PILL)))?,
+            small: figures(SMALL)?,
+            large: figures(LARGE)?,
+            hero: figures(HERO)?,
             done: Tick::new(ui, &main.content, HERO, true)?,
-            ticks: [Tick::new(ui, &main.content, SMALL, false)?, Tick::new(ui, &main.content, SMALL, false)?],
+            ticks: each(|_| Tick::new(ui, &main.content, SMALL, false))?,
             cheered: false,
             widths: [0.0; TOOLS],
         };
@@ -312,7 +431,15 @@ impl Ai {
 
     pub fn apply(&mut self, ui: &Ui, tool: usize, update: Update) -> Result<Option<News>> {
         if let Update::Activity(a) = &update {
+            // The log says "working" even while its tool waits for the user.
+            let asked = |c: &Card| c.ask.from == tool && c.ask.session == a.session;
+            if tool == LOGGED && a.phase == Phase::Working && a.mark.is_none() && self.asks.iter().any(asked) {
+                return Ok(None);
+            }
             self.settle(a);
+            if a.phase != Phase::Done {
+                self.desks.retain(|(d, _)| d.session != a.session);
+            }
         }
         let news = self.model.apply(tool, update, ai::now());
         if let Some(card) = self.asks.front_mut() {
@@ -357,9 +484,146 @@ impl Ai {
 
     /// Puts a question on screen, or in line behind the first.
     pub fn ask(&mut self, ui: &Ui, ask: Ask) -> Result<()> {
-        let long = ui.text.height(&ask.detail, BODY, W - PAD * 2.0)?;
-        self.asks.push_back(Card { ask, since: ai::now(), shown: None, long, from: 0.0, read: long <= ASK_PAGE });
+        let answers = if matches!(ask.want, Want::Choice(_)) { vec![Answer::default()] } else { vec![] };
+        let mut card = Card {
+            ask, since: ai::now(), shown: None, long: 0.0, from: 0.0, read: false, answers, draft: Draft::default(),
+        };
+        card.measure(ui)?;
+        self.asks.push_back(card);
         self.front(ui)
+    }
+
+    /// Keeps the line to a finished session open for a reply.
+    pub fn seat(&mut self, ui: &Ui, desk: Desk) -> Result<()> {
+        self.desks.retain(|(d, _)| d.session != desk.session);
+        self.desks.push((desk, ai::now()));
+        self.draw(ui)
+    }
+
+    /// Lets go of sessions that cannot or should not wait any longer. Tells
+    /// whether one left, and whether another needs watching.
+    pub fn sort_desks(&mut self, ui: &Ui) -> Result<(bool, bool)> {
+        let (before, now) = (self.desks.len(), ai::now());
+        let open = self.reading.as_ref().map(|r| &r.1);
+        self.desks.retain(|(d, at)| {
+            let most = if open == Some(&d.session) { WRITING } else { HOLD };
+            d.waiting() && (d.from != AGENT || now - at < most && !launch::in_front(&d.pids))
+        });
+        let left = self.desks.len() != before;
+        if left {
+            self.draw(ui)?;
+        }
+        Ok((left, self.desks.iter().any(|(d, _)| d.from == AGENT)))
+    }
+
+    /// True when a reply can reach this session.
+    fn hears(&self, tool: usize, s: &Session) -> bool {
+        if !matches!(s.phase, Phase::Done | Phase::Idle) {
+            return false;
+        }
+        match tool {
+            LOGGED => ai::program(&s.pids).is_some(),
+            _ => self.desks.iter().any(|(d, _)| d.from == tool && d.session == s.id && d.waiting()),
+        }
+    }
+
+    /// The user writes, so keys belong here and the island must stay.
+    pub fn typing(&self) -> bool {
+        self.typing
+    }
+
+    pub fn stop_typing(&mut self, ui: &Ui) -> Result<()> {
+        self.typing = false;
+        self.draw(ui)
+    }
+
+    /// The field on screen.
+    fn field(&mut self) -> Option<&mut Draft> {
+        if self.form != Form::Expanded {
+            return None;
+        }
+        if !self.asks.is_empty() {
+            return self.asks.front_mut().filter(|c| c.question().is_some()).map(|c| &mut c.draft);
+        }
+        let open = self.news.is_none() && self.open_reply().is_some_and(|(tool, s, ..)| self.hears(tool, s));
+        open.then_some(&mut self.draft)
+    }
+
+    /// Takes a typed key. True when the clipboard is wanted.
+    pub fn key(&mut self, ui: &Ui, unit: u16) -> Result<bool> {
+        if !self.typing {
+            return Ok(false);
+        }
+        self.failed = false;
+        match self.field().map(|f| f.key(unit)) {
+            Some(Key::Paste) => return Ok(true),
+            Some(Key::Changed) => self.draw(ui)?,
+            Some(Key::Send) => self.send(ui)?,
+            Some(Key::Leave) | None => self.stop_typing(ui)?,
+            Some(Key::Nothing) => {}
+        }
+        Ok(false)
+    }
+
+    pub fn paste(&mut self, ui: &Ui, text: &str) -> Result<()> {
+        if let Some(field) = self.field() {
+            field.put(text);
+        }
+        self.draw(ui)
+    }
+
+    /// Sends what is on screen: the answer to a question, or a reply.
+    fn send(&mut self, ui: &Ui) -> Result<()> {
+        if let Some(card) = self.asks.front_mut() {
+            if !card.answered() {
+                return Ok(());
+            }
+            self.typing = false;
+            if !card.next() {
+                card.shown = Some(Instant::now());
+                card.measure(ui)?;
+                return self.draw(ui);
+            }
+            if let Some(card) = self.asks.pop_front() {
+                self.resume(card.ask.from, &card.ask.session);
+                card.ask.choose(&card.answers);
+            }
+            return self.front(ui);
+        }
+        let Some((tool, s, ..)) = self.open_reply() else { return Ok(()) };
+        if self.draft.empty() || !self.hears(tool, s) {
+            return Ok(());
+        }
+        let (id, program) = (s.id.clone(), if tool == LOGGED { ai::program(&s.pids) } else { None });
+        let text = self.draft.take();
+        match (program, self.desks.iter().position(|(d, _)| d.from == tool && d.session == id)) {
+            (Some(program), _) => ai::queue(program, id.clone(), text),
+            (None, Some(i)) => self.desks.remove(i).0.send(&text),
+            (None, None) => return Ok(()),
+        }
+        self.resume(tool, &id);
+        self.typing = false;
+        self.reading = None;
+        self.draw(ui)
+    }
+
+    /// Shows a session as working until it reports by itself.
+    fn resume(&mut self, tool: usize, id: &str) {
+        if let Some(s) = self.model.tools[tool].sessions.iter_mut().find(|s| s.id == id) {
+            (s.phase, s.began, s.at) = (Phase::Working, ai::now(), ai::now());
+        }
+    }
+
+    /// Puts a reply that did not arrive back in its field. False when its
+    /// session is gone.
+    pub fn unsent(&mut self, ui: &Ui, id: String, text: String) -> Result<bool> {
+        let Some(s) = self.model.tools[LOGGED].sessions.iter_mut().find(|s| s.id == id) else { return Ok(false) };
+        s.phase = Phase::Idle;
+        self.read(ui, LOGGED, id)?;
+        self.draft.text = text;
+        self.failed = true;
+        self.draw(ui)?;
+        Ok(true)
     }
 
     pub fn has_asks(&self) -> bool {
@@ -370,7 +634,7 @@ impl Ai {
     /// whose window is in front. True when one left.
     pub fn sort_asks(&mut self, ui: &Ui) -> Result<bool> {
         let (before, now) = (self.asks.len(), ai::now());
-        self.asks.retain(|c| now - c.since < PATIENCE && c.ask.waiting() && !launch::in_front(&c.ask.pids));
+        self.asks.retain(|c| now - c.since < c.patience() && c.ask.waiting() && !launch::in_front(&c.ask.pids));
         if self.asks.len() == before {
             return Ok(false);
         }
@@ -413,6 +677,10 @@ impl Ai {
     fn read(&mut self, ui: &Ui, tool: usize, id: String) -> Result<()> {
         let reply = self.model.session(tool, &id).and_then(|s| s.reply.as_deref());
         self.long = ui.text.height(reply.unwrap_or(""), BODY, W - PAD * 2.0)?;
+        if self.reading.as_ref().is_none_or(|r| r.1 != id) {
+            self.draft = Draft::default();
+            self.failed = false;
+        }
         self.reading = Some((tool, id, 0.0));
         self.draw(ui)
     }
@@ -425,10 +693,8 @@ impl Ai {
     /// The user switched this tool off.
     pub fn disconnect(&mut self, ui: &Ui, tool: usize) -> Result<()> {
         self.model.tools[tool] = Tool::default();
-        if tool == 0 {
-            // Only the hooked tool asks.
-            self.asks.clear();
-        }
+        self.asks.retain(|c| c.ask.from != tool);
+        self.desks.retain(|(d, _)| d.from != tool);
         self.news = None;
         self.reading = None;
         self.draw(ui)
@@ -437,6 +703,7 @@ impl Ai {
     pub fn forget_replies(&mut self) {
         self.reading = None;
         self.news = None;
+        self.desks.clear();
         for s in self.model.tools.iter_mut().flat_map(|t| &mut t.sessions) {
             s.reply = None;
         }
@@ -468,6 +735,7 @@ impl Ai {
         if self.open_reply().is_none() {
             self.reading = None;
         }
+        self.typing = self.typing && self.field().is_some();
         if let Some(reply) = self.news.as_ref().and_then(|n| n.reply.as_deref()) {
             self.preview = ui.text.lines(&reply.replace("\n\n", "\n"), BODY, W - NEWS_X - PAD)?.min(3);
         }
@@ -509,7 +777,7 @@ impl Ai {
                 }
                 Ok(())
             }
-            Form::Expanded if !self.asks.is_empty() => self.rows.redraw(ui, |c| draw_ask(c, &self.asks[0], self.asks.len())),
+            Form::Expanded if !self.asks.is_empty() => self.rows.redraw(ui, |c| draw_ask(c, &self.asks[0], self.asks.len(), self.typing)),
             Form::Expanded => match &self.news {
                 Some(news) => self.banner.redraw(ui, |c| draw_news(c, news, self.preview)),
                 None if self.reading.is_some() => self.rows.redraw(ui, |c| self.draw_reply(c)),
@@ -527,7 +795,7 @@ impl Ai {
             let (what, tint) = match tool.top() {
                 Some(s) if s.phase == Phase::Waiting => (format!("Needs you \u{b7} {}", s.folder), ORANGE),
                 Some(s) if s.phase == Phase::Working => (format!("Working \u{b7} {}", s.folder), GREEN),
-                _ => (age(tool.limits.map_or(0, |l| l.at), now), WHITE),
+                _ => (tool.limits.map_or("Ready".into(), |l| age(l.at, now)), WHITE),
             };
             let alpha = if tint == WHITE { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
@@ -563,16 +831,39 @@ impl Ai {
         let Some((tool, s, reply, from)) = self.open_reply() else { return Ok(()) };
         tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, WHITE, 0.8)?;
         tinted(c, &icons::GO, (W - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
-        let title = format!("{} \u{b7} {}", label(tool), s.folder);
+        let title = if self.failed { "That did not arrive. Try again".into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, W - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
         let h = self.page();
         c.text.page(c.dc, reply, BODY, (PAD, HEAD, W - PAD * 2.0, h), from, &c.white(0.85)?)?;
         thumb(c, HEAD, h, self.long, from)?;
+        if self.hears(tool, s) {
+            draft::draw(c, &self.draft, self.typing, "Reply", !self.draft.empty(), (PAD, HEAD + h + 12.0, W - PAD * 2.0))?;
+        }
         Ok(())
     }
 }
 
 impl Ai {
+    /// A press on a question. Always used up.
+    fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
+        let Some(card) = self.asks.front_mut() else { return Ok(true) };
+        match card.press(x, y) {
+            Press::Pick(i) => {
+                card.pick(i);
+                // With only one to choose, that is the answer.
+                if card.question().is_some_and(|q| !q.many) {
+                    card.draft = Draft::default();
+                    self.send(ui)?;
+                }
+            }
+            Press::Write => self.typing = true,
+            Press::Next => self.send(ui)?,
+            Press::Nothing => {}
+        }
+        self.draw(ui)?;
+        Ok(true)
+    }
+
     fn place_mascots(&mut self, ui: &Ui) -> Result<()> {
         let (now, form, known) = (ai::now(), self.form, self.model.known());
         let front = self.model.front();
@@ -599,7 +890,7 @@ impl Ai {
             if let Some(at) = small {
                 self.small[i].place(ui, at)?;
             }
-            self.small[i].dim(!busy && tool.limits.is_none_or(|l| now - l.at > OLD))?;
+            self.small[i].dim(!busy && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD))?;
             self.small[i].layer.show(ui, small.is_some())?;
             self.small[i].work(ui, small.is_some() && busy)?;
             let list = form == Form::Expanded && self.news.is_none() && self.asks.is_empty() && self.reading.is_none();
@@ -637,7 +928,10 @@ impl Activity for Ai {
                 (W, 62.0 + self.preview as f32 * 19.0)
             }
             Form::Expanded if self.news.is_some() => (W, 84.0),
-            Form::Expanded if self.open_reply().is_some() => (W, HEAD + self.page() + 20.0),
+            Form::Expanded if self.reading.is_some() => {
+                let field = self.open_reply().is_some_and(|(tool, s, ..)| self.hears(tool, s));
+                (W, HEAD + self.page() + 20.0 + if field { FIELD + 8.0 } else { 0.0 })
+            }
             Form::Expanded => {
                 let list = self.model.list().len() as f32 * LIST;
                 (W, self.list_top().max(TOP + ROW) + list + if list > 0.0 { 12.0 } else { TOP })
@@ -690,6 +984,9 @@ impl Activity for Ai {
                 self.aim = Some(card.ask.pids.clone());
                 return Ok(false);
             }
+            if card.question().is_some() {
+                return if early { Ok(true) } else { self.pressed(ui, x, y) };
+            }
             if early || y < top || y > top + BUTTON || !(PAD..=W - PAD).contains(&x) {
                 return Ok(true);
             }
@@ -698,9 +995,7 @@ impl Activity for Ai {
                 return Ok(true);
             }
             if let Some(card) = self.asks.pop_front() {
-                if let Some(s) = self.model.tools[0].sessions.iter_mut().find(|s| s.id == card.ask.session) {
-                    s.phase = Phase::Working;
-                }
+                self.resume(card.ask.from, &card.ask.session);
                 card.ask.answer(allow);
             }
             self.front(ui)?;
@@ -709,10 +1004,19 @@ impl Activity for Ai {
         if self.news.is_some() {
             return Ok(false);
         }
-        if let Some((_, s, ..)) = self.open_reply() {
+        if let Some((tool, s, ..)) = self.open_reply() {
             if y < HEAD && x < W / 2.0 {
                 self.reading = None;
                 self.draw(ui)?;
+                return Ok(true);
+            }
+            if y > HEAD + self.page() + 6.0 && self.hears(tool, s) {
+                if draft::on_button(x, (PAD, W - PAD * 2.0)) && !self.draft.empty() {
+                    self.send(ui)?;
+                } else {
+                    self.typing = true;
+                    self.draw(ui)?;
+                }
                 return Ok(true);
             }
             // The arrow opens the window; the text itself does nothing.
@@ -798,12 +1102,13 @@ const GAUGE_NUMBER: Style = style(12.5, 640.0, Align::Left);
 /// Percentage text, where it starts, and the width of the whole gauge.
 fn gauge(ui: &Ui, numbers: bool, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
     let number = match (numbers, tool.used(now)) {
+        _ if i == AGENT => String::new(),
         (false, _) => String::new(),
         (_, None) => "\u{2013}".into(),
         (_, Some(u)) => format!("{:.0}%", u * 100.0),
     };
     let x = 27.0 + ui.text.width(&label(i), GAUGE_NAME)?.ceil() + 4.5;
-    let wide = x + if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
+    let wide = x + if i == AGENT { 0.0 } else if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
     Ok((number, x, wide.min(GAUGE)))
 }
 
@@ -812,7 +1117,7 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
     let at = (14.0, PILL / 2.0);
     let used = tool.used(now);
     let phase = tool.top().and_then(|s| s.current(now));
-    let old = phase.is_none() && tool.limits.is_none_or(|l| now - l.at > OLD);
+    let old = phase.is_none() && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD);
     match phase {
         Some(Phase::Waiting) => {
             c.disc(at, 8.5, &c.color(ORANGE, 0.25)?);
@@ -822,7 +1127,7 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
         _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
-    if number.is_empty() {
+    if number.is_empty() && i != AGENT {
         ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
     }
     let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
@@ -830,35 +1135,74 @@ fn draw_gauge(c: &Canvas, i: usize, tool: &Tool, now: i64, (number, x, wide): &(
     c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
 }
 
-fn draw_ask(c: &Canvas, card: &Card, waiting: usize) -> Result<()> {
+fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool) -> Result<()> {
     let ask = &card.ask;
     let at = (PAD + 17.0, 34.0);
     c.disc(at, 17.0, &c.color(ORANGE, 0.2)?);
     tinted(c, &icons::ALERT, at, 21.0, ORANGE, 1.0)?;
     let (x, w) = (PAD + 46.0, W - PAD * 2.0 - 46.0 - 30.0);
     let more = if waiting > 1 { format!(" \u{b7} {} more", waiting - 1) } else { String::new() };
-    let title = format!("{} \u{b7} {}", label(0), ask.folder);
+    let title = format!("{} \u{b7} {}", label(ask.from), ask.folder);
     c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 14.0, w, 22.0), &c.white(1.0)?)?;
-    let what = format!("Wants to use {}{more}", ask.tool);
-    c.text.draw(c.dc, &what, style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
+    let what = match &ask.want {
+        Want::Leave { plan: true, .. } => "Wants to start on this plan".into(),
+        Want::Leave { tool, .. } => format!("Wants to use {tool}"),
+        Want::Choice(all) => {
+            let about = card.question().map(|q| q.header.as_str()).filter(|h| !h.is_empty()).unwrap_or("Has a question");
+            if all.len() > 1 { format!("{about} \u{b7} {} of {}", card.answers.len(), all.len()) } else { about.into() }
+        }
+    };
+    c.text.draw(c.dc, &(what + &more), style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
     tinted(c, &icons::GO, (W - PAD - 8.0, 34.0), 22.0, WHITE, 0.8)?;
     let h = card.page();
-    c.text.page(c.dc, &ask.detail, BODY, (PAD, ASK_TOP, W - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+    c.text.page(c.dc, card.text(), BODY, (PAD, ASK_TOP, W - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
     thumb(c, ASK_TOP, h, card.long, card.from)?;
+    if let Some(q) = card.question() {
+        return draw_options(c, card, q, typing);
+    }
+    let (whole, plan) = match ask.want {
+        Want::Leave { whole, plan, .. } => (whole, plan),
+        _ => return Ok(()),
+    };
     let top = card.height() - 16.0 - BUTTON;
     let wide = (W - PAD * 2.0 - 10.0) / 2.0;
     let bold = style(15.0, 620.0, Align::Center);
     let deny = (PAD, top, wide, BUTTON);
     c.pill(deny, &c.white(0.16)?);
-    c.text.draw(c.dc, "Deny", bold, deny, &c.white(1.0)?)?;
+    c.text.draw(c.dc, if plan { "Keep planning" } else { "Deny" }, bold, deny, &c.white(1.0)?)?;
     let allow = (PAD + wide + 10.0, top, wide, BUTTON);
-    let (text, back, front) = match (card.can_allow(), ask.whole) {
-        (true, _) => ("Allow", 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
-        (_, true) => ("Scroll to allow", 0.1, c.white(0.5)?),
-        _ => ("Too long to allow", 0.1, c.white(0.5)?),
+    let (text, back, front) = match (card.can_allow(), whole) {
+        (true, _) => (if plan { "Start" } else { "Allow" }, 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
+        (_, true) => (if plan { "Scroll to start" } else { "Scroll to allow" }, 0.1, c.white(0.5)?),
+        _ => (if plan { "Too long to start here" } else { "Too long to allow" }, 0.1, c.white(0.5)?),
     };
     c.pill(allow, &c.white(back)?);
     c.text.draw(c.dc, text, bold, allow, &front)
+}
+
+fn draw_options(c: &Canvas, card: &Card, q: &Question, typing: bool) -> Result<()> {
+    let wide = W - PAD * 2.0;
+    for (i, (name, about)) in q.options.iter().enumerate() {
+        let (y, tall) = (card.options() + i as f32 * OPTION, OPTION - 6.0);
+        let on = card.answers.last().is_some_and(|a| a.picks.contains(&i));
+        c.card((PAD, y, wide, tall), 12.0, &c.white(if on { 0.24 } else { 0.1 })?);
+        let x = PAD + 14.0;
+        // A mark on the right only where several can be chosen.
+        let room = wide - 28.0 - if q.many { 28.0 } else { 0.0 };
+        let (high, at) = if about.is_empty() { (tall, y) } else { (20.0, y + 3.0) };
+        c.text.draw(c.dc, name, style(14.0, 600.0, Align::Left), (x, at, room, high), &c.white(1.0)?)?;
+        if !about.is_empty() {
+            c.text.draw(c.dc, about, style(12.0, 480.0, Align::Left), (x, y + 21.0, room, 16.0), &c.white(0.55)?)?;
+        }
+        if q.many {
+            let at = (PAD + wide - 20.0, y + tall / 2.0);
+            c.disc(at, 9.0, &c.white(if on { 0.95 } else { 0.14 })?);
+            if on {
+                tinted(c, &icons::CHECK, at, 13.0, (0.0, 0.0, 0.0), 1.0)?;
+            }
+        }
+    }
+    draft::draw(c, &card.draft, typing, "Something else", card.answered(), (PAD, card.field(), wide))
 }
 
 /// Scroll position of a text `long` DIPs tall in a box of height `h`.
@@ -892,7 +1236,12 @@ fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<
 
 /// Tool name as the user knows it, taken from its own folder.
 fn label(tool: usize) -> String {
-    ai::name([HOOKED, LOGGED][tool])
+    ai::name(ai::TOOLS[tool])
+}
+
+/// One of something for each tool.
+fn each<T>(make: impl Fn(usize) -> Result<T>) -> Result<[T; TOOLS]> {
+    Ok([make(0)?, make(1)?, make(2)?])
 }
 
 /// Short length of time, such as "45 s" or "2 h".
@@ -1014,5 +1363,54 @@ mod tests {
         assert_eq!(age(100, 130), "Updated just now");
         assert_eq!(age(0, 60 * 5), "Updated 5 min ago");
         assert_eq!(age(0, 3600 * 30), "Updated 1 d ago");
+    }
+
+    fn card(want: Want) -> Card {
+        let answers = if matches!(want, Want::Choice(_)) { vec![Answer::default()] } else { vec![] };
+        Card {
+            ask: Ask::sample(want), since: 0, shown: None, long: 20.0, from: 0.0, read: true, answers, draft: Draft::default(),
+        }
+    }
+
+    fn asked(many: bool) -> Question {
+        let option = |name: &str| (name.to_string(), String::new());
+        Question { text: "Which?".into(), header: String::new(), options: vec![option("Red"), option("Blue")], many }
+    }
+
+    #[test]
+    fn presses_land_on_the_option_that_is_drawn_there() {
+        let c = card(Want::Choice(vec![asked(false)]));
+        let first = c.options();
+        assert_eq!(c.press(W / 2.0, first + 1.0), Press::Pick(0));
+        assert_eq!(c.press(W / 2.0, first + OPTION + 1.0), Press::Pick(1));
+        // Between options, above them and beside them is nothing.
+        for (x, y) in [(W / 2.0, first + OPTION - 2.0), (W / 2.0, first - 4.0), (4.0, first + 1.0)] {
+            assert_eq!(c.press(x, y), Press::Nothing);
+        }
+        assert_eq!(c.press(PAD + 40.0, c.field() + 5.0), Press::Write);
+        assert_eq!(c.press(W - PAD - 5.0, c.field() + 5.0), Press::Next);
+        assert!(card(Want::Choice(vec![Question { options: vec![Default::default(); 6], ..asked(true) }])).height() <= SHEET);
+    }
+
+    #[test]
+    fn every_question_gets_its_own_answer() {
+        let mut c = card(Want::Choice(vec![asked(true), asked(false)]));
+        assert!(!c.answered());
+        c.pick(1);
+        c.pick(0);
+        c.pick(1);
+        assert!(c.answered() && !c.next() && !c.answered());
+        c.draft.put(" green ");
+        assert!(c.answered() && c.next());
+        let want = [Answer { picks: vec![0], text: String::new() }, Answer { picks: vec![], text: "green".into() }];
+        assert_eq!(c.answers, want);
+    }
+
+    #[test]
+    fn a_question_is_never_simply_allowed() {
+        assert!(!card(Want::Choice(vec![asked(false)])).can_allow());
+        let leave = |whole| card(Want::Leave { tool: "Shell".into(), detail: "ls".into(), whole, plan: false });
+        assert!(leave(true).can_allow() && !leave(false).can_allow());
+        assert_eq!(leave(true).press(W / 2.0, 100.0), Press::Nothing);
     }
 }

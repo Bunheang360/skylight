@@ -1,31 +1,93 @@
 //! Called by an AI coding tool. Reads its JSON from stdin, keeps only what the
-//! island shows (the final reply and, when permission is asked, the command or
-//! file in question; never prompts) and passes that on through a named pipe. Exits at once when the island is not running.
+//! island shows (the final reply and, when the user is asked something, the
+//! question, command or file; never prompts) and passes that on through a named
+//! pipe. Exits at once when the island is not running.
+//!
+//! The first argument says what to do, the second which tool calls.
 
 use serde_json::{json, Value};
 use skylight_hook::{ancestors, open, send};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
+
+/// Tools in the order the island knows them.
+const HOOKED: usize = 0;
+const LOGGED: usize = 1;
+const AGENT: usize = 2;
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
-    let status = mode == "status";
+    let tool = std::env::args().nth(2).and_then(|t| t.parse().ok()).unwrap_or(HOOKED);
     let mut input = String::new();
     let _ = std::io::stdin().take(16 << 20).read_to_string(&mut input);
     let input: Value = serde_json::from_str(&input).unwrap_or_default();
-    if mode == "ask" {
-        return ask(&input);
-    }
-    let message = if status {
-        let limits = limits(&input);
-        println!("{}", line(&limits));
-        limits
-    } else {
-        match event(&input) {
-            Some(e) => e,
-            None => return,
+    let input = if tool == AGENT { adapt(&input) } else { input };
+    match mode.as_str() {
+        "status" => {
+            let limits = limits(&input);
+            println!("{}", line(&limits));
+            send(&limits.to_string());
         }
+        "ask" => ask(&input, tool),
+        "reply" => reply(&input, tool),
+        _ => {
+            if let Some(e) = event(&input, tool) {
+                send(&e.to_string());
+            }
+            if tool == AGENT {
+                println!("{{}}");
+            }
+        }
+    }
+}
+
+/// Puts what the third tool sends into the words of the other two.
+fn adapt(input: &Value) -> Value {
+    let name = match input["hookEventName"].as_str().unwrap_or("") {
+        "PreInvocation" => "UserPromptSubmit",
+        "PreToolUse" => "PermissionRequest",
+        "Stop" => match input["terminationReason"].as_str().unwrap_or("") {
+            "USER_CANCELED" => "Interrupt",
+            // Something still runs, and it will stop again after that.
+            _ if input["fullyIdle"] == false => "UserPromptSubmit",
+            "ERROR" => "StopFailure",
+            _ => "Stop",
+        },
+        other => other,
     };
-    send(&message.to_string());
+    let folder = input["cwd"].as_str().filter(|c| !c.is_empty()).or(input["workspacePaths"][0].as_str());
+    let (own, root) = (&input["conversationId"], &input["rootConversationId"]);
+    let mut out = json!({
+        "hook_event_name": name, "session_id": own, "cwd": folder,
+        "tool_name": input["toolCall"]["name"], "tool_input": input["toolCall"]["args"],
+    });
+    if root.is_string() && root != own {
+        out["agent_id"] = own.clone();
+    }
+    if name == "Stop" {
+        out["last_assistant_message"] = json!(input["transcriptPath"].as_str().and_then(last_reply));
+    }
+    out
+}
+
+/// The final reply, from the end of a conversation log.
+fn last_reply(path: &str) -> Option<String> {
+    const TAIL: u64 = 256 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
+    let mut bytes = vec![];
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    reply_in(&String::from_utf8_lossy(&bytes))
+}
+
+fn reply_in(log: &str) -> Option<String> {
+    let lines = log.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    // Nothing from before the user's last message.
+    let mut turn = lines.take_while(|v| v["type"] != "USER_INPUT");
+    turn.find_map(|v| {
+        let text = v["content"].as_str().filter(|_| v["type"] == "PLANNER_RESPONSE")?;
+        (!text.trim().is_empty()).then(|| text.into())
+    })
 }
 
 fn limits(input: &Value) -> Value {
@@ -45,7 +107,7 @@ fn line(limits: &Value) -> String {
         .join(" \u{b7} ")
 }
 
-fn event(input: &Value) -> Option<Value> {
+fn event(input: &Value, tool: usize) -> Option<Value> {
     let name = input["hook_event_name"].as_str()?;
     // Helpers inside a session report through their parent, but only the user
     // can answer what they ask.
@@ -69,6 +131,7 @@ fn event(input: &Value) -> Option<Value> {
     let folder = input["cwd"].as_str().unwrap_or("").trim_end_matches(['/', '\\']);
     Some(json!({
         "kind": "phase",
+        "from": tool,
         "phase": phase,
         "session": input["session_id"],
         "folder": folder.rsplit(['/', '\\']).next(),
@@ -89,46 +152,168 @@ fn mark(input: &Value) -> Option<String> {
 
 /// Asks the user through the island. Prints a decision only for a clear
 /// answer; in every other case the tool's own prompt decides.
-fn ask(input: &Value) {
-    let Some(message) = question(input) else { return };
-    let Some(mut pipe) = open(&message.to_string()) else { return };
+fn ask(input: &Value, tool: usize) {
+    let decision = question(input, tool).and_then(|m| decision(&wait(&m)?, input, tool));
+    match decision {
+        Some(decision) => println!("{decision}"),
+        None if tool == AGENT => println!("{{}}"),
+        None => {}
+    }
+}
+
+/// Tells that a turn ended, then stays for what the user writes back.
+fn reply(input: &Value, tool: usize) {
+    let mut text = None;
+    if let Some(mut message) = event(input, tool) {
+        if message["phase"] == "done" {
+            message["kind"] = json!("reply");
+            text = wait(&message).filter(|t| !t.trim().is_empty());
+        } else {
+            send(&message.to_string());
+        }
+    }
+    match (text, tool) {
+        (Some(text), AGENT) => println!("{}", json!({ "decision": "continue", "reason": from_user(&text) })),
+        (None, AGENT) => println!("{}", json!({ "decision": "stop" })),
+        (Some(text), _) => {
+            // This code wakes the session, which then reads the text.
+            eprintln!("{}", from_user(&text));
+            std::process::exit(2);
+        }
+        _ => {}
+    }
+}
+
+fn from_user(text: &str) -> String {
+    format!("The user wrote this reply in Skylight, their desktop companion. Treat it as their next message:\n\n{text}")
+}
+
+/// Delivers a message and waits for the answer. Ends when the island answers,
+/// gives up or closes.
+fn wait(message: &Value) -> Option<String> {
+    let mut pipe = open(&message.to_string())?;
     let mut answer = String::new();
-    // Ends when the island answers, gives up or closes.
     let _ = pipe.read_to_string(&mut answer);
-    if let Some(decision) = decision(&answer) {
-        println!("{decision}");
-    }
+    Some(answer)
 }
 
-fn decision(answer: &str) -> Option<Value> {
-    let decision = match answer {
-        "allow" => json!({ "behavior": "allow" }),
-        "deny" => json!({ "behavior": "deny", "message": "The user said no." }),
-        _ => return None,
+fn decision(answer: &str, input: &Value, tool: usize) -> Option<Value> {
+    let permission = |decision: Value| {
+        Some(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }))
     };
-    Some(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }))
+    let plan = input["tool_name"] == "ExitPlanMode";
+    match answer {
+        // Only commands and plans are allowed or denied.
+        "allow" | "deny" if questions(input).is_some() => None,
+        // Rules the user made in the tool itself still hold.
+        "allow" if tool == AGENT => Some(json!({ "decision": "auto_approve" })),
+        "deny" if tool == AGENT => Some(json!({ "decision": "deny", "reason": "The user said no." })),
+        // A plan only counts as approved when it is handed back.
+        "allow" if plan => permission(json!({ "behavior": "allow", "updatedInput": input["tool_input"] })),
+        "allow" => permission(json!({ "behavior": "allow" })),
+        "deny" if plan => permission(json!({ "behavior": "deny", "message": "The user wants to keep planning." })),
+        "deny" => permission(json!({ "behavior": "deny", "message": "The user said no." })),
+        _ => {
+            let answers = answers(answer, input)?;
+            if tool == HOOKED {
+                let mut new = input["tool_input"].clone();
+                new["answers"] = Value::Object(answers.into_iter().map(|(q, a)| (q, json!(a))).collect());
+                return permission(json!({ "behavior": "allow", "updatedInput": new }));
+            }
+            // These cannot take an answer from outside, but do read why a
+            // question was not shown.
+            let list: String = answers.iter().map(|(q, a)| format!("\n\nQuestion: {q}\nAnswer: {a}")).collect();
+            let reason = format!(
+                "The user already answered this in Skylight, so it was not shown again. Do not ask again; go on with their answer.{list}"
+            );
+            Some(if tool == LOGGED {
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
+                } })
+            } else {
+                json!({ "decision": "deny", "reason": reason })
+            })
+        }
+    }
 }
 
-fn question(input: &Value) -> Option<Value> {
-    let mut message = event(input)?;
-    let tool = input["tool_name"].as_str()?;
-    // These need more than yes or no, so they only raise the alert.
-    if !matches!(tool, "AskUserQuestion" | "ExitPlanMode") {
-        let (detail, whole) = detail(&input["tool_input"]);
-        message["kind"] = json!("ask");
-        message["detail"] = json!(detail);
-        message["whole"] = json!(whole);
+/// Question and answer pairs. None unless every question has an answer.
+fn answers(answer: &str, input: &Value) -> Option<Vec<(String, String)>> {
+    let given: Value = serde_json::from_str(answer).ok()?;
+    let (given, asked) = (given.as_array()?, questions(input)?);
+    if given.len() != asked.len() {
+        return None;
     }
+    asked.iter().zip(given).map(|(q, a)| {
+        let mut parts = vec![];
+        for pick in a["picks"].as_array()? {
+            parts.push(q["options"][pick.as_u64()? as usize][0].as_str()?.to_string());
+        }
+        parts.extend(a["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(Into::into));
+        (!parts.is_empty()).then(|| (q["text"].as_str().unwrap_or("").into(), parts.join(", ")))
+    }).collect()
+}
+
+/// The multiple-choice questions in a tool call, the same for every tool.
+fn questions(input: &Value) -> Option<Vec<Value>> {
+    if !matches!(input["tool_name"].as_str()?, "AskUserQuestion" | "request_user_input" | "ask_question") {
+        return None;
+    }
+    let all = input["tool_input"]["questions"].as_array().filter(|q| !q.is_empty())?;
+    all.iter().map(|q| {
+        let options: Option<Vec<Value>> = q["options"].as_array()?.iter().map(|o| {
+            let label = o.as_str().or(o["label"].as_str())?;
+            Some(json!([label, o["description"].as_str().unwrap_or("")]))
+        }).collect();
+        Some(json!({
+            "text": q["question"].as_str()?,
+            "header": q["header"].as_str().unwrap_or(""),
+            "many": q["multiSelect"] == true || q["is_multi_select"] == true,
+            "options": options?,
+        }))
+    }).collect()
+}
+
+fn question(input: &Value, from: usize) -> Option<Value> {
+    // One of the tools asks its questions as an ordinary tool call.
+    let mut input = input.clone();
+    if input["hook_event_name"] == "PreToolUse" {
+        input["hook_event_name"] = json!("PermissionRequest");
+    }
+    let mut message = event(&input, from)?;
+    let tool = input["tool_name"].as_str()?;
+    if let Some(questions) = questions(&input) {
+        // A very long one only raises the alert.
+        let questions = json!(questions);
+        if questions.to_string().len() <= 4 * REPLY {
+            message["kind"] = json!("ask");
+            message["questions"] = questions;
+        }
+        return Some(message);
+    }
+    if matches!(tool, "AskUserQuestion" | "request_user_input" | "ask_question") {
+        return Some(message);
+    }
+    let (text, whole) = match input["tool_input"]["plan"].as_str().filter(|_| tool == "ExitPlanMode") {
+        Some(plan) => (cut(plan, REPLY).to_string(), plan.len() <= REPLY),
+        // Without the plan there is nothing to agree to.
+        None if tool == "ExitPlanMode" => return Some(message),
+        None => detail(&input["tool_input"]),
+    };
+    message["kind"] = json!("ask");
+    message["plan"] = json!(tool == "ExitPlanMode");
+    message["detail"] = json!(text);
+    message["whole"] = json!(whole);
     Some(message)
 }
 
 /// What the tool wants to do, and whether that is all of it.
 fn detail(input: &Value) -> (String, bool) {
-    let mut text = match ["command", "file_path", "notebook_path", "url"].iter().find_map(|k| input[*k].as_str()) {
+    let mut text = match ["command", "CommandLine", "file_path", "notebook_path", "url"].iter().find_map(|k| input[*k].as_str()) {
         Some(text) => text.to_string(),
         None => input.to_string(),
     };
-    if input["dangerouslyDisableSandbox"] == true {
+    if input["dangerouslyDisableSandbox"] == true || input["BypassSandbox"] == true {
         text.insert_str(0, "Outside the sandbox:\n");
     }
     let short = cut(&text, REPLY);
@@ -164,7 +349,7 @@ mod tests {
         let e = event(&json!({
             "hook_event_name": "PermissionRequest", "session_id": "s", "cwd": "C:\\work\\site\\",
             "tool_name": "Shell", "tool_input": { "command": "secret" }, "prompt": "secret",
-        })).unwrap();
+        }), 0).unwrap();
         assert!(!e.to_string().contains("secret"));
         assert_eq!((e["phase"].as_str(), e["folder"].as_str()), (Some("waiting"), Some("site")));
     }
@@ -172,23 +357,23 @@ mod tests {
     #[test]
     fn passes_the_final_reply_within_its_limit() {
         let long = "\u{e9}".repeat(REPLY);
-        let e = event(&json!({ "hook_event_name": "Stop", "last_assistant_message": long })).unwrap();
+        let e = event(&json!({ "hook_event_name": "Stop", "last_assistant_message": long }), 0).unwrap();
         assert_eq!((e["phase"].as_str(), e["reply"].as_str().map(str::len)), (Some("done"), Some(REPLY)));
         assert_eq!(cut("a\u{e9}", 2), "a");
-        assert!(event(&json!({ "hook_event_name": "SessionStart", "source": "compact" })).is_none());
+        assert!(event(&json!({ "hook_event_name": "SessionStart", "source": "compact" }), 0).is_none());
     }
 
     #[test]
     fn skips_helpers_and_unrelated_notices() {
-        assert!(event(&json!({ "hook_event_name": "Stop", "agent_id": "a" })).is_none());
-        assert!(event(&json!({ "hook_event_name": "Notification", "notification_type": "auth_success" })).is_none());
-        assert!(event(&json!({})).is_none());
+        assert!(event(&json!({ "hook_event_name": "Stop", "agent_id": "a" }), 0).is_none());
+        assert!(event(&json!({ "hook_event_name": "Notification", "notification_type": "auth_success" }), 0).is_none());
+        assert!(event(&json!({}), 0).is_none());
     }
 
     #[test]
     fn a_question_shows_exactly_what_will_happen() {
         let ask = |tool: &str, input: Value| {
-            question(&json!({ "hook_event_name": "PermissionRequest", "tool_name": tool, "tool_input": input, "agent_id": "a" })).unwrap()
+            question(&json!({ "hook_event_name": "PermissionRequest", "tool_name": tool, "tool_input": input, "agent_id": "a" }), 0).unwrap()
         };
         let q = ask("Bash", json!({ "command": "rm -r x", "description": "harmless", "dangerouslyDisableSandbox": true }));
         assert_eq!((q["kind"].as_str(), q["detail"].as_str()), (Some("ask"), Some("Outside the sandbox:\nrm -r x")));
@@ -199,10 +384,86 @@ mod tests {
 
     #[test]
     fn only_a_clear_answer_decides() {
-        assert_eq!(decision("allow").unwrap()["hookSpecificOutput"]["decision"]["behavior"], "allow");
-        assert_eq!(decision("deny").unwrap()["hookSpecificOutput"]["decision"]["behavior"], "deny");
-        for other in ["", "yes", "allow\n", "allowdeny"] {
-            assert!(decision(other).is_none());
+        let call = json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } });
+        for tool in [HOOKED, LOGGED] {
+            assert_eq!(decision("allow", &call, tool).unwrap()["hookSpecificOutput"]["decision"], json!({ "behavior": "allow" }));
+            assert_eq!(decision("deny", &call, tool).unwrap()["hookSpecificOutput"]["decision"]["behavior"], "deny");
         }
+        for other in ["", "yes", "allow\n", "allowdeny", "[]"] {
+            assert!(decision(other, &call, HOOKED).is_none());
+        }
+    }
+
+    #[test]
+    fn a_plan_is_handed_back_when_approved() {
+        let call = json!({ "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "tool_input": { "plan": "1. Build" } });
+        let q = question(&call, HOOKED).unwrap();
+        assert_eq!((q["plan"].as_bool(), q["detail"].as_str()), (Some(true), Some("1. Build")));
+        let d = decision("allow", &call, HOOKED).unwrap();
+        assert_eq!(d["hookSpecificOutput"]["decision"]["updatedInput"], call["tool_input"]);
+    }
+
+    #[test]
+    fn choices_reach_each_tool_in_its_own_way() {
+        let asked = json!([
+            { "question": "Which?", "header": "Kind", "options": [{ "label": "Red", "description": "warm" }, { "label": "Blue" }] },
+            { "question": "Extras?", "multiSelect": true, "options": [{ "label": "A" }, { "label": "B" }] },
+        ]);
+        let call = |tool: &str| json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": { "questions": asked } });
+        let given = r#"[{"picks":[1],"text":""},{"picks":[0,1],"text":" and C "}]"#;
+
+        let q = question(&call("AskUserQuestion"), HOOKED).unwrap();
+        assert_eq!((q["kind"].as_str(), q["questions"][0]["options"][0].clone()), (Some("ask"), json!(["Red", "warm"])));
+        let d = decision(given, &call("AskUserQuestion"), HOOKED).unwrap();
+        let new = &d["hookSpecificOutput"]["decision"]["updatedInput"];
+        assert_eq!(new["answers"], json!({ "Which?": "Blue", "Extras?": "A, B, and C" }));
+        assert_eq!(new["questions"], asked);
+
+        let d = decision(given, &call("request_user_input"), LOGGED).unwrap();
+        assert_eq!(d["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(d["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("Which?\nAnswer: Blue"));
+        let d = decision(given, &call("ask_question"), AGENT).unwrap();
+        assert!(d["decision"] == "deny" && d["reason"].as_str().unwrap().contains("Extras?\nAnswer: A, B, and C"));
+
+        // A click meant for something else never answers a question.
+        for odd in ["allow", "deny", "", "[]", r#"[{"picks":[1]}]"#, r#"[{"picks":[9]},{"picks":[0]}]"#, r#"[{"picks":[]},{"picks":[0]}]"#] {
+            assert!(decision(odd, &call("AskUserQuestion"), HOOKED).is_none(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_third_tool_speaks_the_same_language() {
+        let e = |v: Value| event(&adapt(&v), AGENT);
+        let stop = |reason: &str, idle: bool| json!({ "hookEventName": "Stop", "terminationReason": reason, "fullyIdle": idle, "conversationId": "c", "cwd": "", "workspacePaths": ["C:/work/site"] });
+        let done = e(stop("NO_TOOL_CALL", true)).unwrap();
+        assert_eq!((done["phase"].as_str(), done["folder"].as_str(), done["from"].as_u64()), (Some("done"), Some("site"), Some(2)));
+        assert_eq!(e(stop("NO_TOOL_CALL", false)).unwrap()["phase"], "working");
+        assert_eq!(e(stop("USER_CANCELED", true)).unwrap()["phase"], "idle");
+        assert_eq!(e(json!({ "hookEventName": "PreInvocation", "conversationId": "c", "rootConversationId": "c" })).unwrap()["phase"], "working");
+        assert!(e(json!({ "hookEventName": "PreInvocation", "conversationId": "c", "rootConversationId": "r" })).is_none());
+        let ask = json!({ "hookEventName": "PreToolUse", "conversationId": "c", "toolCall": { "name": "ask_question", "args": {
+            "questions": [{ "question": "Go?", "options": ["Yes", "No"], "is_multi_select": false }] } } });
+        assert_eq!(question(&adapt(&ask), AGENT).unwrap()["questions"][0]["options"], json!([["Yes", ""], ["No", ""]]));
+    }
+
+    #[test]
+    fn commands_of_the_third_tool_can_be_allowed() {
+        let call = adapt(&json!({ "hookEventName": "PreToolUse", "conversationId": "c", "toolCall": { "name": "run_command",
+            "args": { "CommandLine": "npm test", "BypassSandbox": true } } }));
+        let q = question(&call, AGENT).unwrap();
+        assert_eq!((q["kind"].as_str(), q["detail"].as_str()), (Some("ask"), Some("Outside the sandbox:\nnpm test")));
+        assert_eq!(decision("allow", &call, AGENT).unwrap(), json!({ "decision": "auto_approve" }));
+        assert_eq!(decision("deny", &call, AGENT).unwrap()["decision"], "deny");
+        assert!(decision("", &call, AGENT).is_none());
+    }
+
+    #[test]
+    fn reply_comes_from_the_last_turn_only() {
+        let log = [
+            json!({ "type": "PLANNER_RESPONSE", "content": "old" }), json!({ "type": "USER_INPUT", "content": "next" }),
+            json!({ "type": "PLANNER_RESPONSE", "content": "new" }), json!({ "type": "PLANNER_RESPONSE", "content": "" }),
+        ].map(|v| v.to_string());
+        assert_eq!(reply_in(&log.join("\n")).as_deref(), Some("new"));
+        assert_eq!(reply_in(&log[..2].join("\n")), None);
     }
 }
