@@ -22,6 +22,10 @@ if [ "${1:-}" = universal ]; then
 else
     targets=$(rustc -vV | sed -n 's/^host: //p')
 fi
+# Without this the programs would contain the folders of whoever built them.
+sep=$(printf '\037')
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home${sep}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo${sep}--remap-path-prefix=$root=src"
+export CARGO_ENCODED_RUSTFLAGS
 for target in $targets; do
     cargo build --release --workspace --target "$target"
 done
