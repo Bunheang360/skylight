@@ -1,4 +1,6 @@
-# Builds the programs and packs them for others, as target\skylight.zip.
+# Builds the programs and packs them for others, as target\SkylightSetup.exe and
+# target\skylight.zip. The setup needs the compiler for setup.iss: in PATH, in
+# target\tools\inno, or installed.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
@@ -19,3 +21,11 @@ $files += (Join-Path $root 'README.md'), (Join-Path $root 'crates\skylight\asset
 $zip = Join-Path $root 'target\skylight.zip'
 Compress-Archive $files $zip -Force
 "Packed $zip"
+$iscc = @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source, (Join-Path $root 'target\tools\inno\ISCC.exe')) +
+    @($env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:LOCALAPPDATA\Programs" | ForEach-Object { "$_\Inno Setup *\ISCC.exe" }) |
+    Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { (Resolve-Path $_).Path } | Select-Object -First 1
+if (-not $iscc) { throw 'The setup was not built, because its compiler (ISCC.exe) was not found.' }
+$version = [regex]::Match((Get-Content (Join-Path $root 'Cargo.toml') -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
+& $iscc /Q "/DVersion=$version" "/DBuilt=$built" (Join-Path $PSScriptRoot 'setup.iss')
+if ($LASTEXITCODE) { throw 'The setup was not built.' }
+"Packed $(Join-Path $root 'target\SkylightSetup.exe'), version $version"

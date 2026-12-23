@@ -1,0 +1,221 @@
+; One file that installs, updates and removes the app for the current user.
+; Built by package.ps1, which passes the version and the folder of the programs.
+; It does the same as install.ps1 and uninstall.ps1.
+
+; Another name and id make a copy for trying it out.
+#ifndef App
+  #define App "Skylight"
+  #define Id "6B0B7C52-6C0E-4E0B-9C55-0F3D7A3B8E21"
+#endif
+
+[Setup]
+AppId={{{#Id}}
+AppName={#App}
+AppVersion={#Version}
+AppVerName={#App} {#Version}
+VersionInfoVersion={#Version}
+DefaultDirName={localappdata}\{#App}
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+; No administrator rights needed.
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+MinVersion=10.0.19041
+ChangesEnvironment=yes
+; The app is asked to close below, and opened again at the end.
+CloseApplications=no
+WizardStyle=modern dynamic
+SetupIconFile=..\crates\skylight\assets\app.ico
+UninstallDisplayIcon={app}\skylight.exe
+UninstallDisplayName={#App}
+Compression=lzma2/max
+SolidCompression=yes
+OutputDir=..\target
+OutputBaseFilename={#App}Setup
+
+[Messages]
+FinishedLabel=[name] is installed.%n%nIt connects to your AI tools by adding entries to their settings files. You can turn that off in its settings, under "AI tools".
+FinishedLabelNoIcons=[name] is installed.%n%nIt connects to your AI tools by adding entries to their settings files. You can turn that off in its settings, under "AI tools".
+
+[Tasks]
+Name: startup; Description: "Open {#App} when I sign in"
+Name: path; Description: "Add the ""sky"" command to terminals, to follow builds and tests on the island"
+
+[Files]
+Source: "{#Built}\skylight.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Built}\skylight-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Built}\sky.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "old-name.ps1"; Flags: dontcopy
+Source: "path.ps1"; Flags: dontcopy
+
+[Icons]
+Name: "{userprograms}\{#App}"; Filename: "{app}\skylight.exe"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#App}"; ValueData: """{app}\skylight.exe"""; Tasks: startup; Flags: uninsdeletevalue
+
+[Run]
+Filename: "{app}\skylight.exe"; Description: "Open {#App}"; Flags: nowait postinstall skipifsilent
+; Silent updates open it again if it was open.
+Filename: "{app}\skylight.exe"; Flags: nowait; Check: WizardSilent and WasOpen
+
+[UninstallRun]
+; Takes our entries out of the AI tools' settings, and ends the voice chat sign-in.
+Filename: "{app}\skylight.exe"; Parameters: "--disconnect"; RunOnceId: "Disconnect"; Flags: runhidden
+
+[Code]
+const
+  Running = 'SkylightSingleInstance';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  CloseMessage = $0010;
+
+var
+  Open: Boolean;
+
+function WasOpen: Boolean;
+begin
+  Result := Open;
+end;
+
+{ Asks the app to close, the same way Windows does at sign-out. }
+function CloseApp: Boolean;
+var
+  Window: HWND;
+  I: Integer;
+begin
+  Window := FindWindowByClassName('SkylightInput');
+  if Window <> 0 then
+    PostMessage(Window, CloseMessage, 0, 0);
+  for I := 1 to 50 do
+  begin
+    if not CheckForMutexes(Running) then
+      Break;
+    Sleep(100);
+  end;
+  Result := not CheckForMutexes(Running);
+  { Its helper notices a moment later. }
+  if Window <> 0 then
+    Sleep(500);
+end;
+
+function Settings: String;
+begin
+  Result := ExpandConstant('{userappdata}\Skylight\settings.txt');
+  if not FileExists(Result) then
+    Result := ExpandConstant('{userappdata}\Dynamic Islet\settings.txt');
+end;
+
+{ True when the user switched off opening at sign-in, in the app. }
+function StaysOff: Boolean;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+  Line: String;
+begin
+  Result := False;
+  if not LoadStringsFromFile(Settings, Lines) then
+    Exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lowercase(Lines[I]);
+    StringChangeEx(Line, ' ', '', True);
+    if Line = 'start_with_windows=no' then
+      Result := True;
+  end;
+end;
+
+procedure InitializeWizard;
+begin
+  if StaysOff then
+    WizardSelectTasks('!startup');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Open := CheckForMutexes(Running);
+  if not CloseApp then
+    Result := 'Skylight is still open. Please quit it with a right-click on the island, then try again.';
+end;
+
+procedure Script(Name, Arguments: String);
+var
+  Code: Integer;
+begin
+  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\') + Name + '" ' + Arguments,
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+procedure SetPath(Add: Boolean);
+var
+  Old, New, Folder, Part, Rest: String;
+  At: Integer;
+  There: Boolean;
+begin
+  Folder := ExpandConstant('{app}');
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Old) then
+    Old := '';
+  { Other entries, and variables inside them, stay exactly as they are. }
+  Rest := Old;
+  New := '';
+  There := False;
+  while Rest <> '' do
+  begin
+    At := Pos(';', Rest);
+    if At = 0 then
+      At := Length(Rest) + 1;
+    Part := Copy(Rest, 1, At - 1);
+    Delete(Rest, 1, At);
+    if CompareText(RemoveBackslash(Part), Folder) = 0 then
+      There := True
+    else
+    begin
+      if New <> '' then
+        New := New + ';';
+      New := New + Part;
+    end;
+  end;
+  if Add and not There then
+  begin
+    if (Old <> '') and (Copy(Old, Length(Old), 1) <> ';') then
+      Old := Old + ';';
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Old + Folder);
+  end
+  else if There and not Add then
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', New);
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step <> ssPostInstall then
+    Exit;
+  { From when the app had another name. }
+  if DirExists(ExpandConstant('{localappdata}\DynamicIslet')) then
+  begin
+    ExtractTemporaryFile('path.ps1');
+    ExtractTemporaryFile('old-name.ps1');
+    Script('old-name.ps1', '-Hook "' + ExpandConstant('{app}\skylight-hook.exe') + '"');
+  end;
+  SetPath(WizardIsTaskSelected('path'));
+  { Unticked during an update. }
+  if not WizardIsTaskSelected('startup') then
+    RegDeleteValue(HKCU, RunKey, '{#App}');
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := CloseApp;
+  if not Result then
+    MsgBox('Skylight is still open. Please quit it with a right-click on the island, then try again.', mbError, MB_OK);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if Step = usPostUninstall then
+  begin
+    SetPath(False);
+    { Also when the app itself switched it on. }
+    RegDeleteValue(HKCU, RunKey, '{#App}');
+  end;
+end;
