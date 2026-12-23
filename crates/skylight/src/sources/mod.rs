@@ -2,6 +2,8 @@
 
 pub mod ai;
 pub mod apps;
+#[cfg_attr(windows, path = "../windows/sources/behind.rs")]
+#[cfg_attr(not(windows), path = "../linux/sources/behind.rs")]
 pub mod behind;
 pub mod bluetooth;
 pub mod calls;
@@ -9,19 +11,29 @@ pub mod levels;
 pub mod lyrics;
 pub mod media;
 pub mod memory;
+#[cfg_attr(windows, path = "../windows/sources/mixer.rs")]
+#[cfg_attr(not(windows), path = "../linux/sources/mixer.rs")]
 pub mod mixer;
 pub mod notices;
 pub mod picture;
 pub mod power;
 pub mod run;
 pub mod voice;
+#[cfg_attr(windows, path = "../windows/sources/volume.rs")]
+#[cfg_attr(not(windows), path = "../linux/sources/volume.rs")]
 pub mod volume;
 pub mod web;
 
+/// The Linux sound server and message bus, for the sources there.
+#[cfg(not(windows))]
+#[path = "../linux/sources/pipewire.rs"]
+mod pipewire;
+#[cfg(not(windows))]
+#[path = "../linux/sources/bus.rs"]
+mod bus;
+
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::OnceLock;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub enum Event {
     /// Song on show, every player, and the favourite's id.
@@ -55,22 +67,39 @@ pub enum Event {
     /// A picture for the background was chosen, or why that failed.
     Picture(std::result::Result<Box<picture::Picture>, String>),
     /// The screen behind the island changed.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Behind(Box<behind::Shot>),
+    /// What Windows sends to a window arrives this way.
+    #[cfg(not(windows))]
+    Desktop(Desktop),
 }
 
-static OUT: OnceLock<(Sender<Event>, isize)> = OnceLock::new();
+#[cfg(not(windows))]
+pub enum Desktop {
+    /// A keyboard shortcut, passed on by another start of the program.
+    Key(usize),
+    /// Started again, which means the user looks for it.
+    Again,
+    /// The charger or the battery changed.
+    Power,
+}
 
-/// Call once. `window` receives `WM_APP` when events are waiting.
-pub fn connect(window: HWND) -> Receiver<Event> {
+/// Tells the UI thread that events are waiting.
+type Wake = Box<dyn Fn() + Send + Sync>;
+
+static OUT: OnceLock<(Sender<Event>, Wake)> = OnceLock::new();
+
+/// Call once.
+pub fn connect(wake: Wake) -> Receiver<Event> {
     let (send, receive) = channel();
-    let _ = OUT.set((send, window.0 as isize));
+    let _ = OUT.set((send, wake));
     receive
 }
 
 pub fn post(event: Event) {
-    if let Some((send, window)) = OUT.get() {
+    if let Some((send, wake)) = OUT.get() {
         if send.send(event).is_ok() {
-            let _ = unsafe { PostMessageW(Some(HWND(*window as _)), WM_APP, WPARAM(0), LPARAM(0)) };
+            wake();
         }
     }
 }

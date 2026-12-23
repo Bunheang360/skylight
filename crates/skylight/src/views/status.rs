@@ -4,16 +4,15 @@
 use super::parts::{color, tinted};
 use super::touch::pop;
 use super::{left, Activity, Form, Pointer, PILL};
+use crate::launch::Place;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::bluetooth::{Device, Kind};
 use crate::sources::power::Change;
 use crate::ui::{ms, Layer, Ui};
-use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
+use windows::core::{Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Vector2;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::UI::Composition::*;
 
 type Rgb = (f32, f32, f32);
@@ -326,13 +325,9 @@ impl Activity for StatusView {
 
     /// Goes to the page of the system settings this is about.
     fn open(&self) {
-        let page: PCWSTR = match self.data {
-            Status::Power(_) => w!("ms-settings:powersleep"),
-            Status::Device(_) => w!("ms-settings:bluetooth"),
-        };
-        let page = page.0 as usize;
-        std::thread::spawn(move || unsafe {
-            ShellExecuteW(None, w!("open"), PCWSTR(page as _), None, None, SW_SHOWNORMAL);
+        crate::launch::settings(match self.data {
+            Status::Power(_) => Place::Power,
+            Status::Device(_) => Place::Bluetooth,
         });
     }
 }

@@ -2,7 +2,7 @@
 # target\skylight.zip. The setup needs the compiler for setup.iss: in PATH, in
 # target\tools\inno, or installed.
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 # Without this the programs would contain the folders of whoever built them.
 $sep = [string][char]0x1f

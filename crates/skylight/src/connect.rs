@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
 const MARK: &str = "skylight-hook";
+const HOOK: &str = if cfg!(windows) { "skylight-hook.exe" } else { "skylight-hook" };
 /// The same from when the app was called Dynamic Islet.
 const OLD: &str = "island-hook";
 const EVENTS: [&str; 9] = [
@@ -103,7 +104,7 @@ fn write(path: &Path, exe: Option<&str>, tool: usize, commands: bool) -> io::Res
 
 /// Where the hook program comes from: the folder this program is in.
 fn source() -> io::Result<PathBuf> {
-    Ok(std::env::current_exe()?.with_file_name("skylight-hook.exe"))
+    Ok(std::env::current_exe()?.with_file_name(HOOK))
 }
 
 /// False when the hook program is missing, so this is not a whole copy.
@@ -113,7 +114,11 @@ pub fn complete() -> bool {
 
 /// Where the tools find the hook program.
 fn target() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight").join("skylight-hook.exe")
+    #[cfg(windows)]
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    #[cfg(not(windows))]
+    let base = crate::boot::folder("XDG_DATA_HOME", ".local/share");
+    base.join("Skylight").join(HOOK)
 }
 
 /// Copies the hook program somewhere stable and returns its path.
@@ -125,6 +130,9 @@ fn place() -> io::Result<String> {
     let from = source()?;
     // Copying fails while the program runs, so leave an equal one alone.
     if fs::read(&from)? != fs::read(&to).unwrap_or_default() {
+        // Linux refuses to write over a program that runs, but not to replace it.
+        #[cfg(not(windows))]
+        let _ = fs::remove_file(&to);
         fs::copy(from, &to)?;
     }
     Ok(to.to_string_lossy().replace('\\', "/"))

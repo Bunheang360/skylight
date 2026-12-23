@@ -30,7 +30,8 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
     if tool > 1 {
         for (middle, radius, tint) in GLOWS {
             let corner = (at.0 - size / 2.0, at.1 - size / 2.0, size);
-            icons::draw(c.dc, icon, corner, &*c.glow(middle, radius, tint, alpha)?)?;
+            let ink = c.glow(middle, radius, tint, alpha)?;
+            icons::draw(c.dc, icon, corner, &ink)?;
         }
     }
     Ok(())

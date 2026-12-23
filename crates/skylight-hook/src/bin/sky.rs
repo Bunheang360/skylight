@@ -3,9 +3,14 @@
 use skylight_hook::{ancestors, send};
 use serde_json::{json, Value};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{exit, Command};
 use std::time::Instant;
+
+#[cfg_attr(windows, path = "../windows/run.rs")]
+#[cfg_attr(not(windows), path = "../linux/run.rs")]
+mod os;
+use os::find;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -19,7 +24,7 @@ fn main() {
         exit(127);
     };
     // Ctrl+C is for the command. This program stays to report the end.
-    unsafe { SetConsoleCtrlHandler(Some(keep), 1) };
+    os::stay();
     let name = title(&program.to_string_lossy(), args.first().map(|a| a.to_string_lossy()).as_deref());
     let folder = std::env::current_dir().ok().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
     let pids = ancestors();
@@ -44,15 +49,6 @@ fn main() {
     exit(code);
 }
 
-unsafe extern "system" fn keep(_: u32) -> i32 {
-    1
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
-}
-
 /// Program name plus a plain second word. Anything else could be a secret.
 fn title(program: &str, second: Option<&str>) -> String {
     let stem = Path::new(program).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -64,24 +60,6 @@ fn title(program: &str, second: Option<&str>) -> String {
     }
 }
 
-/// Looks a command up like the shell does, including scripts such as .cmd.
-fn find(program: &OsString) -> Option<PathBuf> {
-    let endings = std::env::var("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD".into());
-    let endings: Vec<&str> = endings.split(';').filter(|e| [".COM", ".EXE", ".BAT", ".CMD"].contains(&e.to_uppercase().as_str())).collect();
-    let given = Path::new(program);
-    let folders: Vec<PathBuf> = if given.components().count() > 1 {
-        vec![PathBuf::new()]
-    } else {
-        std::env::split_paths(&std::env::var_os("PATH")?).collect()
-    };
-    folders.iter().map(|f| f.join(given)).find_map(|base| {
-        if given.extension().is_some_and(|e| endings.iter().any(|x| x[1..].eq_ignore_ascii_case(&e.to_string_lossy()))) && base.is_file() {
-            return Some(base);
-        }
-        endings.iter().map(|e| PathBuf::from(format!("{}{}", base.display(), e.to_lowercase()))).find(|p| p.is_file())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,17 +67,27 @@ mod tests {
     #[test]
     fn titles_leave_out_anything_that_could_be_secret() {
         assert_eq!(title("cargo", Some("test")), "cargo test");
-        assert_eq!(title("C:\\bin\\npm.cmd", Some("build:prod")), "npm build:prod");
+        let script = if cfg!(windows) { "C:\\bin\\npm.cmd" } else { "/usr/bin/npm" };
+        assert_eq!(title(script, Some("build:prod")), "npm build:prod");
         for secret in ["--token=abc", "k3y", "https://a.b/c", "averyveryverylongword", ""] {
             assert_eq!(title("tool", Some(secret)), "tool", "{secret}");
         }
         assert_eq!(title("make", None), "make");
     }
 
+    #[cfg(windows)]
     #[test]
     fn finds_programs_on_the_path() {
         assert!(find(&"cmd".into()).is_some_and(|p| p.is_file()));
         assert!(find(&"cmd.exe".into()).is_some());
+        assert!(find(&"no-such-program".into()).is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_programs_on_the_path() {
+        assert!(find(&"sh".into()).is_some_and(|p| p.is_file()));
+        assert!(find(&"/bin/sh".into()).is_some());
         assert!(find(&"no-such-program".into()).is_none());
     }
 }

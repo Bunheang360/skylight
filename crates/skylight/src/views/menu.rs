@@ -98,6 +98,7 @@ pub enum Pick {
     /// AI usage in the bar.
     Usage,
     Numbers,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Private,
     Keys,
     Calls,

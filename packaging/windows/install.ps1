@@ -6,7 +6,7 @@
 param([switch]$NoStartup, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
 $from = $PSScriptRoot
-if (-not (Test-Path (Join-Path $from 'skylight.exe'))) { $from = Join-Path $PSScriptRoot '..\target\release' }
+if (-not (Test-Path (Join-Path $from 'skylight.exe'))) { $from = Join-Path $PSScriptRoot '..\..\target\release' }
 $to = Join-Path $env:LOCALAPPDATA 'Skylight'
 $exe = Join-Path $to 'skylight.exe'
 $files = 'skylight.exe', 'skylight-hook.exe', 'sky.exe'

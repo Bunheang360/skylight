@@ -12,3 +12,14 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Drawing in software on Linux has to keep up with the screen, so what does it
+# is built for speed rather than size. Windows uses none of these.
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.skylight-compose]
+opt-level = 3

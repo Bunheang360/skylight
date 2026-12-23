@@ -13,13 +13,11 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::Win32::System::Pipes::*;
+
+#[cfg_attr(windows, path = "../windows/sources/ai.rs")]
+#[cfg_attr(not(windows), path = "../linux/sources/ai.rs")]
+mod sys;
+use sys::{called, listen, running, Line, HOME};
 
 /// Home folders of the tools. Labels on screen come from these.
 pub const HOOKED: &str = ".claude";
@@ -128,38 +126,11 @@ impl Desk {
     }
 }
 
-/// Connection to a waiting hook.
-struct Line(HANDLE);
-unsafe impl Send for Line {}
-
-impl Drop for Line {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
-
-impl Line {
-    fn say(self, text: String) {
-        // The other side reads at its own pace.
-        std::thread::spawn(move || unsafe {
-            let line = self;
-            let _ = WriteFile(line.0, Some(text.as_bytes()), None, None);
-            let _ = FlushFileBuffers(line.0);
-        });
-    }
-
-    /// True while the hook still waits.
-    fn waiting(&self) -> bool {
-        unsafe { PeekNamedPipe(self.0, None, 0, None, None, None) }.is_ok()
-    }
-}
-
 impl Ask {
     /// One that nobody waits for.
     #[cfg(test)]
     pub fn sample(want: Want) -> Self {
-        let line = Line(HANDLE::default());
-        Self { from: 0, session: "s".into(), folder: "site".into(), pids: vec![], want, mark: None, line }
+        Self { from: 0, session: "s".into(), folder: "site".into(), pids: vec![], want, mark: None, line: Line::nobody() }
     }
 
     pub fn answer(self, allow: bool) {
@@ -188,15 +159,14 @@ pub fn program(pids: &[u32]) -> Option<String> {
 
 /// Leaves a message for a session of that tool, and tells how it went.
 pub fn queue(program: String, session: String, text: String) {
-    use std::os::windows::process::CommandExt;
     std::thread::spawn(move || {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let done = std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        sys::quiet(&mut command);
+        let done = command
             .args(["queue", "--thread", &session, "--resume", &format!("--message={text}")])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
             .status();
         if !done.is_ok_and(|s| s.success()) {
             post(Event::Unsent(session, text));
@@ -223,7 +193,7 @@ pub fn logged() -> bool {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE").unwrap_or_default().into()
+    std::env::var_os(HOME).unwrap_or_default().into()
 }
 
 pub fn now() -> i64 {
@@ -270,80 +240,33 @@ pub fn start() {
     }
 }
 
-/// One end of the pipe the hook program writes to. Only this user may open it.
-fn pipe(first: bool) -> Option<HANDLE> {
-    unsafe {
-        let mut rules = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            w!("D:P(A;;GA;;;OW)(A;;GA;;;SY)"), SDDL_REVISION_1, &mut rules, None,
-        )
-        .ok()?;
-        let access = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: rules.0,
-            bInheritHandle: false.into(),
-        };
-        let pipe = CreateNamedPipeW(
-            w!(r"\\.\pipe\skylight"),
-            if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX },
-            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            // Finished sessions keep theirs for a while.
-            PIPE_UNLIMITED_INSTANCES, 256, 4096, 0, Some(&access),
-        );
-        LocalFree(Some(HLOCAL(rules.0)));
-        (!pipe.is_invalid()).then_some(pipe)
+/// Takes in one message of the hook program. `line` still leads back to it.
+fn hear(text: Vec<u8>, line: Line, saved: &mut Vec<u8>) {
+    let Ok(v) = serde_json::from_slice::<Value>(&text) else { return };
+    if v["kind"] == "run" {
+        if let Some(mut run) = super::run::parse(&v) {
+            run.pids = lineage(run.pids, "").0;
+            post(Event::Run(run));
+        }
+        return;
     }
-}
-
-/// Reads one line from each connection of the hook program.
-fn listen() {
-    let mut saved = vec![];
-    let mut next = pipe(true);
-    while let Some(now_open) = next {
-        let line = Line(now_open);
-        let connected = unsafe {
-            ConnectNamedPipe(line.0, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED
-        };
-        // Ready for the next caller before this one is served.
-        next = pipe(false);
-        if !connected {
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        }
-        let (mut text, mut part, mut read) = (vec![], [0u8; 2048], 0);
-        while text.len() < 65536
-            && !text.ends_with(b"\n")
-            && unsafe { ReadFile(line.0, Some(&mut part), Some(&mut read), None) }.is_ok()
-            && read > 0
-        {
-            text.extend_from_slice(&part[..read as usize]);
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(&text) else { continue };
-        if v["kind"] == "run" {
-            if let Some(mut run) = super::run::parse(&v) {
-                run.pids = lineage(run.pids, "").0;
-                post(Event::Run(run));
-            }
-            continue;
-        }
-        let Some(update) = message(&v, now()) else { continue };
-        if matches!(update, Update::Limits(_)) && text != saved {
-            let _ = fs::write(store(), &text);
-            saved.clone_from(&text);
-        }
-        let from = v["from"].as_u64().map_or(0, |f| f as usize);
-        if from >= TOOLS.len() {
-            continue;
-        }
-        let more = match v["kind"].as_str() {
-            Some("ask") => question(&v, from, &update, line).map(|ask| Event::Ask(Box::new(ask))),
-            Some("reply") => desk(from, &update, line).map(Event::Desk),
-            _ => None,
-        };
-        post(Event::Ai(from, update));
-        if let Some(more) = more {
-            post(more);
-        }
+    let Some(update) = message(&v, now()) else { return };
+    if matches!(update, Update::Limits(_)) && text != *saved {
+        let _ = fs::write(store(), &text);
+        saved.clone_from(&text);
+    }
+    let from = v["from"].as_u64().map_or(0, |f| f as usize);
+    if from >= TOOLS.len() {
+        return;
+    }
+    let more = match v["kind"].as_str() {
+        Some("ask") => question(&v, from, &update, line).map(|ask| Event::Ask(Box::new(ask))),
+        Some("reply") => desk(from, &update, line).map(Event::Desk),
+        _ => None,
+    };
+    post(Event::Ai(from, update));
+    if let Some(more) = more {
+        post(more);
     }
 }
 
@@ -421,8 +344,8 @@ fn message(v: &Value, now: i64) -> Option<Update> {
 /// Leaves the desktop, which is above everything, out of a chain of processes
 /// and finds the one that is the tool from the home folder `tool`.
 fn lineage(mut pids: Vec<u32>, tool: &str) -> (Vec<u32>, Option<u32>) {
-    let name = |p: &u32| exe(*p).map(|e| stem(&e)).unwrap_or_default();
-    pids.retain(|p| name(p) != "explorer");
+    let name = |p: &u32| called(*p).map(|e| stem(&e)).unwrap_or_default();
+    pids.retain(|p| !["explorer", "systemd", "gnome-shell"].contains(&name(p).as_str()));
     let tool = tool.rsplit('/').next().unwrap_or(tool).trim_start_matches('.');
     // One comes in several editions, whose names begin the same.
     let owner = pids.iter().copied().find(|p| {
@@ -523,33 +446,6 @@ fn watch(root: &Path) {
         first = false;
         std::thread::park_timeout(if busy.is_empty() { LOOK } else { LOOK_BUSY });
     }
-}
-
-/// Processes called `name`, each followed by the ones above it.
-fn running(name: &str) -> Vec<u32> {
-    let (mut parents, mut found) = (HashMap::new(), vec![]);
-    unsafe {
-        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
-        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(all, &mut entry).is_ok();
-        while more {
-            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
-            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-            if stem(&String::from_utf16_lossy(&entry.szExeFile[..len])) == name {
-                found.push(entry.th32ProcessID);
-            }
-            more = Process32NextW(all, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(all);
-    }
-    let mut chain = vec![];
-    for mut pid in found {
-        while pid != 0 && !chain.contains(&pid) {
-            chain.push(pid);
-            pid = parents.get(&pid).copied().unwrap_or(0);
-        }
-    }
-    chain
 }
 
 /// Path, size and time of recent logs. Folders are year/month/day, and a

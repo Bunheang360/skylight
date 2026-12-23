@@ -15,13 +15,15 @@ pub fn color((r, g, b): (f32, f32, f32), a: f32) -> Color {
 }
 
 pub fn icon(c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
-    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &*c.white(alpha)?)
+    let ink = c.white(alpha)?;
+    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
 }
 
 pub fn tinted(
     c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, tint: (f32, f32, f32), alpha: f32,
 ) -> Result<()> {
-    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &*c.color(tint, alpha)?)
+    let ink = c.color(tint, alpha)?;
+    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
 }
 
 /// Rounded bar with a fill the compositor can move on its own.
@@ -99,7 +101,7 @@ impl Cover {
             Some(art) => ui.gpu.image(&art.pixels, art.side)?,
             None => ui.gpu.surface((60.0, 60.0), ui.scale, |dc| {
                 let c = Canvas { dc, text: &ui.text };
-                unsafe { dc.Clear(Some(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { r: 0.17, g: 0.17, b: 0.18, a: 1.0 })) };
+                c.fill((0.17, 0.17, 0.18));
                 icon(&c, &icons::NOTE, (30.0, 30.0), 32.0, 0.6)
             })?,
         };

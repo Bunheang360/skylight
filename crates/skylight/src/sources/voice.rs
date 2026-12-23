@@ -3,21 +3,19 @@
 //! user's permission once, asked by the chat app.
 
 use super::apps::exe;
-use super::media::{decode, Art};
+use super::media::Art;
 use super::{post, web, Event};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use windows::core::{Error, Result, HSTRING};
-use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference};
-use windows::Win32::Foundation::*;
-use windows::Win32::Security::Cryptography::*;
-use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
-use windows::Win32::System::Threading::*;
-use windows::Win32::System::IO::*;
+use std::time::Duration;
+use windows::core::Result;
+
+#[cfg_attr(windows, path = "../windows/sources/voice.rs")]
+#[cfg_attr(not(windows), path = "../linux/sources/voice.rs")]
+mod sys;
+use sys::{keep, kept, picture, random, sha256, thread_setup, Pipe, Wake};
 
 /// This app as registered with the chat service. Not a secret.
 pub const APP: &str = "1584995111119355997";
@@ -30,7 +28,7 @@ const PICTURES: &str = "cdn.discordapp.com";
 const LIVE: [&str; 5] =
     ["SPEAKING_START", "SPEAKING_STOP", "VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE"];
 /// Wait before looking for the chat app again.
-const AGAIN: u32 = 10_000;
+const AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Default)]
 pub struct Person {
@@ -148,13 +146,13 @@ enum Do {
 #[derive(Clone)]
 pub struct Remote {
     send: Sender<Do>,
-    wake: isize,
+    wake: Wake,
 }
 
 impl Remote {
     fn tell(&self, what: Do) {
         let _ = self.send.send(what);
-        let _ = unsafe { SetEvent(HANDLE(self.wake as _)) };
+        self.wake.set();
     }
     /// Asks the chat app for permission.
     pub fn link(&self) { self.tell(Do::Link) }
@@ -165,12 +163,12 @@ impl Remote {
 
 /// `side` is the size of pictures in pixels.
 pub fn start(side: u32) -> Result<Remote> {
-    let wake = unsafe { CreateEventW(None, false, false, None)? }.0 as isize;
+    let wake = Wake::new()?;
     let (send, wishes) = channel();
     let remote = Remote { send, wake };
     let own = remote.clone();
     std::thread::spawn(move || {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+        thread_setup();
         Worker { wishes, remote: own, side, pipe: None, asking: false, renewed: false, me: String::new(), room: None, set: (false, false), sent: 0, refused: false }.run()
     });
     Ok(remote)
@@ -207,9 +205,9 @@ impl Worker {
                     None => {}
                 }
             }
-            let wake = HANDLE(self.remote.wake as _);
+            let wake = self.remote.wake.clone();
             match &mut self.pipe {
-                Some(pipe) => match pipe.wait(wake) {
+                Some(pipe) => match pipe.wait(&wake) {
                     Ok(messages) => {
                         for (op, m) in messages {
                             self.message(op, m);
@@ -220,11 +218,11 @@ impl Worker {
                         if self.asking {
                             self.failed(&format!("{} closed the connection", name()));
                         }
-                        unsafe { WaitForSingleObject(wake, AGAIN) };
+                        wake.wait(Some(AGAIN));
                     }
                 },
                 None => {
-                    unsafe { WaitForSingleObject(wake, if linked() { AGAIN } else { INFINITE }) };
+                    wake.wait(linked().then_some(AGAIN));
                 }
             }
             while let Ok(wish) = self.wishes.try_recv() {
@@ -309,7 +307,7 @@ impl Worker {
     fn fetch(&self, id: String, path: String) {
         let (remote, side) = (self.remote.clone(), self.side);
         std::thread::spawn(move || {
-            unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+            thread_setup();
             if let Ok(art) = web::get(PICTURES, &path).and_then(|b| picture(&b, side)) {
                 remote.tell(Do::Picture(id, Arc::new(art)));
             }
@@ -325,7 +323,7 @@ impl Worker {
             // Refused, such as when this app is not allowed for the account.
             self.close();
             self.failed(&format!("{} said no. Your account may not be a tester yet", name()));
-            unsafe { WaitForSingleObject(HANDLE(self.remote.wake as _), AGAIN) };
+            self.remote.wake.wait(Some(AGAIN));
             return;
         }
         if op == 3 {
@@ -499,16 +497,6 @@ fn icon_path(url: &str) -> Option<String> {
     name.split('/').all(plain).then(|| format!("/icons/{name}.png?size=64"))
 }
 
-fn picture(bytes: &[u8], side: u32) -> Result<Art> {
-    let stream = InMemoryRandomAccessStream::new()?;
-    let writer = DataWriter::CreateDataWriter(&stream)?;
-    writer.WriteBytes(bytes)?;
-    writer.StoreAsync()?.join()?;
-    writer.DetachStream()?;
-    stream.Seek(0)?;
-    decode(&RandomAccessStreamReference::CreateFromStream(&stream)?.into(), side)
-}
-
 /// The sign-in, kept encrypted for this account of this PC.
 struct Key {
     access: String,
@@ -563,43 +551,25 @@ impl Key {
     fn save(&self) -> std::io::Result<()> {
         let text = json!([self.access, self.renew, self.ends]).to_string();
         std::fs::create_dir_all(Self::path().parent().unwrap())?;
-        std::fs::write(Self::path(), sealed(text.as_bytes(), true)?)
+        keep(&Self::path(), text.as_bytes())
     }
 
     fn load() -> Option<Self> {
-        let text = sealed(&std::fs::read(Self::path()).ok()?, false).ok()?;
+        let text = kept(&Self::path())?;
         let v: Value = serde_json::from_slice(&text).ok()?;
         Some(Self { access: v[0].as_str()?.into(), renew: v[1].as_str()?.into(), ends: v[2].as_i64()? })
-    }
-}
-
-/// Encrypts or decrypts with the key Windows keeps for the user.
-fn sealed(data: &[u8], lock: bool) -> Result<Vec<u8>> {
-    let from = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as _ };
-    let mut to = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        if lock {
-            CryptProtectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to)?;
-        } else {
-            CryptUnprotectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to)?;
-        }
-        let out = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
-        LocalFree(Some(HLOCAL(to.pbData as _)));
-        Ok(out)
     }
 }
 
 /// Random word that proves the code was asked for here.
 fn secret() -> String {
     let mut bytes = [0u8; 48];
-    let _ = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    random(&mut bytes);
     base64(&bytes)
 }
 
 fn challenge(proof: &str) -> String {
-    let mut hash = [0u8; 32];
-    let _ = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, proof.as_bytes(), &mut hash) };
-    base64(&hash)
+    base64(&sha256(proof.as_bytes()))
 }
 
 /// The kind that is safe in addresses, without padding.
@@ -613,96 +583,6 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// The chat app's local pipe. Reads wait together with wishes from the
-/// island, so nothing here has to look again and again.
-struct Pipe {
-    file: HANDLE,
-    over: Box<OVERLAPPED>,
-    part: Box<[u8; 16384]>,
-    reading: bool,
-    got: Vec<u8>,
-    sent: HANDLE,
-}
-
-impl Pipe {
-    fn open() -> Result<Self> {
-        for i in 0..10 {
-            let name = HSTRING::from(format!(r"\\.\pipe\discord-ipc-{i}"));
-            let file = unsafe {
-                CreateFileW(
-                    &name, (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING,
-                    // The other side must not act in the user's name.
-                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, None,
-                )
-            };
-            if let Ok(file) = file {
-                let event = || unsafe { CreateEventW(None, true, false, None) };
-                let over = Box::new(OVERLAPPED { hEvent: event()?, ..Default::default() });
-                return Ok(Self { file, over, part: Box::new([0; 16384]), reading: false, got: vec![], sent: event()? });
-            }
-        }
-        Err(Error::from(ERROR_FILE_NOT_FOUND))
-    }
-
-    /// Process that owns the other end.
-    fn owner(&self) -> Option<u32> {
-        let mut pid = 0;
-        unsafe { GetNamedPipeServerProcessId(self.file, &mut pid) }.ok()?;
-        Some(pid)
-    }
-
-    fn send(&mut self, op: u32, m: &Value) -> Result<()> {
-        let text = m.to_string();
-        let mut raw = op.to_le_bytes().to_vec();
-        raw.extend((text.len() as u32).to_le_bytes());
-        raw.extend(text.as_bytes());
-        let mut over = OVERLAPPED { hEvent: self.sent, ..Default::default() };
-        unsafe {
-            match WriteFile(self.file, Some(&raw), None, Some(&mut over)) {
-                Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => return Err(e),
-                _ => {}
-            }
-            let mut n = 0;
-            GetOverlappedResult(self.file, &over, &mut n, true)
-        }
-    }
-
-    /// Sleeps until messages arrive or `wake` is set.
-    fn wait(&mut self, wake: HANDLE) -> Result<Vec<(u32, Value)>> {
-        unsafe {
-            if !self.reading {
-                match ReadFile(self.file, Some(&mut self.part[..]), None, Some(&mut *self.over)) {
-                    Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => return Err(e),
-                    _ => self.reading = true,
-                }
-            }
-            if WaitForMultipleObjects(&[self.over.hEvent, wake], false, INFINITE) != WAIT_OBJECT_0 {
-                return Ok(vec![]);
-            }
-            self.reading = false;
-            let mut n = 0;
-            GetOverlappedResult(self.file, &*self.over, &mut n, false)?;
-            self.got.extend_from_slice(&self.part[..n as usize]);
-        }
-        frames(&mut self.got).ok_or(Error::from(ERROR_INVALID_DATA))
-    }
-}
-
-impl Drop for Pipe {
-    fn drop(&mut self) {
-        unsafe {
-            if self.reading {
-                // Windows must be done with the buffer before it goes.
-                let _ = CancelIoEx(self.file, Some(&*self.over));
-                let _ = GetOverlappedResult(self.file, &*self.over, &mut 0, true);
-            }
-            for h in [self.file, self.over.hEvent, self.sent] {
-                let _ = CloseHandle(h);
-            }
-        }
-    }
 }
 
 /// Takes whole messages off the front. `None` if this cannot be the chat app.
@@ -791,8 +671,10 @@ mod tests {
         assert_eq!(secret().len(), 64);
     }
 
+    #[cfg(windows)]
     #[test]
     fn sign_in_is_sealed() {
+        use super::sys::sealed;
         let locked = sealed(b"token", true).unwrap();
         assert!(!locked.windows(5).any(|w| w == b"token"));
         assert_eq!(sealed(&locked, false).unwrap(), b"token");

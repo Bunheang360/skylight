@@ -1,11 +1,29 @@
 //! Brings the app behind an activity to the front.
 
 use crate::sources::apps::{belongs, exe, stem};
-use windows::core::{Result, BOOL, HSTRING};
+use windows::core::{w, Result, BOOL, HSTRING};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Parts of the system where something can be done about what is shown.
+pub enum Place {
+    Power,
+    Bluetooth,
+    Tasks,
+}
+
+pub fn settings(place: Place) {
+    std::thread::spawn(move || unsafe {
+        let page = match place {
+            Place::Power => w!("ms-settings:powersleep"),
+            Place::Bluetooth => w!("ms-settings:bluetooth"),
+            Place::Tasks => w!("taskmgr.exe"),
+        };
+        ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL);
+    });
+}
 
 /// `id` is an app id, or an executable name for classic programs.
 pub fn focus(id: &str) {

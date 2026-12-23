@@ -15,6 +15,7 @@ const LOGGED: usize = 1;
 const AGENT: usize = 2;
 
 fn main() {
+    #[cfg(windows)]
     leave_own_console();
     let mode = std::env::args().nth(1).unwrap_or_default();
     let tool = std::env::args().nth(2).and_then(|t| t.parse().ok()).unwrap_or(HOOKED);
@@ -43,6 +44,7 @@ fn main() {
 
 /// Closes a terminal that opened only for this program. The manifest keeps
 /// newer versions of Windows from opening it at all.
+#[cfg(windows)]
 fn leave_own_console() {
     #[link(name = "kernel32")]
     extern "system" {

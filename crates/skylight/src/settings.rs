@@ -8,16 +8,17 @@ use crate::ui::{Canvas, Layer, Ui};
 use crate::views::menu::{End, Page, Pick, Row, Slide, Which};
 use crate::views::parts::{icon, tinted};
 use std::ops::Range;
-use windows::core::{w, Interface, Result, BOOL};
-use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::core::Result;
+
+#[cfg_attr(windows, path = "windows/settings.rs")]
+#[cfg_attr(not(windows), path = "linux/settings.rs")]
+mod frame;
+pub use frame::{Frame, Proc};
+
+/// Keys as Windows numbers them.
+pub const ESCAPE: u32 = 0x1b;
+const BACK: u32 = 0x08;
+const DELETE: u32 = 0x2e;
 
 const SIZE: (f32, f32) = (820.0, 600.0);
 const SIDE: f32 = 196.0;
@@ -85,7 +86,7 @@ fn parts(options: &[&str]) -> Vec<f32> {
 }
 
 pub struct Settings {
-    pub window: HWND,
+    pub frame: Frame,
     pub page: Page,
     title: &'static str,
     items: Vec<Item>,
@@ -98,54 +99,21 @@ pub struct Settings {
     listening: Option<usize>,
     trouble: Option<&'static str>,
     layer: Layer,
-    _target: DesktopWindowTarget,
 }
 
 impl Settings {
-    pub fn open(ui: &Ui, proc: WNDPROC) -> Result<Self> {
-        unsafe {
-            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-            RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: proc,
-                hInstance: instance,
-                lpszClassName: w!("SkylightSettings"),
-                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hIcon: LoadIconW(Some(instance), windows::core::PCWSTR(1 as _)).unwrap_or_default(),
-                ..Default::default()
-            });
-            let kind = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-            let px = |v: f32| (v * ui.scale).round() as i32;
-            let mut r = RECT { left: 0, top: 0, right: px(SIZE.0), bottom: px(SIZE.1) };
-            AdjustWindowRectEx(&mut r, kind, false, WS_EX_NOREDIRECTIONBITMAP)?;
-            let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let window = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP, w!("SkylightSettings"), w!("Skylight settings"), kind,
-                // Lower than the middle, so the island stays in view.
-                (sw - w) / 2, ((sh - h) * 2 / 3).max(0), w, h, None, None, Some(instance), None,
-            )?;
-            let dark = BOOL(1);
-            let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const BOOL).cast(), 4);
-            let bar = COLORREF(0x1c1a1a);
-            let _ = DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, (&bar as *const COLORREF).cast(), 4);
-            let target = ui.c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)?;
-            let layer = ui.layer(SIZE, |_| Ok(()))?;
-            layer.look(ui, 1.0, 0.0, 1.0, 1)?;
-            target.SetRoot(&layer.visual)?;
-            let _ = ShowWindow(window, SW_SHOW);
-            let _ = SetForegroundWindow(window);
-            Ok(Self {
-                window, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
-                at: None, held: None, listening: None, trouble: None, layer, _target: target,
-            })
-        }
+    pub fn open(ui: &Ui, proc: Proc) -> Result<Self> {
+        let layer = ui.layer(SIZE, |_| Ok(()))?;
+        layer.look(ui, 1.0, 0.0, 1.0, 1)?;
+        let frame = Frame::open(ui, proc, SIZE, &layer.visual)?;
+        Ok(Self {
+            frame, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
+            at: None, held: None, listening: None, trouble: None, layer,
+        })
     }
 
     pub fn front(&self) {
-        unsafe {
-            let _ = ShowWindow(self.window, SW_RESTORE);
-            let _ = SetForegroundWindow(self.window);
-        }
+        self.frame.front();
     }
 
     pub fn fill(&mut self, ui: &Ui, page: Page, items: Vec<Item>, theme: &Theme) -> Result<()> {
@@ -264,13 +232,11 @@ impl Settings {
     /// A key was pressed. Records it if a shortcut waits for one.
     pub fn key(&mut self, key: u32) -> Option<Pick> {
         let which = self.listening?;
-        let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-        let vk = VIRTUAL_KEY(key as u16);
-        if vk == VK_ESCAPE {
+        if key == ESCAPE {
             self.listening = None;
             return Some(Pick::Quiet);
         }
-        if vk == VK_BACK || vk == VK_DELETE {
+        if key == BACK || key == DELETE {
             self.listening = None;
             return Some(Pick::Key(which, String::new()));
         }
@@ -281,8 +247,8 @@ impl Settings {
             // Only a modifier so far.
             _ => return None,
         };
-        let mods = [(VK_CONTROL, "Ctrl"), (VK_MENU, "Alt"), (VK_SHIFT, "Shift"), (VK_LWIN, "Win")];
-        let mut all: Vec<&str> = mods.iter().filter(|m| held(m.0)).map(|m| m.1).collect();
+        let mods = self.frame.held().into_iter().zip(["Ctrl", "Alt", "Shift", "Win"]);
+        let mut all: Vec<&str> = mods.filter(|m| m.0).map(|m| m.1).collect();
         if !all.iter().any(|m| *m != "Shift") {
             self.trouble = Some("Hold Ctrl, Alt or Win as well");
             return Some(Pick::Listen);
@@ -294,7 +260,7 @@ impl Settings {
 
     fn draw(&self, ui: &Ui) -> Result<()> {
         self.layer.redraw(ui, |c| {
-            unsafe { c.dc.Clear(Some(&D2D1_COLOR_F { r: 0.115, g: 0.115, b: 0.125, a: 1.0 })) };
+            c.fill((0.115, 0.115, 0.125));
             self.draw_items(ui, c)?;
             // Covers what scrolled under the title.
             c.card((SIDE, 0.0, SIZE.0 - SIDE, HEAD_Y - 14.0), 0.0, &c.color((0.115, 0.115, 0.125), 1.0)?);
@@ -471,13 +437,13 @@ impl Settings {
             let x = X + INSET + (n % TILES) as f32 * (TILE.0 + 12.0);
             let top = y + INSET + (n / TILES) as f32 * (TILE.1 + 10.0);
             let area = (x, top, TILE.0, TILE.1 - 24.0);
-            let rect = D2D_RECT_F { left: x + 1.0, top: top + 1.0, right: x + TILE.0 - 1.0, bottom: top + area.3 - 1.0 };
-            unsafe { c.dc.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-            for (i, wall) in WALL.iter().enumerate() {
-                let w = TILE.0 / 3.2;
-                c.disc((x + i as f32 * TILE.0 / 4.0, top + if i % 2 == 0 { 14.0 } else { 46.0 }), w, &c.color(*wall, 0.75)?);
-            }
-            unsafe { c.dc.PopAxisAlignedClip() };
+            c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| {
+                for (i, wall) in WALL.iter().enumerate() {
+                    let w = TILE.0 / 3.2;
+                    c.disc((x + i as f32 * TILE.0 / 4.0, top + if i % 2 == 0 { 14.0 } else { 46.0 }), w, &c.color(*wall, 0.75)?);
+                }
+                Ok(())
+            })?;
             let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
             let [r, g, b] = tint.map(|v| v as f32 / 255.0);
             let alpha = if *back == Back::Solid { 1.0 } else { (*cover as f32 / 100.0 + 0.12).min(1.0) };
@@ -495,12 +461,6 @@ impl Settings {
             c.text.draw(c.dc, name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
         }
         Ok(())
-    }
-}
-
-impl Drop for Settings {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyWindow(self.window) };
     }
 }
 

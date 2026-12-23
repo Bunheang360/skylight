@@ -5,9 +5,8 @@ use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::memory::{App, Use};
 use crate::ui::{Canvas, Layer, Ui};
-use windows::core::{w, Result};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use crate::launch::Place;
+use windows::core::Result;
 
 type Rgb = (f32, f32, f32);
 const PAD: f32 = 22.0;
@@ -154,9 +153,7 @@ impl Activity for Memory {
 
     /// The task manager, where something can be done about it.
     fn open(&self) {
-        std::thread::spawn(|| unsafe {
-            ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOWNORMAL);
-        });
+        crate::launch::settings(Place::Tasks);
     }
 }
 
