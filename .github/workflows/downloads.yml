@@ -73,7 +73,8 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-latest
+    # The Intel ones have a shorter queue. The app is for both kinds of Mac.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -81,6 +82,7 @@ jobs:
           persist-credentials: false
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: cargo fetch --locked
+      - run: cargo test --workspace --locked
       - run: packaging/macos/package.sh universal
       - uses: actions/upload-artifact@v7
         with:
