@@ -1,0 +1,118 @@
+# Builds the downloads for all three systems from one commit.
+#
+#   Push a tag such as v1.2.3     builds them and puts them in a draft release.
+#                                 Nobody sees it until someone publishes it.
+#   Push to `build-downloads`,    only builds them, to try. They are at the
+#   or "Run workflow"             bottom of the run's page.
+name: Downloads
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [build-downloads]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downloads-${{ github.ref }}
+  # A release that is being put together is never cut off halfway.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version"; exit 1; }
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: packaging\windows\package.ps1
+        shell: powershell
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            target/SkylightSetup.exe
+            target/skylight.zip
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # An older system, so the programs also run on older ones.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: packaging/linux/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/skylight-linux-x86_64.tar.gz
+          # As it is, not inside another zip.
+          archive: false
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    # The Intel ones have a shorter queue. The app is for both kinds of Mac.
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo fetch --locked
+      - run: cargo test --workspace --locked
+      - run: packaging/macos/package.sh universal
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/skylight-macos.dmg
+          archive: false
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: All files are there
+        run: |
+          cd files
+          sha256sum SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Put them in a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd files
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Skylight ${GITHUB_REF_NAME#v}" \
+            --notes "Write what is new, try the files, then publish." \
+            SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg SHA256SUMS.txt

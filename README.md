@@ -25,7 +25,13 @@ removes the island again. Either way, what it added to other tools' settings goe
 
 ### Linux
 
-Build it, then install it for your user. No root needed:
+Download `skylight-linux-x86_64.tar.gz` from the [latest release](https://github.com/COPPSARY/skylight/releases/latest),
+for Ubuntu 22.04 or newer, and install it for your user. No root needed:
+
+    tar -xzf skylight-linux-x86_64.tar.gz
+    ./skylight-linux-x86_64/install.sh
+
+Or build it yourself:
 
     cargo build --release --workspace
     ./packaging/linux/install.sh
@@ -46,7 +52,11 @@ The desktop keeps some things from it:
 
 ### macOS
 
-For macOS 13 or later. It needs Rust and the Xcode command line tools (`xcode-select --install`).
+For macOS 13 or later. Download `skylight-macos.dmg` from the [latest release](https://github.com/COPPSARY/skylight/releases/latest),
+open it, drag Skylight onto Applications and open it there. Apple has not checked the app, so macOS stops it
+the first time: allow it in System Settings, under Privacy & Security, with "Open Anyway".
+
+To build it yourself you need Rust and the Xcode command line tools (`xcode-select --install`).
 Build the app, then move `dist/Skylight.app` to Applications and open it:
 
     packaging/macos/package.sh

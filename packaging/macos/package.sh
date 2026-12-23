@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds Skylight.app into dist/. Needs Rust and the Xcode command line tools.
+# Builds Skylight.app into dist/, and packs it for others as
+# dist/skylight-macos.dmg. Needs Rust and the Xcode command line tools.
 #
 #   packaging/macos/package.sh             for this Mac
 #   packaging/macos/package.sh universal   for Apple silicon and Intel
@@ -22,6 +23,10 @@ if [ "${1:-}" = universal ]; then
 else
     targets=$(rustc -vV | sed -n 's/^host: //p')
 fi
+# Without this the programs would contain the folders of whoever built them.
+sep=$(printf '\037')
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home${sep}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo${sep}--remap-path-prefix=$root=src"
+export CARGO_ENCODED_RUSTFLAGS
 for target in $targets; do
     cargo build --release --workspace --target "$target"
 done
@@ -90,4 +95,19 @@ for name in skylight-hook sky; do
 done
 codesign --force --sign "$sign" "$@" "$app"
 codesign --verify --strict "$app"
-echo "Built $app ($version)"
+
+# A disk image that shows the app beside the folder to drag it to.
+image="$root/dist/skylight-macos.dmg"
+mkdir "$work/image"
+ditto "$app" "$work/image/Skylight.app"
+ln -s /Applications "$work/image/Applications"
+# Something in the system may still be reading the files, so it gets more tries.
+tries=1
+until hdiutil create -volname Skylight -srcfolder "$work/image" -format UDZO -ov "$image" >/dev/null; do
+    [ $tries -lt 5 ] || { echo "The disk image was not made." >&2; exit 1; }
+    tries=$((tries + 1))
+    sleep 5
+done
+hdiutil verify -quiet "$image"
+if [ "$sign" != - ]; then codesign --sign "$sign" --timestamp "$image"; fi
+echo "Built $app and $image ($version)"
