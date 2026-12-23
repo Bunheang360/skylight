@@ -55,7 +55,13 @@ pub fn renew(tool: usize, commands: bool) -> io::Result<()> {
         remove(&mut new);
         add(&mut new, &target().to_string_lossy().replace('\\', "/"), tool, commands).is_ok() && new == now
     });
-    if current { Ok(()) } else { set(tool, true, commands) }
+    if !current {
+        return set(tool, true, commands);
+    }
+    // Elsewhere an installer brings a newer hook program; on a Mac the app does.
+    #[cfg(target_os = "macos")]
+    place()?;
+    Ok(())
 }
 
 pub fn set(tool: usize, on: bool, commands: bool) -> io::Result<()> {
@@ -107,6 +113,7 @@ fn source() -> io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(HOOK))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// False when the hook program is missing, so this is not a whole copy.
 pub fn complete() -> bool {
     source().is_ok_and(|hook| hook.exists())
@@ -116,7 +123,9 @@ pub fn complete() -> bool {
 fn target() -> PathBuf {
     #[cfg(windows)]
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let base = crate::boot::folder();
+    #[cfg(target_os = "linux")]
     let base = crate::boot::folder("XDG_DATA_HOME", ".local/share");
     base.join("Skylight").join(HOOK)
 }
@@ -130,7 +139,8 @@ fn place() -> io::Result<String> {
     let from = source()?;
     // Copying fails while the program runs, so leave an equal one alone.
     if fs::read(&from)? != fs::read(&to).unwrap_or_default() {
-        // Linux refuses to write over a program that runs, but not to replace it.
+        // Linux refuses to write over a program that runs, but not to replace
+        // it, and on a Mac writing into one that was run breaks its signature.
         #[cfg(not(windows))]
         let _ = fs::remove_file(&to);
         fs::copy(from, &to)?;

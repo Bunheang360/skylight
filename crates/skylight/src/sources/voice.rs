@@ -2,7 +2,7 @@
 //! chat app itself over its local pipe. No sound is read here. Needs the
 //! user's permission once, asked by the chat app.
 
-use super::apps::exe;
+use super::apps::app;
 use super::media::Art;
 use super::{post, web, Event};
 use serde_json::{json, Value};
@@ -13,12 +13,16 @@ use std::time::Duration;
 use windows::core::Result;
 
 #[cfg_attr(windows, path = "../windows/sources/voice.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/voice.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/voice.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/voice.rs")]
 mod sys;
 use sys::{keep, kept, picture, random, sha256, thread_setup, Pipe, Wake};
 
-/// This app as registered with the chat service. Not a secret.
+/// This app as registered with the chat service. Not a secret. The service only
+/// lets in its testers, so others can use an app of their own.
 pub const APP: &str = "1584995111119355997";
+/// Where an app of one's own is made.
+pub const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// Where the service would send a browser; here it only has to match.
 const BACK: &str = "http://127.0.0.1";
 const SCOPES: [&str; 3] = ["rpc", "rpc.voice.read", "rpc.voice.write"];
@@ -136,6 +140,8 @@ fn press((muted, deaf): (bool, bool), deafen: bool) -> (bool, bool) {
 enum Do {
     Link,
     Unlink,
+    /// Sign in with this app from now on, or with the built-in one if empty.
+    Use(String),
     /// The user pressed mute, or deafen.
     Press(bool),
     /// A picture arrived for a person, or for the server.
@@ -157,19 +163,22 @@ impl Remote {
     /// Asks the chat app for permission.
     pub fn link(&self) { self.tell(Do::Link) }
     pub fn unlink(&self) { self.tell(Do::Unlink) }
+    pub fn use_app(&self, id: &str) { self.tell(Do::Use(id.into())) }
     pub fn mute(&self) { self.tell(Do::Press(false)) }
     pub fn deafen(&self) { self.tell(Do::Press(true)) }
 }
 
-/// `side` is the size of pictures in pixels.
-pub fn start(side: u32) -> Result<Remote> {
+/// `side` is the size of pictures in pixels, and `own` the ID of the user's own
+/// app, if there is one.
+pub fn start(side: u32, own: &str) -> Result<Remote> {
     let wake = Wake::new()?;
     let (send, wishes) = channel();
     let remote = Remote { send, wake };
-    let own = remote.clone();
+    let back = remote.clone();
+    let own = own.to_string();
     std::thread::spawn(move || {
         thread_setup();
-        Worker { wishes, remote: own, side, pipe: None, asking: false, renewed: false, me: String::new(), room: None, set: (false, false), sent: 0, refused: false }.run()
+        Worker { wishes, remote: back, side, own, app: APP.into(), pipe: None, asking: false, renewed: false, me: String::new(), room: None, set: (false, false), sent: 0, refused: false }.run()
     });
     Ok(remote)
 }
@@ -178,6 +187,10 @@ struct Worker {
     wishes: Receiver<Do>,
     remote: Remote,
     side: u32,
+    /// The ID of the user's own app, or empty.
+    own: String,
+    /// The app this connection is made with.
+    app: String,
     pipe: Option<Pipe>,
     /// The user wants to connect and has not been asked yet.
     asking: bool,
@@ -199,9 +212,17 @@ impl Worker {
             if self.pipe.is_none() && wanted {
                 self.pipe = Pipe::open().ok();
                 self.renewed = false;
+                if self.pipe.is_some() {
+                    // A kept sign-in only works with the app that made it.
+                    self.app = match Key::load().filter(|_| !self.asking) {
+                        Some(key) => key.app,
+                        None if self.own.is_empty() => APP.into(),
+                        None => self.own.clone(),
+                    };
+                }
                 match &mut self.pipe {
-                    Some(p) => { let _ = p.send(0, &json!({ "v": 1, "client_id": APP })); }
-                    None if self.asking => self.failed(&format!("Open {} first, then try again", name())),
+                    Some(p) => { let _ = p.send(0, &json!({ "v": 1, "client_id": self.app })); }
+                    None if self.asking => self.failed(&format!("Open the {} desktop app first", name())),
                     None => {}
                 }
             }
@@ -243,6 +264,14 @@ impl Worker {
         }
     }
 
+    /// The app that comes with Skylight only lets in its testers, so the page
+    /// shows how to make another.
+    fn refused_built_in(&self) {
+        if self.app == APP {
+            post(Event::Refused);
+        }
+    }
+
     fn failed(&mut self, why: &str) {
         self.asking = false;
         post(Event::Linked(Some(why.into())));
@@ -261,6 +290,7 @@ impl Worker {
                 forget();
                 post(Event::Linked(None));
             }
+            Do::Use(own) => self.own = own,
             Do::Press(deafen) => {
                 if self.pipe.is_none() {
                     return;
@@ -322,7 +352,8 @@ impl Worker {
         if op == 2 {
             // Refused, such as when this app is not allowed for the account.
             self.close();
-            self.failed(&format!("{} said no. Your account may not be a tester yet", name()));
+            self.refused_built_in();
+            self.failed(&refusal(&self.app, m["message"].as_str()));
             self.remote.wake.wait(Some(AGAIN));
             return;
         }
@@ -340,7 +371,7 @@ impl Worker {
                 if self.asking {
                     let proof = secret();
                     let args = json!({
-                        "client_id": APP, "scopes": SCOPES,
+                        "client_id": self.app, "scopes": SCOPES,
                         "code_challenge": challenge(&proof), "code_challenge_method": "S256",
                     });
                     self.renewed = false;
@@ -352,16 +383,23 @@ impl Worker {
                     self.sign_in(&key);
                 }
             }
-            "AUTHORIZE" if bad => self.failed("Permission was not given"),
+            "AUTHORIZE" if bad => {
+                self.refused_built_in();
+                self.failed(&refusal(&self.app, d["message"].as_str()));
+            }
             "AUTHORIZE" => {
                 let code = d["code"].as_str().unwrap_or_default();
-                match Key::from_code(code, &PROOF.take()) {
-                    Some(key) if key.save().is_ok() => {
+                match Key::from_code(&self.app, code, &PROOF.take()) {
+                    Ok(key) if key.save().is_ok() => {
                         self.asking = false;
                         post(Event::Linked(None));
                         self.sign_in(&key);
                     }
-                    _ => self.failed("Signing in did not work"),
+                    Ok(_) => self.failed("The sign-in could not be kept"),
+                    Err(said) => {
+                        self.refused_built_in();
+                        self.failed(&unsigned(&self.app, said));
+                    }
                 }
             }
             "AUTHENTICATE" if bad => match Key::load().filter(|_| !self.renewed).ok_or(true).and_then(|k| k.renew()) {
@@ -458,7 +496,7 @@ impl Worker {
     fn enter(&mut self, d: &Value) {
         let Some(id) = d["id"].as_str() else { return self.leave() };
         let pid = self.pipe.as_ref().and_then(Pipe::owner);
-        let path = pid.and_then(exe).unwrap_or_default();
+        let path = pid.and_then(app).unwrap_or_default();
         let mut room = Room {
             id: id.into(),
             server_id: d["guild_id"].as_str().unwrap_or_default().into(),
@@ -488,6 +526,27 @@ impl Worker {
     }
 }
 
+/// Why the chat app said no, and what can be done about it.
+fn refusal(app: &str, said: Option<&str>) -> String {
+    match said {
+        _ if app == APP => format!("{} refused. See Settings \u{2192} Calls", name()),
+        // With their own app, what it says is what to put right.
+        Some(said) => format!("{}: {said}", name()),
+        None => format!("{} refused", name()),
+    }
+}
+
+/// Why the code was not turned into a sign-in.
+fn unsigned(app: &str, said: Option<String>) -> String {
+    match said {
+        _ if app == APP => "Signing in did not work".into(),
+        // It asked for a secret, so the app is not a public client.
+        Some(said) if said == "invalid_client" => "Turn on Public Client for your app".into(),
+        Some(said) => format!("{}: {said}", name()),
+        None => "Turn on Public Client and add the redirect".into(),
+    }
+}
+
 thread_local!(static PROOF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
 
 /// Path of a server picture, if it is where pictures should be.
@@ -502,6 +561,8 @@ struct Key {
     access: String,
     renew: String,
     ends: i64,
+    /// The app it was made with.
+    app: String,
 }
 
 /// The user connected the chat app.
@@ -512,9 +573,12 @@ pub fn linked() -> bool {
 /// Ends the permission and removes what was kept.
 pub fn forget() {
     if let Some(key) = Key::load() {
-        let _ = web::send(HOST, "/api/oauth2/token/revoke", &[("client_id", APP), ("token", &key.access)]);
+        let _ = web::send(HOST, "/api/oauth2/token/revoke", &[("client_id", &key.app), ("token", &key.access)]);
     }
     let _ = std::fs::remove_file(Key::path());
+    // The sign-in itself is in the keychain there, not in the file.
+    #[cfg(target_os = "macos")]
+    sys::discard();
 }
 
 impl Key {
@@ -522,42 +586,53 @@ impl Key {
         crate::config::Config::path().with_file_name("voice.key")
     }
 
-    fn read(answer: &[u8]) -> Option<Self> {
+    fn read(answer: &[u8], app: &str) -> Option<Self> {
         let v: Value = serde_json::from_slice(answer).ok()?;
         Some(Self {
             access: v["access_token"].as_str()?.into(),
             renew: v["refresh_token"].as_str().unwrap_or_default().into(),
             ends: super::ai::now() + v["expires_in"].as_i64().unwrap_or(0),
+            app: app.into(),
         })
     }
 
-    fn from_code(code: &str, proof: &str) -> Option<Self> {
+    /// The error is what the service said, if it said anything.
+    fn from_code(app: &str, code: &str, proof: &str) -> std::result::Result<Self, Option<String>> {
         let form = [
-            ("grant_type", "authorization_code"), ("client_id", APP), ("code", code),
+            ("grant_type", "authorization_code"), ("client_id", app), ("code", code),
             ("code_verifier", proof), ("redirect_uri", BACK),
         ];
-        Self::read(&web::send(HOST, "/api/oauth2/token", &form).ok()?)
+        let answer = web::send(HOST, "/api/oauth2/token", &form).map_err(|_| None)?;
+        Self::read(&answer, app).ok_or_else(|| {
+            let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
+            v["error_description"].as_str().or(v["error"].as_str()).map(Into::into)
+        })
     }
 
     /// The error is true when the service itself said no.
     fn renew(&self) -> std::result::Result<Self, bool> {
-        let form = [("grant_type", "refresh_token"), ("client_id", APP), ("refresh_token", &*self.renew)];
+        let form = [("grant_type", "refresh_token"), ("client_id", &*self.app), ("refresh_token", &*self.renew)];
         let answer = web::send(HOST, "/api/oauth2/token", &form).map_err(|_| false)?;
-        let key = Self::read(&answer).ok_or(true)?;
+        let key = Self::read(&answer, &self.app).ok_or(true)?;
         key.save().map_err(|_| false)?;
         Ok(key)
     }
 
     fn save(&self) -> std::io::Result<()> {
-        let text = json!([self.access, self.renew, self.ends]).to_string();
+        let text = json!([self.access, self.renew, self.ends, self.app]).to_string();
         std::fs::create_dir_all(Self::path().parent().unwrap())?;
         keep(&Self::path(), text.as_bytes())
     }
 
     fn load() -> Option<Self> {
-        let text = kept(&Self::path())?;
-        let v: Value = serde_json::from_slice(&text).ok()?;
-        Some(Self { access: v[0].as_str()?.into(), renew: v[1].as_str()?.into(), ends: v[2].as_i64()? })
+        Self::parse(&kept(&Self::path())?)
+    }
+
+    fn parse(text: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        // One kept before apps could differ was made with the built-in one.
+        let app = v[3].as_str().unwrap_or(APP).into();
+        Some(Self { access: v[0].as_str()?.into(), renew: v[1].as_str()?.into(), ends: v[2].as_i64()?, app })
     }
 }
 
@@ -669,6 +744,22 @@ mod tests {
         assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
         assert_ne!(secret(), secret());
         assert_eq!(secret().len(), 64);
+    }
+
+    #[test]
+    fn a_sign_in_remembers_its_app() {
+        let old = Key::parse(br#"["a","r",5]"#).unwrap();
+        assert_eq!((old.access.as_str(), old.ends, old.app.as_str()), ("a", 5, APP));
+        assert_eq!(Key::parse(br#"["a","r",5,"123456789012345678"]"#).unwrap().app, "123456789012345678");
+        assert!(Key::parse(b"keychain").is_none());
+    }
+
+    #[test]
+    fn a_refusal_says_what_to_do() {
+        assert_eq!(refusal(APP, Some("Invalid")), format!("{} refused. See Settings \u{2192} Calls", name()));
+        assert_eq!(refusal("1", Some("Invalid Client ID")), format!("{}: Invalid Client ID", name()));
+        assert_eq!(unsigned("1", None), "Turn on Public Client and add the redirect");
+        assert_eq!(unsigned("1", Some("invalid_client".into())), "Turn on Public Client for your app");
     }
 
     #[cfg(windows)]

@@ -8,7 +8,8 @@ use std::process::{exit, Command};
 use std::time::Instant;
 
 #[cfg_attr(windows, path = "../windows/run.rs")]
-#[cfg_attr(not(windows), path = "../linux/run.rs")]
+// A Mac starts and finds programs the same way.
+#[cfg_attr(unix, path = "../linux/run.rs")]
 mod os;
 use os::find;
 

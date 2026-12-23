@@ -10,7 +10,7 @@ The README lists what you need under "Build". Then:
     cargo test --workspace --locked
     cargo build --release --workspace --locked
 
-Both run on Windows and Linux for every pull request. If you can only try one system, say which.
+Both run on Windows, macOS and Linux for every pull request. If you can only try one system, say which.
 
 Quit an installed island before you start your own build, as only one runs at a time. A build of
 yours also connects to your AI tools through their settings files, like the installed one.
@@ -22,12 +22,17 @@ yours also connects to your AI tools through their settings files, like the inst
 | `crates/skylight` | The island |
 | `crates/skylight-hook` | `skylight-hook`, which AI tools call, and the `sky` command |
 | `crates/skylight-compose` | Linux only: stands in for the part of the Windows compositor the views use |
+| `crates/skylight-mac` | macOS only: the same part, and the other Windows calls the island makes, on Core Animation and AppKit |
 | `packaging` | Installing, removing, and packing a release |
 | `scripts/measure.ps1` | Memory and CPU use of the release build, on Windows |
 
-Shared code sits directly in `src`. What differs between the systems is in `src/windows` and
-`src/linux`, with the same file names in both. If you change what one of them offers to the shared
-code, change the other too.
+Shared code sits directly in `src`. What differs between the systems is in `src/windows`,
+`src/linux` and `src/mac`, with the same file names in each. If you change what one of them offers
+to the shared code, change the others too.
+
+A Mac has no `windows` crate, so `crates/skylight-mac` offers the calls the island makes. That lets
+the Mac build use some Windows files as they are: the window, timer and input handling, the icons
+and `Canvas`. A change to those has to work on both.
 
 ## What matters here
 

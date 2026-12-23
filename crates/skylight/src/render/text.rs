@@ -1,7 +1,8 @@
 //! Text in the bundled UI font, with system fallback for other scripts.
 
 #[cfg_attr(windows, path = "../windows/render/text.rs")]
-#[cfg_attr(not(windows), path = "../linux/render/text.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/render/text.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/render/text.rs")]
 mod engine;
 pub use engine::Text;
 

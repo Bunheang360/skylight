@@ -6,7 +6,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 #[cfg_attr(windows, path = "../windows/sources/levels.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/levels.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/levels.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/levels.rs")]
 mod sys;
 
 pub const BANDS: usize = 6;

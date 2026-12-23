@@ -29,8 +29,12 @@ pub fn tinted(
 /// Rounded bar with a fill the compositor can move on its own.
 pub struct Slider {
     pub root: ContainerVisual,
+    track: SpriteVisual,
     fill: SpriteVisual,
+    outline: CompositionRoundedRectangleGeometry,
     size: (f32, f32),
+    /// How full it was last said to be.
+    part: std::cell::Cell<f32>,
 }
 
 impl Slider {
@@ -51,7 +55,19 @@ impl Slider {
         root.SetClip(&ui.c.CreateGeometricClipWithGeometry(&outline)?)?;
         root.Children()?.InsertAtTop(&track)?;
         root.Children()?.InsertAtTop(&fill)?;
-        Ok(Self { root, fill, size })
+        Ok(Self { root, track, fill, outline, size, part: Default::default() })
+    }
+
+    /// Makes it `long`, as full as it was.
+    pub fn resize(&mut self, ui: &Ui, long: f32) -> Result<()> {
+        self.size.0 = long;
+        for v in [&self.track, &self.fill] {
+            v.SetSize(ui.v2(self.size))?;
+        }
+        self.outline.SetSize(ui.v2(self.size))?;
+        self.root.SetSize(ui.v2(self.size))?;
+        self.root.SetCenterPoint(ui.v3((long / 2.0, self.size.1 / 2.0)))?;
+        self.set(ui, self.part.get())
     }
 
     /// Gets thicker while it is held.
@@ -61,6 +77,7 @@ impl Slider {
     }
 
     pub fn set(&self, ui: &Ui, part: f32) -> Result<()> {
+        self.part.set(part);
         self.fill.StopAnimation(&"Size.X".into())?;
         self.fill.SetSize(ui.v2((self.size.0 * part.clamp(0.0, 1.0), self.size.1)))
     }

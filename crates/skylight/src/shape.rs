@@ -14,6 +14,8 @@ use windows::UI::Composition::*;
 pub const EAR: f32 = 9.0;
 /// Part of a notch above the edge of the screen, which hides its round top.
 const ABOVE: f32 = 60.0;
+/// How far below a camera the black of an open island fades out.
+const FADE: f32 = 56.0;
 /// Smallest area a picture fills, so it does not zoom while the island opens.
 const PICTURE: (f32, f32) = (EXPANDED_WIDTH, 252.0);
 const WHITE: (f32, f32, f32) = (1.0, 1.0, 1.0);
@@ -34,6 +36,14 @@ pub struct Shape {
     pub content: ContainerVisual,
     /// Pill-sized box that stays centred on the shape as it slides.
     pub pinned: ContainerVisual,
+    /// How far the content sits below its usual place.
+    low: f32,
+    /// Corner radius of the theme, and the one in use.
+    corners: (f32, f32),
+    /// Height of the camera housing it hangs against, and whether it is black
+    /// all over to match, as it is while closed.
+    camera: Option<f32>,
+    sealed: bool,
 }
 
 /// What lies under the colour, if anything does.
@@ -59,6 +69,11 @@ struct Paint {
     edge: [CompositionColorGradientStop; 2],
     ears: Vec<CompositionColorBrush>,
     shine: Vec<SpriteVisual>,
+    /// Against a camera: the black that covers it all while closed, and the
+    /// outline that shows only when open.
+    camera: Option<f32>,
+    black: Vec<SpriteVisual>,
+    lines: Vec<ShapeVisual>,
 }
 
 /// Which part of the skin a stack of layers is for.
@@ -95,7 +110,10 @@ impl Shape {
         pinned.SetSize(ui.v2((PILL, PILL)))?;
         content.Children()?.InsertAtTop(&pinned)?;
         let haze = ui.haze()?;
-        let me = Self { size: to, place, body, root, skin, paint: None, layer, haze, content, pinned };
+        let me = Self {
+            size: to, place, body, root, skin, paint: None, layer, haze, content, pinned,
+            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false,
+        };
 
         // Everything follows the animated values every frame.
         let size = "Vector2(Max(0, m.to.X + p.wide), Max(0, m.to.Y + p.tall) + p.up)";
@@ -170,7 +188,7 @@ impl Shape {
             return Ok(());
         }
         self.content.StopAnimation(&"Offset.X".into())?;
-        self.content.SetOffset(Vector3 { x: way * 54.0 * ui.scale, y: 0.0, z: 0.0 })?;
+        self.content.SetOffset(Vector3 { x: way * 54.0 * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
         ui.spring(&self.content, "Offset.X", 0.0)
     }
 
@@ -184,10 +202,35 @@ impl Shape {
         ui.ease(&self.root, "Opacity", if on { 1.0 } else { 0.0 }, if on { 90 } else { 260 })
     }
 
+    /// Moves the content down, or up with less than zero.
+    pub fn lower(&mut self, ui: &Ui, by: f32) -> Result<()> {
+        if self.low == by {
+            return Ok(());
+        }
+        self.low = by;
+        ui.spring(&self.content, "Offset.Y", by * ui.scale)
+    }
+
+    /// Moves the whole shape down.
+    pub fn hang(&self, ui: &Ui, by: f32) -> Result<()> {
+        ui.spring(&self.root, "Offset.Y", by * ui.scale)
+    }
+
+    /// Tighter corners than the theme's, or the theme's again.
+    pub fn tighten(&mut self, ui: &Ui, to: Option<f32>) -> Result<()> {
+        let round = to.map_or(self.corners.0, |r| r.min(self.corners.0));
+        if self.corners.1 == round {
+            return Ok(());
+        }
+        self.corners.1 = round;
+        ui.ease(&self.place, "round", round * ui.scale, 180)
+    }
+
     /// Takes on a look. Small changes happen in place, so sliders stay smooth.
     pub fn dress(&mut self, ui: &Ui, theme: &Theme, notch: bool, under: Under) -> Result<()> {
         self.place.InsertScalar(&"up".into(), if notch { ABOVE * ui.scale } else { 0.0 })?;
         self.place.InsertScalar(&"round".into(), theme.round as f32 * ui.scale)?;
+        self.corners = (theme.round as f32, theme.round as f32);
         // Without its picture that theme is a plain colour.
         let back = match under {
             Under::Nothing => Back::Solid,
@@ -195,15 +238,35 @@ impl Shape {
             Under::Picture(_) => Back::Picture,
         };
         // The brush stays the same when its picture changes.
-        let same = self.paint.as_ref().is_some_and(|p| p.back == back && p.notch == notch);
+        let same = self.paint.as_ref().is_some_and(|p| p.back == back && p.notch == notch && p.camera == self.camera);
         if !same {
             self.skin.Children()?.RemoveAll()?;
-            self.paint = Some(self.build(ui, back, notch, under)?);
+            let paint = self.build(ui, back, notch, under)?;
+            paint.seal(ui, self.sealed, None)?;
+            self.paint = Some(paint);
         }
         match &self.paint {
             Some(paint) => paint.tune(ui, theme),
             None => Ok(()),
         }
+    }
+
+    /// Takes note of the camera housing it hangs against, by its height. True
+    /// when it has to be dressed again for that.
+    pub fn meet(&mut self, camera: Option<f32>) -> bool {
+        let changed = self.camera != camera;
+        self.camera = camera;
+        changed
+    }
+
+    /// Against a camera it is black while closed, whatever it is made of, so
+    /// that the two read as one. Open, only its top stays black.
+    pub fn seal(&mut self, ui: &Ui, closed: bool) -> Result<()> {
+        if self.sealed == closed {
+            return Ok(());
+        }
+        self.sealed = closed;
+        self.paint.as_ref().map_or(Ok(()), |p| p.seal(ui, closed, Some(220)))
     }
 
     /// What was seen of the screen covers this many pixels.
@@ -226,6 +289,7 @@ impl Shape {
             screens: vec![],
             tints: vec![], ears: vec![], shine: vec![],
             edge: [stop(0.0)?, stop(1.0)?],
+            camera: self.camera, black: vec![], lines: vec![],
         };
         let put = self.skin.Children()?;
         let fill = c.CreateContainerVisual()?;
@@ -248,6 +312,7 @@ impl Shape {
         outline.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         outline.Shapes()?.Append(&shape)?;
         put.InsertAtTop(&outline)?;
+        paint.lines.push(outline.clone());
         if !notch {
             return Ok(paint);
         }
@@ -354,11 +419,63 @@ impl Shape {
         }
         put.InsertAtTop(&light)?;
         paint.shine.push(light);
+
+        let Some(camera) = paint.camera else { return Ok(()) };
+        let black = |alpha| color((0.0, 0.0, 0.0), alpha);
+        let whole = c.CreateSpriteVisual()?;
+        whole.SetRelativeSizeAdjustment(all)?;
+        whole.SetBrush(&c.CreateColorBrushWithColor(black(1.0))?)?;
+        put.InsertAtTop(&whole)?;
+        // The ears are at the very top, so they stay black.
+        if part != Part::Body {
+            return Ok(());
+        }
+        paint.black.push(whole);
+        // Open, the top stays black and fades into the theme below.
+        let deep = camera + FADE;
+        let fade = c.CreateLinearGradientBrush()?;
+        fade.SetEndPoint(Vector2 { x: 0.0, y: 1.0 })?;
+        for (at, alpha) in [(0.0, 1.0), (camera / deep, 1.0), (1.0, 0.0)] {
+            fade.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, black(alpha))?)?;
+        }
+        let top = c.CreateSpriteVisual()?;
+        top.SetBrush(&fade)?;
+        self.follow(ui, &top, "Size", &format!("Vector2(b.Size.X, {})", deep * ui.scale))?;
+        self.follow(ui, &top, "Offset", "Vector3(p.x - b.Size.X / 2, 0, 0)")?;
+        put.InsertAtTop(&top)?;
         Ok(())
     }
 }
 
 impl Paint {
+    /// Black all over, or back to the theme. `ms` is how quickly, if not at once.
+    fn seal(&self, ui: &Ui, closed: bool, ms: Option<u64>) -> Result<()> {
+        if self.camera.is_none() {
+            return Ok(());
+        }
+        let (black, rest) = if closed { (1.0, 0.0) } else { (0.0, 1.0) };
+        for v in &self.black {
+            match ms {
+                Some(ms) => ui.ease(v, "Opacity", black, ms)?,
+                None => v.SetOpacity(black)?,
+            }
+        }
+        // Glass that nobody sees is not worth the blur, and would fringe the edge.
+        for v in &self.screens {
+            match ms {
+                Some(ms) => ui.ease(v, "Opacity", rest, ms)?,
+                None => v.SetOpacity(rest)?,
+            }
+        }
+        for v in &self.lines {
+            match ms {
+                Some(ms) => ui.ease(v, "Opacity", rest, ms)?,
+                None => v.SetOpacity(rest)?,
+            }
+        }
+        Ok(())
+    }
+
     fn tune(&self, ui: &Ui, theme: &Theme) -> Result<()> {
         let cover = if self.back == Back::Solid { 1.0 } else { theme.cover as f32 / 100.0 };
         for brush in &self.tints {
@@ -370,10 +487,12 @@ impl Paint {
             set.InsertScalar(&blur::COLOUR.into(), theme.vivid as f32 / 100.0)?;
         }
         let edge = theme.edge as f32 / 100.0;
-        self.edge[0].SetColor(color(WHITE, edge))?;
+        // Nothing outlines it where it meets a camera.
+        let top = if self.camera.is_some() { 0.0 } else { edge };
+        self.edge[0].SetColor(color(WHITE, top))?;
         self.edge[1].SetColor(color(WHITE, edge * if self.back == Back::Solid { 1.0 } else { 0.4 }))?;
         for brush in &self.ears {
-            brush.SetColor(color(WHITE, edge))?;
+            brush.SetColor(color(WHITE, top))?;
         }
         for light in &self.shine {
             light.SetOpacity(theme.shine as f32 / 100.0)?;

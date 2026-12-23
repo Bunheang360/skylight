@@ -121,6 +121,15 @@ pub fn settings(place: Place) {
     });
 }
 
+/// Opens an address in the browser.
+pub fn web(address: &str) {
+    let address = address.to_string();
+    std::thread::spawn(move || {
+        let child = Command::new("xdg-open").arg(address).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        child.and_then(|mut c| c.wait())
+    });
+}
+
 /// `id` is a player, an installed app or a program file.
 pub fn focus(id: &str) {
     let id = id.to_string();

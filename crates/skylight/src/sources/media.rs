@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg_attr(windows, path = "../windows/sources/media.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/media.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/media.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/media.rs")]
 mod sys;
 pub use sys::{decode, start};
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use sys::wake;
+#[cfg(target_os = "linux")]
 pub use sys::{art, raise};
 
 #[derive(Clone)]
@@ -65,6 +68,7 @@ pub struct Player {
     pub favourite: bool,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Command {
     Toggle,
     Next,
@@ -84,6 +88,7 @@ pub enum Command {
     Sessions,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Clone, Copy, PartialEq)]
 pub enum What {
     Song,
@@ -91,9 +96,11 @@ pub enum What {
     Time,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// A gap between two songs must not hand the island to another player.
 const GRACE: Duration = Duration::from_secs(2);
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// What choosing a player depends on.
 struct Choice<'a> {
     id: &'a str,
@@ -102,6 +109,7 @@ struct Choice<'a> {
     since: Option<Instant>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// The user's wishes, strongest first.
 #[derive(Default)]
 struct Wishes {
@@ -111,6 +119,7 @@ struct Wishes {
     favourite: Option<String>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 /// Which player the island shows.
 fn pick(all: &[Choice], wishes: &Wishes, shown: Option<&str>) -> Option<usize> {
     let find = |id: Option<&str>| all.iter().position(|c| Some(c.id) == id);

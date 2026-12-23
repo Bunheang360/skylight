@@ -216,6 +216,11 @@ impl Windows {
         self.screen.get()
     }
 
+    /// Only a Mac has a camera to wrap around.
+    pub fn camera(&self) -> Option<crate::views::Camera> {
+        None
+    }
+
     pub fn top(&self) -> f32 {
         if self.notch { 0.0 } else { TOP }
     }

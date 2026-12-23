@@ -5,11 +5,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg_attr(windows, path = "../windows/sources/apps.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/apps.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/apps.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/apps.rs")]
 mod sys;
 pub use sys::exe;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub use sys::{entries, entry, picture};
+
+/// The program of a running process, as `calls::running` lists it.
+pub fn app(pid: u32) -> Option<String> {
+    // A Mac app is a folder, and its helpers are the same app.
+    #[cfg(target_os = "macos")]
+    return exe(pid).map(|p| crate::sources::calls::app_of(&p));
+    #[cfg(not(target_os = "macos"))]
+    exe(pid)
+}
 
 /// Lower-case program name without folder or ending.
 pub fn stem(path: &str) -> String {
@@ -76,6 +86,15 @@ fn plain(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_app_is_named_as_the_list_names_it() {
+        let (me, all) = (std::process::id(), crate::sources::calls::running());
+        assert!(all.iter().any(|r| r.0 == me && app(me).as_ref() == Some(&r.1)));
+        // Those inside a Mac app are listed, and named, as the app itself.
+        let mut apps = all.iter().filter(|r| r.1.ends_with(".app"));
+        assert!(apps.all(|r| app(r.0).is_none_or(|path| path == r.1)));
+    }
 
     #[test]
     fn ids_match_their_program() {

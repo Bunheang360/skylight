@@ -55,6 +55,8 @@ pub struct State {
     pub quiet: bool,
     /// AI only appears in alerts, not in the bar.
     pub no_ai: bool,
+    /// Music and AI open together as one card.
+    pub paired: bool,
 }
 
 impl State {
@@ -76,8 +78,7 @@ impl State {
             return View::Hidden;
         }
         if self.wide {
-            let on = |k| self.seen(&self.live).any(|l| l == k) || (!self.quiet && self.seen(&self.ready).any(|r| r == k));
-            let (music, ai) = (on(Kind::Music), on(Kind::Ai));
+            let (music, ai) = self.sides();
             let bubble = self.live.iter().copied().find(|k| !matches!(k, Kind::Music | Kind::Ai));
             if music || ai || bubble.is_some() {
                 return View::Bar { music, ai, bubble };
@@ -91,6 +92,12 @@ impl State {
                 bubble: self.seen(&self.live).find(|k| *k != main),
             },
         }
+    }
+
+    /// Whether the wide bar has music on it, and whether it has the AI tools.
+    pub fn sides(&self) -> (bool, bool) {
+        let on = |k| self.seen(&self.live).any(|l| l == k) || (!self.quiet && self.seen(&self.ready).any(|r| r == k));
+        (on(Kind::Music), on(Kind::Ai))
     }
 
     fn main(&self) -> Option<Kind> {
@@ -204,6 +211,15 @@ impl State {
             all.extend(self.seen(&self.ready).filter(|k| !self.live.contains(k)));
             all.sort();
         }
+        // Music and AI on one card are one stop.
+        if self.paired && self.expanded.is_some() {
+            let twin = match now {
+                Kind::Music => Some(Kind::Ai),
+                Kind::Ai => Some(Kind::Music),
+                _ => all.contains(&Kind::Music).then_some(Kind::Ai),
+            };
+            all.retain(|k| Some(*k) != twin);
+        }
         let Some(at) = all.iter().position(|k| *k == now) else { return };
         let n = all.len();
         let next = all[(at + if forward { 1 } else { n - 1 }) % n];
@@ -309,6 +325,39 @@ mod tests {
         assert_eq!(s.view(), View::Compact { main: Ai, bubble: Some(Music) });
         s.swipe(false);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: Some(Ai) });
+    }
+
+    #[test]
+    fn taking_the_focus_timer_off_takes_its_card_away() {
+        let mut s = with(&[Music]);
+        s.set_ready(Focus, true);
+        s.expand(Some(Music));
+        assert!(s.can_swipe());
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Focus));
+        // As the switch does it: no longer ready, then no longer live.
+        s.set_ready(Focus, false);
+        s.set_live(Focus, false);
+        assert_ne!(s.view(), View::Expanded(Focus));
+        s.expand(Some(Music));
+        assert!(!s.can_swipe());
+    }
+
+    #[test]
+    fn a_card_of_music_and_ai_is_one_stop() {
+        let mut s = with(&[Music, Ai]);
+        (s.wide, s.paired) = (true, true);
+        s.expand(Some(Music));
+        // There is nowhere else to go.
+        assert!(!s.can_swipe());
+        s.set_live(Call, true);
+        for side in [Music, Ai] {
+            s.open(side);
+            s.swipe(true);
+            assert_eq!(s.view(), View::Expanded(Call));
+            s.swipe(true);
+            assert!(matches!(s.view(), View::Expanded(Music | Ai)));
+        }
     }
 
     #[test]

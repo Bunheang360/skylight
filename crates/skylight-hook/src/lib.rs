@@ -1,7 +1,8 @@
 //! Talking to the island, shared by the two small programs here.
 
 #[cfg_attr(windows, path = "windows/talk.rs")]
-#[cfg_attr(not(windows), path = "linux/talk.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/talk.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/talk.rs")]
 mod talk;
 pub use talk::*;
 

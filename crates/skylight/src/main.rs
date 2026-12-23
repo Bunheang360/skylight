@@ -1,24 +1,31 @@
 #![windows_subsystem = "windows"]
 
-// Stands in for the parts of Windows that the shared code draws with.
-#[cfg(not(windows))]
+// Stand in for the parts of Windows that the shared code draws with: in
+// software on Linux, with Core Animation on a Mac.
+#[cfg(target_os = "linux")]
 extern crate skylight_compose as windows;
+#[cfg(target_os = "macos")]
+extern crate skylight_mac as windows;
 
 mod app;
 #[cfg_attr(windows, path = "windows/autostart.rs")]
-#[cfg_attr(not(windows), path = "linux/autostart.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/autostart.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/autostart.rs")]
 mod autostart;
 #[cfg_attr(windows, path = "windows/boot.rs")]
-#[cfg_attr(not(windows), path = "linux/boot.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/boot.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/boot.rs")]
 mod boot;
 mod config;
 mod connect;
 mod island;
 #[cfg_attr(windows, path = "windows/keys.rs")]
-#[cfg_attr(not(windows), path = "linux/keys.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/keys.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/keys.rs")]
 mod keys;
 #[cfg_attr(windows, path = "windows/launch.rs")]
-#[cfg_attr(not(windows), path = "linux/launch.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/launch.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/launch.rs")]
 mod launch;
 mod render;
 mod settings;
@@ -26,15 +33,17 @@ mod shape;
 mod sources;
 mod theme;
 #[cfg_attr(windows, path = "windows/thrift.rs")]
-#[cfg_attr(not(windows), path = "linux/thrift.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/thrift.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/thrift.rs")]
 mod thrift;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;
 mod ui;
 mod views;
 #[cfg_attr(windows, path = "windows/window.rs")]
-#[cfg_attr(not(windows), path = "linux/window.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/window.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/window.rs")]
 mod window;
 
 fn main() -> windows::core::Result<()> {

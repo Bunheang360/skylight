@@ -36,6 +36,11 @@ pub struct Config {
     pub theme: Theme,
     /// Hangs from the edge of the screen instead of floating below it.
     pub notch: bool,
+    /// In the notch style on a Mac with a camera housing, the closed bar has a
+    /// part on each side of it instead of hanging below.
+    pub notch_split: bool,
+    /// Split, names and titles on the bar in place of the small pill's signs.
+    pub split_long: bool,
     /// Stay visible over fullscreen apps.
     pub fullscreen: bool,
     pub hide: Hide,
@@ -88,6 +93,8 @@ pub struct Config {
     pub rest: u32,
     /// Pause music when a break starts and continue after it.
     pub quiet_break: bool,
+    /// The focus timer's card is on the island.
+    pub focus_card: bool,
     /// Keyboard shortcuts on or off, and what they are: open, next player,
     /// play or pause.
     pub shortcuts: bool,
@@ -98,6 +105,15 @@ pub struct Config {
     pub favourite: Option<String>,
     /// Apps whose notifications may appear.
     pub notify: Vec<String>,
+    /// The ID of the user's own app at the voice chat service, or empty for
+    /// the one built in.
+    pub discord_app: String,
+}
+
+/// `text` as the ID of an app at the voice chat service, which is a long number.
+pub fn discord_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    ((17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.into())
 }
 
 /// Moves the settings over from when the app was called Dynamic Islet.
@@ -120,9 +136,12 @@ fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::default(), notch: false, fullscreen: false, hide: Hide::Apps, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
-            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
+        Self { theme: Theme::default(), notch: false, notch_split: false, split_long: false, fullscreen: false,
+            // A Mac keeps the island below the camera or the menu bar, where an
+            // app window is nearly always under it.
+            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
+            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
+            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
 
@@ -130,7 +149,9 @@ impl Config {
     pub fn path() -> PathBuf {
         #[cfg(windows)]
         let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let base = crate::boot::folder();
+        #[cfg(target_os = "linux")]
         let base = crate::boot::folder("XDG_CONFIG_HOME", ".config");
         base.join("Skylight").join("settings.txt")
     }
@@ -169,6 +190,8 @@ impl Config {
                 "theme_corners" => c.theme.round = number(c.theme.round),
                 "theme_picture" => c.theme.picture = (!value.is_empty()).then(|| value.into()),
                 "notch" => c.notch = on,
+                "notch_split" => c.notch_split = on,
+                "split_long" => c.split_long = on,
                 "show_in_fullscreen" => c.fullscreen = on,
                 "stretchy" => c.stretchy = on,
                 "swipe_moves_one" => c.single = on,
@@ -209,12 +232,13 @@ impl Config {
                 "third_ai_tool_commands" => c.commands = on,
                 "usage" => c.usage = on,
                 "start_with_windows" => c.startup = on,
-                "usage_numbers" => c.numbers = on,
+                "usage_percent" => c.numbers = on,
                 "calls" => c.calls = on,
                 "voice_chat_offered" => c.offered = on,
                 "focus_minutes" => c.focus = value.parse().unwrap_or(25).clamp(1, 600),
                 "break_minutes" => c.rest = value.parse().unwrap_or(5).clamp(1, 600),
                 "pause_music_on_break" => c.quiet_break = on,
+                "focus_on_island" => c.focus_card = on,
                 "shortcuts" => c.shortcuts = on,
                 "key_open" => c.keys[0] = value.into(),
                 "key_next_player" => c.keys[1] = value.into(),
@@ -224,6 +248,7 @@ impl Config {
                 "notify" => {
                     c.notify = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                 }
+                "discord_app" => c.discord_app = discord_id(value).unwrap_or_default(),
                 _ => {}
             }
         }
@@ -251,6 +276,9 @@ impl Config {
              theme_picture = {}\n\
              # Hang from the edge of the screen like a notch.\n\
              notch = {}\n\
+             # On a Mac with a camera notch: a part of the bar on each side of it.\n\
+             notch_split = {}\n\
+             split_long = {}\n\
              show_in_fullscreen = {}\n\
              # Hide by itself: off, apps (while an app window is in the way) or always.\n\
              auto_hide = {}\n\
@@ -276,7 +304,7 @@ impl Config {
             },
             hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, t.round,
             t.picture.as_deref().unwrap_or(""),
-            yes(self.notch), yes(self.fullscreen),
+            yes(self.notch), yes(self.notch_split), yes(self.split_long), yes(self.fullscreen),
             match self.hide {
                 Hide::Off => "off",
                 Hide::Apps => "apps",
@@ -319,7 +347,7 @@ impl Config {
              # Show AI usage in the bar. Finished work and requests still appear.\n\
              usage = {}\n\
              # AI usage in the bar as numbers instead of circles.\n\
-             usage_numbers = {}\n\
+             usage_percent = {}\n\
              # Show apps that are using the microphone, such as in a call.\n\
              calls = {}\n\
              # Already shown once that the voice chat app can be connected.\n\
@@ -327,6 +355,8 @@ impl Config {
              focus_minutes = {}\n\
              break_minutes = {}\n\
              pause_music_on_break = {}\n\
+             # The focus timer's card on the island, to start it from.\n\
+             focus_on_island = {}\n\
              # Such as Ctrl+Alt+I or Win+Shift+F5. Leave empty for none.\n\
              shortcuts = {}\n\
              key_open = {}\n\
@@ -337,7 +367,9 @@ impl Config {
              # App id of your favourite player. Set it with the star in the sound list.\n\
              favourite = {}\n\
              # App names whose notifications may appear, separated by commas.\n\
-             notify = {}\n",
+             notify = {}\n\
+             # ID of your own Discord app, or empty for the built-in one.\n\
+             discord_app = {}\n",
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
@@ -349,11 +381,12 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
+            self.discord_app,
         )
     }
 }
@@ -367,6 +400,8 @@ mod tests {
         let c = Config {
             theme: Theme { picture: Some("C:\\a b\\c.png".into()), blur: 9, back: Back::Picture, tint: [1, 2, 3], ..Default::default() },
             notch: true,
+            notch_split: true,
+            split_long: true,
             fullscreen: true,
             stretchy: false,
             single: false,
@@ -384,7 +419,7 @@ mod tests {
             replies: false,
             private: true,
             calls: false,
-            numbers: true,
+            numbers: false,
             hooked: false,
             logged: false,
             agent: false,
@@ -395,11 +430,13 @@ mod tests {
             focus: 50,
             rest: 10,
             quiet_break: true,
+            focus_card: false,
             shortcuts: false,
             keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into()],
             font: Some("Some Font".into()),
             favourite: Some("Player.exe".into()),
             notify: vec!["Mail".into(), "Team Chat".into()],
+            discord_app: "123456789012345678".into(),
         };
         assert_eq!(Config::parse(&c.text()), c);
         assert_eq!(Config::parse(&Config::default().text()), Config::default());
@@ -428,6 +465,15 @@ mod tests {
         take_over(&old, &new).unwrap();
         assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_a_long_number_is_an_app_id() {
+        assert_eq!(discord_id(" 1584995111119355997\n"), Some("1584995111119355997".into()));
+        for junk in ["", "1234", "123456789012345678901", "15849951111193559a7", "https://discord.com/1584995111119355997"] {
+            assert_eq!(discord_id(junk), None, "{junk}");
+        }
+        assert_eq!(Config::parse("discord_app = hello").discord_app, "");
     }
 
     #[test]

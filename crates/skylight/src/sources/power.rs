@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 
 #[cfg_attr(windows, path = "../windows/sources/power.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/power.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/power.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/power.rs")]
 mod os;
 pub use os::{read, start};
 

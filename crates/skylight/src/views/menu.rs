@@ -60,6 +60,8 @@ pub enum Which {
     Swipe,
     Memory,
     Font,
+    NotchLayout,
+    SplitLength,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +106,14 @@ pub enum Pick {
     Calls,
     /// Connect or disconnect the voice chat app.
     Voice,
+    /// Take the ID of the user's own app there from the clipboard, do without
+    /// it, or go where one is made.
+    PasteApp,
+    RemoveApp,
+    CreateApp,
+    /// Show the steps for an app of one's own, or go to its page.
+    Help,
+    AppPage,
     Start,
     Quit,
     /// Notifications of this app.

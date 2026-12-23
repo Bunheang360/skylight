@@ -7,7 +7,7 @@ use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::ai::now;
-use crate::sources::apps::{exe, stem};
+use crate::sources::apps::{app, stem};
 use crate::sources::calls::{Call as Data, Mic};
 use crate::sources::mixer::{sounds, Sound};
 use crate::sources::voice::{self, Remote};
@@ -103,7 +103,7 @@ impl Call {
             self.mic = Mic::of(&self.data.path);
         }
         self.draw(ui)?;
-        Ok(self.data.pids.iter().any(|p| exe(*p).as_ref() == Some(&self.data.path)))
+        Ok(self.data.pids.iter().any(|p| app(*p).as_ref() == Some(&self.data.path)))
     }
 
     fn draw(&self, ui: &Ui) -> Result<()> {
@@ -115,7 +115,7 @@ impl Call {
             h => format!("{h}:{:02}:{:02}", long / 60 % 60, long % 60),
         };
         match self.form {
-            Form::Hidden | Form::Bar(_) => {
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) => {
                 self.bubble.redraw(ui, |c| tinted(c, glyph, (PILL / 2.0, PILL / 2.0), 20.0, tint, 1.0))
             }
             Form::Compact => self.pill.redraw(ui, |c| {
@@ -197,7 +197,7 @@ impl Activity for Call {
             if self.offer && (bx..=bx + bw).contains(&x) && (by..=by + bh).contains(&y) {
                 if let Some(remote) = &self.remote {
                     remote.link();
-                    self.note = Some(format!("Now click Allow in {}", voice::name()));
+                    self.note = Some(format!("Now approve it in {}", voice::name()));
                     // That is where the question appears.
                     launch::focus_process(&self.data.pids);
                 }

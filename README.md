@@ -2,7 +2,7 @@
 
 # Skylight
 
-A lightweight, native island for the top of your Windows 11 or Linux desktop.
+A lightweight, native island for the top of your Windows 11, macOS or Linux desktop.
 
 One bar shows your music with a live waveform, and your AI usage limits. It opens
 for synced lyrics, AI sessions and replies, builds, a focus timer, and
@@ -44,6 +44,50 @@ The desktop keeps some things from it:
 - It cannot be left out of screenshots and screen sharing.
 - The sign-in of the voice chat app is kept in a file only you can read, but not encrypted.
 
+### macOS
+
+For macOS 13 or later. It needs Rust and the Xcode command line tools (`xcode-select --install`).
+Build the app, then move `dist/Skylight.app` to Applications and open it:
+
+    packaging/macos/package.sh
+
+`package.sh universal` builds for both Apple silicon and Intel, after
+`rustup target add x86_64-apple-darwin aarch64-apple-darwin`. The app is signed for the Mac that
+built it. To give it to others, set `SIGN` to a Developer ID identity and have Apple notarize the
+result. `sky` is inside the app: add `Skylight.app/Contents/MacOS` to your `PATH`.
+
+To remove it, run `Skylight.app/Contents/MacOS/skylight --disconnect`, which takes its entries out
+of the AI tools' settings and turns off starting at login. Then quit it, delete the app, and delete
+`~/Library/Application Support/Skylight`.
+
+It is built from the same code, and looks and works the same, apart from this:
+
+| | On macOS |
+|---|---|
+| Where it sits | On a Mac with a notch: below the menu bar in Island style, hanging from the camera in Notch style. At the top edge otherwise |
+| Auto hide | Off at first, as app windows are nearly always under it |
+| Shortcuts | Control+Option+I, M and P |
+| Settings | Click the gear, or open the app again from Finder or Spotlight |
+| Notifications from other apps | Not available. macOS does not let an app read them |
+| Volume for each app | Not available. The main volume and the output can be changed |
+| Players | The one macOS names as "now playing", not a list of all of them |
+| Mute in a call | Mutes the microphone for every app |
+| Glass | Uses the system's blur, so the blur and colour strength sliders do not change it |
+| Hide from screenshots | Newer screen recorders may show the island anyway |
+| Memory | A click opens Activity Monitor |
+| Its own memory use | About 10 to 20 MB, and 4 MB more while there is a song to show |
+
+macOS asks before the app may see Bluetooth devices, and may ask before it listens to what is
+playing to draw the level bars (macOS 14.2 or later). Saying no only turns that part off. The
+chat app sign-in is kept in your keychain.
+
+Apple offers no public way to read what another app is playing. Skylight reads it through a
+private system interface, with a small library run by `/usr/bin/perl`. A future macOS may
+close this, and the music card would then stay empty.
+
+To save memory, that reader runs only while something is playing sound or there is a song to
+show.
+
 ## Use
 
 | Do this | To |
@@ -75,6 +119,30 @@ Open the island and click the gear beside it. Everything you change shows on the
 Glass blurs what is behind the island. To see that without seeing itself, the island is
 left out of screenshots and screen sharing while a glass theme is on.
 
+## On a Mac with a notch
+
+Choose **Settings → Island → Style → Notch** and Skylight hangs from the camera housing, with the
+same cards as on Windows. At rest only the camera shows. **Notch layout** says where the closed
+bar goes:
+
+- **Below** (the default): the same bar as on Windows, moved down to sit under the camera.
+- **Split:** music on the left of the camera and AI usage on the right, in the menu bar row,
+  both sides the same length. It opens into one card with the player on the left and the AI
+  tools on the right, and never gets narrower than the bar. A question from a tool, or news
+  from one, takes the whole card. **Split bar** says how long the closed bar is:
+  - **Short** (the default): the small pill spread round the camera, with the artwork and level
+    bars on one side and the mark of one AI tool, with how much it has used, on the other.
+  - **Long:** the song's name, and each AI tool by name.
+
+So that it reads as one with the camera, the island is black there whatever theme is chosen:
+all over while closed, and at the top while open, fading into the theme below.
+
+The black body reaches the top of the screen, so where a bar or card is wider than the camera
+it covers that part of the menu bar while it shows. Split covers more of that row, and Long
+more than Short, so it can hide the ends of long menus and some status icons.
+
+With the **Island** style, or on a screen without a notch, none of this applies.
+
 ## Alerts
 
 A short alert shows when you plug in or unplug, when the battery is low, when energy saver
@@ -83,18 +151,21 @@ battery level if it tells one.
 
 ## Memory
 
-Swipe to it in the open island for the total and the four largest apps. It shows as a small
-ring beside the bar only when memory runs low, or always if you prefer. Click it for the task manager.
+Swipe to it in the open island for the total and the four largest apps. It shows beside the
+bar, as a chip and how full it is, only when memory runs low, or always if you prefer. Click it
+for the task manager.
 
 ## Lyrics
 
 When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
-the two lines at the bottom, for the whole song over the colours of the artwork.
-Scroll to read ahead and it returns to the song by itself. Click a line to jump there.
+the two lines at the bottom, for the whole song. On a Mac's split card the words go beside
+the player, in place of the AI tools until you close them. Scroll to read ahead and it
+returns to the song by itself. Click a line to jump there.
 
 ## AI usage
 
-The bar shows how much of the 5-hour limit each tool has used. Open it for the
+The bar shows how much of the 5-hour limit each tool has used, as a percentage, or as a
+ring if you turn **Show usage as numbers** off. Open it for the
 weekly limit and a list of sessions. When a session finishes, a preview of its
 reply appears. Hover to read it all.
 
@@ -157,8 +228,10 @@ arguments can hold secrets.
 
 ## Focus timer
 
-Right-click to start it: 25 minutes of work, then a 5 minute break, and
-round again. Settings can change both lengths, and pause your music during breaks.
+Its card is on the island to start it from: open the island, swipe to it and press play, for
+25 minutes of work, then a 5 minute break, and round again. **Add to island** (or **Add to
+notch**) under Focus timer in settings takes the card off or puts it back, as does **Show focus
+timer** in the right-click menu. Settings can change both lengths, and pause your music during breaks.
 
 ## Shortcuts
 
@@ -184,9 +257,24 @@ If your voice chat app supports it, the island can show the server's picture ins
 the microphone, and the face of whoever talks, for as long as they do. A red mark shows
 that you are muted or deafened. Open it for everyone in the call, with mute and deafen.
 
-Your first call shows a Connect button; click it, then Allow in the chat app. It is also
-under "Calls" in settings. The chat service may limit this to accounts that were added as testers. Without it, calls
-look as described above.
+Your first call shows a Connect button; click it, then approve it in the chat app. It is also
+under "Calls" in settings. It needs the chat app's desktop version, not the one in a browser.
+Without it, calls look as described above.
+
+Discord gives apps it has not approved to their testers only. If Skylight's own app does not let
+you in, make one of your own, which is free and takes a few minutes, once. "Calls" in settings
+then shows the steps in turn (or click **Trouble connecting?** there):
+
+1. **Make a Discord app:** **Open** goes to the
+   [developer site](https://discord.com/developers/applications). Create it and copy its
+   **Application ID**.
+2. **Paste its ID:** **Paste** takes the ID and opens that app's **OAuth2** page (if it opens
+   somewhere else, choose OAuth2 there). Add the redirect `http://127.0.0.1`, turn on
+   **Public Client** and save.
+3. **Connect**, and approve the request that Discord shows.
+
+The app belongs to your account, so you should be let in as it is. If you are not, add yourself
+under **App Testers** on the developer site.
 
 ## Notifications
 
@@ -202,8 +290,9 @@ the island from screen sharing.
 
 The voice chat app tells the island who is in your channel and who is talking. This is
 never saved, and the island does not hear or record the call. Pictures come from the
-chat service. The sign-in is kept encrypted for your Windows account until you turn
-this off or uninstall.
+chat service. The sign-in is kept encrypted for your Windows account, or in your keychain on a
+Mac, until you turn this off or uninstall. On Linux it is a file only you can read, not
+encrypted.
 
 For glass, the island looks at the part of the screen behind it. That picture is blurred, kept
 in memory only, and replaced many times a second.
@@ -214,19 +303,21 @@ browser are not sent unless you made the browser your favourite player.
 
 ## Build
 
-On Windows it needs Rust (MSVC toolchain) and the Windows 11 SDK. On Linux it needs Rust and a C compiler.
+On Windows it needs Rust (MSVC toolchain) and the Windows 11 SDK. On Linux it needs Rust and a C
+compiler. On a Mac it needs Rust and the Xcode command line tools.
 
     cargo build --release --workspace
     target\release\skylight.exe
 
-What differs between the systems has its own folder, with the same file names in both. All else is shared:
+What differs between the systems has its own folder, with the same file names in each. All else is shared:
 
 | Folder | For |
 |---|---|
-| `crates/skylight/src/windows`, `crates/skylight/src/linux` | Windows, drawing, sound, keys and start-up of the island |
-| `crates/skylight-hook/src/windows`, `crates/skylight-hook/src/linux` | How the helper programs reach the island |
-| `packaging/windows`, `packaging/linux` | Installing and removing |
+| `crates/skylight/src/windows`, `src/linux`, `src/mac` | Windows, drawing, sound, keys and start-up of the island |
+| `crates/skylight-hook/src/windows`, `src/linux`, `src/mac` | How the helper programs reach the island |
+| `packaging/windows`, `packaging/linux`, `packaging/macos` | Installing, removing and packing |
 | `crates/skylight-compose` | Linux only: does the part of the Windows compositor that the island uses |
+| `crates/skylight-mac` | macOS only: offers the Windows calls that the island uses, on Core Animation and AppKit |
 
 ## Contributing
 

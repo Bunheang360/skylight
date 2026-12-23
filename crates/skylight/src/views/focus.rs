@@ -157,7 +157,7 @@ impl Focus {
         let time = format!("{}:{:02}", left / 60, left % 60);
         let small = (PILL / 2.0, PILL / 2.0);
         match self.form {
-            Form::Hidden | Form::Bar(_) => self.bubble.redraw(ui, |c| {
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
                 c.arc(small, 12.5, 2.4, 1.0, &c.color(tint, 0.25)?)?;
                 c.arc(small, 12.5, 2.4, part, &c.color(tint, 1.0)?)?;
                 let minutes = format!("{}", (left + 59) / 60);

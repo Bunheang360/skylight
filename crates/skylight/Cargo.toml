@@ -78,7 +78,14 @@ features = [
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.101"
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+# Stands in for `windows` on a Mac.
+skylight-mac = { path = "../skylight-mac" }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # The part of the Windows drawing API the views use, done in software.
 skylight-compose = { path = "../skylight-compose" }
 skylight-hook = { path = "../skylight-hook" }

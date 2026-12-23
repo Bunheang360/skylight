@@ -127,6 +127,11 @@ impl Windows {
         if self.notch { 0.0 } else { TOP }
     }
 
+    /// Windows screens have nothing to wrap around.
+    pub fn camera(&self) -> Option<crate::views::Camera> {
+        None
+    }
+
     /// Changes between floating and hanging from the edge.
     pub fn hang(&mut self, notch: bool) -> Result<()> {
         self.notch = notch;

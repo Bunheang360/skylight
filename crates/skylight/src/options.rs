@@ -9,6 +9,7 @@ use crate::render::text::Text;
 use crate::shape::Under;
 use crate::views::menu::{End, Pick, Row, Slide, Which};
 use crate::{autostart, keys};
+use crate::config::discord_id;
 
 use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
 
@@ -18,6 +19,50 @@ const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
 
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
+}
+
+/// Where one app is set up on the developer site.
+fn app_page(id: &str) -> String {
+    format!("{}/{id}/oauth2", sources::voice::DEVELOPERS)
+}
+
+/// The Calls page. Most people only need the switch. Whom the built-in app
+/// does not let in is taken through making one of their own, a step at a time.
+fn talk_rows(chat: &str, calls: bool, on: bool, own: Option<&str>, steps: bool, trouble: Option<String>) -> Vec<Row> {
+    let note = trouble.unwrap_or(if on {
+        "On. Shows who is talking".into()
+    } else {
+        format!("Turn on, then approve it in {chat}")
+    });
+    let mut rows = vec![
+        switch("Show calls", calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into()),
+        switch(chat, on, Pick::Voice).note(note),
+    ];
+    let told = |label: &str, end, note: String| Row { label: label.into(), note, end, pick: None };
+    if on {
+        if own.is_some() {
+            let remove = Row::new(&format!("Your own {chat} app"), End::Word("Remove"), Pick::RemoveApp);
+            rows.push(remove.note("Signs out and goes back to the built-in one".into()));
+        }
+    } else if !steps && own.is_none() {
+        let help = Row::new("Trouble connecting?", End::More, Pick::Help);
+        rows.push(help.note(format!("If {chat} refuses your account")));
+    } else if let Some(id) = own {
+        rows.push(told(&format!("1. Make a {chat} app"), End::Word("Done"), String::new()));
+        let page = Row::new("2. Paste its ID", End::Word("Done"), Pick::AppPage);
+        rows.push(page.note("Click to check: redirect http://127.0.0.1, Public Client on".into()));
+        let link = Row::new("3. Connect", End::Word("Connect"), Pick::Voice);
+        rows.push(link.note(format!("Then approve it in {chat}")));
+        let back = Row::new("Use the built-in app instead", End::Word("Remove"), Pick::RemoveApp);
+        rows.push(back.note(format!("Forgets the ID {id}")));
+    } else {
+        let make = Row::new(&format!("1. Make a {chat} app"), End::Word("Open"), Pick::CreateApp);
+        rows.push(make.note("Create it, then copy its Application ID".into()));
+        let paste = Row::new("2. Paste its ID", End::Word("Paste"), Pick::PasteApp);
+        rows.push(paste.note("Then add redirect http://127.0.0.1, turn on Public Client, save".into()));
+        rows.push(told("3. Connect", End::Nothing, "After steps 1 and 2".into()));
+    }
+    rows
 }
 
 impl App {
@@ -39,7 +84,7 @@ impl App {
                 for (i, (tool, found, on)) in tools.into_iter().enumerate() {
                     let heard = self.views.ai.as_ref().is_some_and(|v| v.heard(i));
                     let note = match (found, on, heard) {
-                        (false, ..) => "Not found on this PC",
+                        (false, ..) => if cfg!(target_os = "macos") { "Not found on this Mac" } else { "Not found on this PC" },
                         (_, false, _) => "Off",
                         // It runs nothing of others until the user agrees.
                         (_, true, _) if i == 1 => "On. To answer it here, type /hooks in it and trust Skylight",
@@ -69,30 +114,25 @@ impl App {
                 let mut rows: Vec<Row> =
                     apps.into_iter().map(|(app, on)| Row::new(&app, End::Switch(on), Pick::App(app.clone()))).collect();
                 if rows.is_empty() {
-                    let label = "Apps appear here after they notify you".into();
+                    let label = if cfg!(target_os = "macos") {
+                        "macOS keeps them to itself".into()
+                    } else {
+                        "Apps appear here after they notify you".into()
+                    };
                     rows.push(Row { label, note: String::new(), end: End::Nothing, pick: None });
                 }
                 rows
             }
             Page::Talk => {
-                let (chat, on) = (sources::voice::name(), sources::voice::linked());
-                let note = trouble.unwrap_or(if on {
-                    "On. Shows who is talking".into()
-                } else {
-                    format!("Turn on, then click Allow in {chat}")
-                });
-                vec![
-                    switch("Show calls", c.calls, Pick::Calls).note("Time, mute and volume while the microphone is used".into()),
-                    switch(&chat, on, Pick::Voice).note(note),
-                ]
+                let own = (!c.discord_app.is_empty()).then_some(c.discord_app.as_str());
+                talk_rows(&sources::voice::name(), c.calls, sources::voice::linked(), own, self.steps, trouble)
             }
             _ => vec![],
         }
     }
 
     fn timing(&self) -> Row {
-        let live = self.views.focus.as_ref().is_some_and(Focus::live);
-        Row::new("Focus timer", End::Word(if live { "Stop" } else { "Start" }), Pick::Focus)
+        switch("Show focus timer", self.config.focus_card, Pick::Focus)
     }
 
     /// The quick menu on the island. Everything else is in the window.
@@ -168,7 +208,24 @@ impl App {
                     label: "Style", note: "Floating, or joined to the edge of the screen".into(),
                     options: vec!["Island", "Notch"], at: Some(c.notch as usize), what: Which::Style,
                 });
-                items.push(on("Wide bar", c.wide, Pick::Wide, "Music and AI usage side by side"));
+                // Only a screen with a camera has the choice.
+                let camera = self.windows.camera().is_some();
+                if camera {
+                    items.push(Item::Choice {
+                        label: "Notch layout", note: "Under the camera, or a part on each side of it".into(),
+                        options: vec!["Below", "Split"], at: Some(c.notch_split as usize), what: Which::NotchLayout,
+                    });
+                }
+                if camera && c.notch_split {
+                    items.push(Item::Choice {
+                        label: "Split bar", note: "Short leaves more of the menu bar free".into(),
+                        options: vec!["Short", "Long"], at: Some(c.split_long as usize), what: Which::SplitLength,
+                    });
+                }
+                // Split, it is always the wide bar.
+                if !(camera && c.notch_split) {
+                    items.push(on("Wide bar", c.wide, Pick::Wide, "Music and AI usage side by side"));
+                }
                 items.push(Item::Head("When it shows"));
                 items.push(Item::Choice {
                     label: "Auto hide", note: "Over apps, or until you call it".into(),
@@ -204,11 +261,17 @@ impl App {
                     items.push(slide("Low battery at", "%", (5, 50), c.low, Slide::Low));
                 }
                 items.push(on("Bluetooth devices", c.devices, Pick::Devices, "Headphones, earbuds, keyboards and more"));
-                items.push(Item::Head("Apps that may show notifications"));
+                items.push(Item::Head(if cfg!(target_os = "macos") {
+                    "Notifications from apps"
+                } else {
+                    "Apps that may show notifications"
+                }));
                 items.extend(self.rows(page, trouble).into_iter().map(Item::Row));
             }
             Page::Focus => {
-                items.push(Item::Row(self.timing()));
+                let add = if c.notch { "Add to notch" } else { "Add to island" };
+                let card = switch(add, c.focus_card, Pick::Focus);
+                items.push(Item::Row(card.note("Swipe sideways on the open card to find it, then press play".into())));
                 items.push(slide("Work", " min", (1, 120), c.focus.min(120), Slide::Work));
                 items.push(slide("Break", " min", (1, 60), c.rest.min(60), Slide::Rest));
                 items.push(on("Pause music during breaks", c.quiet_break, Pick::Hush, ""));
@@ -223,9 +286,15 @@ impl App {
             }
             Page::General => {
                 items.push(on(STARTUP, autostart::enabled(), Pick::Start, ""));
-                #[cfg(windows)]
-                let glass = if t.back == Back::Glass { "Glass always does this, or it would see itself" } else { "" };
-                #[cfg(windows)]
+                // Linux has no way to keep a window out of screenshots.
+                #[cfg(any(windows, target_os = "macos"))]
+                let glass = match (cfg!(windows), t.back == Back::Glass) {
+                    (true, true) => "Glass always does this, or it would see itself",
+                    (true, false) => "",
+                    // A Mac decides itself what recorders may see.
+                    (false, _) => "Some screen recorders show it anyway",
+                };
+                #[cfg(any(windows, target_os = "macos"))]
                 items.push(on("Hide from screenshots and sharing", c.private, Pick::Private, glass));
                 items.push(Item::Choice {
                     label: "Font", note: String::new(), options: FONTS.iter().map(|f| f.0).collect(),
@@ -320,6 +389,8 @@ impl App {
                 }
             }
             Pick::Choose(Which::Style, i) => c.notch = i == 1,
+            Pick::Choose(Which::NotchLayout, i) => c.notch_split = i == 1,
+            Pick::Choose(Which::SplitLength, i) => c.split_long = i == 1,
             Pick::Choose(Which::Animations, i) => c.motion = MOTIONS[i],
             Pick::Choose(Which::Swipe, i) => c.single = i == 0,
             Pick::Choose(Which::Hide, i) => c.hide = HIDING[i],
@@ -352,12 +423,7 @@ impl App {
             Pick::Stretchy => c.stretchy ^= true,
             Pick::Power => c.power ^= true,
             Pick::Devices => c.devices ^= true,
-            Pick::Focus => {
-                if let Some(view) = &mut self.views.focus {
-                    if view.live() { view.stop(&self.ui)? } else { view.toggle(&self.ui)? }
-                }
-                self.focus_changed();
-            }
+            Pick::Focus => c.focus_card ^= true,
             Pick::Hush => c.quiet_break ^= true,
             Pick::Lyrics => c.lyrics ^= true,
             Pick::Wide => {
@@ -433,7 +499,7 @@ impl App {
                         chat.unlink();
                     } else {
                         chat.link();
-                        trouble = Some(format!("Now click Allow in {}", sources::voice::name()));
+                        trouble = Some(format!("Now approve it in {}", sources::voice::name()));
                         // That is where the question appears.
                         let all = sources::calls::running();
                         let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
@@ -441,6 +507,31 @@ impl App {
                     }
                 }
             }
+            Pick::PasteApp => {
+                let copied = window::clipboard(self.windows.input);
+                match copied.and_then(|text| discord_id(&text)) {
+                    Some(id) => {
+                        // Where the redirect and Public Client are set.
+                        launch::web(&app_page(&id));
+                        // A sign-in belongs to the app that made it.
+                        if let Some(chat) = &self.chat {
+                            chat.unlink();
+                        }
+                        c.discord_app = id;
+                    }
+                    None => trouble = Some("Copy the Application ID, then click Paste".into()),
+                }
+            }
+            Pick::RemoveApp => {
+                if let Some(chat) = &self.chat {
+                    chat.unlink();
+                }
+                c.discord_app.clear();
+                self.steps = false;
+            }
+            Pick::CreateApp => launch::web(&format!("{}?new_application=true", sources::voice::DEVELOPERS)),
+            Pick::AppPage => launch::web(&app_page(&c.discord_app)),
+            Pick::Help => self.steps = true,
             Pick::Start => {
                 c.startup = !autostart::enabled();
                 autostart::set(c.startup);
@@ -464,6 +555,9 @@ impl App {
     /// Applies what is different from `before`.
     fn follow(&mut self, before: &Config) -> Result<()> {
         let now = self.config.clone();
+        if let Some(chat) = self.chat.as_ref().filter(|_| now.discord_app != before.discord_app) {
+            chat.use_app(&now.discord_app);
+        }
         if now.motion != before.motion {
             self.ui.motion = moves(&now);
         }
@@ -472,6 +566,9 @@ impl App {
         }
         if now.font != before.font {
             self.ui.text = Text::new(now.font.as_deref())?;
+            self.shown = None;
+        }
+        if now.split_long != before.split_long {
             self.shown = None;
         }
         if now.theme != before.theme || now.notch != before.notch || now.private != before.private {
@@ -486,6 +583,14 @@ impl App {
         if now.memory != before.memory {
             self.measure()?;
         }
+        if now.focus_card != before.focus_card {
+            // A timer is not left running where it cannot be seen.
+            if let Some(view) = self.views.focus.as_mut().filter(|_| !now.focus_card) {
+                view.stop(&self.ui)?;
+            }
+            self.state.set_ready(Kind::Focus, now.focus_card);
+            self.focus_changed();
+        }
         if (now.focus, now.rest) != (before.focus, before.rest) {
             if let Some(view) = &mut self.views.focus {
                 view.lengths(&self.ui, now.focus, now.rest)?;
@@ -499,7 +604,8 @@ impl App {
         let theme = self.config.theme.clone();
         let glass = theme.back == Back::Glass;
         // Glass looks at the screen, where it must not see itself.
-        self.windows.private(self.config.private || glass);
+        // A Mac does not photograph the screen for glass.
+        self.windows.private(self.config.private || (glass && !cfg!(target_os = "macos")));
         if glass && self.behind.is_none() {
             self.behind = Some(behind::Behind::start());
         }
@@ -582,6 +688,22 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_asks_for_one_step_at_a_time() {
+        let page = |on, own, steps| talk_rows("Discord", true, on, own, steps, None);
+        let labels = |rows: &[Row]| rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        // At first only the switch, and where to turn if it does not work.
+        assert_eq!(labels(&page(false, None, false)), ["Show calls", "Discord", "Trouble connecting?"]);
+        assert_eq!(labels(&page(true, None, true)), ["Show calls", "Discord"]);
+        let steps = page(false, None, true);
+        assert_eq!(labels(&steps)[2..], ["1. Make a Discord app", "2. Paste its ID", "3. Connect"]);
+        assert!(steps[4].pick.is_none(), "there is nothing to connect with yet");
+        // With an ID pasted the first two are done, whatever led here.
+        let ready = page(false, Some("123456789012345678"), false);
+        assert!(matches!(ready[2].end, End::Word("Done")) && matches!(ready[3].end, End::Word("Done")));
+        assert!(matches!(ready[4].pick, Some(Pick::Voice)));
+    }
 
     #[test]
     fn hue_shows_even_from_black() {

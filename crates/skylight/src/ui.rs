@@ -128,6 +128,13 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Changes the size. What was drawn has to be drawn again.
+    pub fn resize(&mut self, ui: &Ui, size: (f32, f32)) -> Result<()> {
+        self.size = size;
+        self.visual.SetSize(ui.v2(size))?;
+        self.visual.SetCenterPoint(ui.v3((size.0 / 2.0, size.1 / 2.0)))
+    }
+
     pub fn redraw(&self, ui: &Ui, draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
         let surface = ui.gpu.surface(self.size, ui.scale, |dc| {
             draw(&Canvas { dc, text: &ui.text })

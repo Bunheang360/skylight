@@ -3,7 +3,8 @@
 pub mod ai;
 pub mod apps;
 #[cfg_attr(windows, path = "../windows/sources/behind.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/behind.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/behind.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/behind.rs")]
 pub mod behind;
 pub mod bluetooth;
 pub mod calls;
@@ -12,7 +13,8 @@ pub mod lyrics;
 pub mod media;
 pub mod memory;
 #[cfg_attr(windows, path = "../windows/sources/mixer.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/mixer.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/mixer.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/mixer.rs")]
 pub mod mixer;
 pub mod notices;
 pub mod picture;
@@ -20,21 +22,28 @@ pub mod power;
 pub mod run;
 pub mod voice;
 #[cfg_attr(windows, path = "../windows/sources/volume.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/volume.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/volume.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/volume.rs")]
 pub mod volume;
 pub mod web;
 
 /// The Linux sound server and message bus, for the sources there.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "../linux/sources/pipewire.rs"]
 mod pipewire;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "../linux/sources/bus.rs"]
 mod bus;
+
+/// The Core Audio calls that several Mac sources share.
+#[cfg(target_os = "macos")]
+#[path = "../mac/sources/audio.rs"]
+mod audio;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::OnceLock;
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Event {
     /// Song on show, every player, and the favourite's id.
     Media(Option<Box<media::Track>>, Vec<media::Player>, Option<String>),
@@ -55,6 +64,8 @@ pub enum Event {
     Voice(Option<Box<voice::Room>>),
     /// Connecting to the voice chat app ended, with what went wrong.
     Linked(Option<String>),
+    /// It would not have the built-in app.
+    Refused,
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,
@@ -70,11 +81,11 @@ pub enum Event {
     #[cfg_attr(not(windows), allow(dead_code))]
     Behind(Box<behind::Shot>),
     /// What Windows sends to a window arrives this way.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     Desktop(Desktop),
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub enum Desktop {
     /// A keyboard shortcut, passed on by another start of the program.
     Key(usize),

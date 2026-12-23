@@ -25,6 +25,14 @@ pub fn settings(place: Place) {
     });
 }
 
+/// Opens an address in the browser.
+pub fn web(address: &str) {
+    let address = HSTRING::from(address);
+    std::thread::spawn(move || unsafe {
+        ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL);
+    });
+}
+
 /// `id` is an app id, or an executable name for classic programs.
 pub fn focus(id: &str) {
     let mut find = Find { id, found: None };

@@ -1,0 +1,93 @@
+#!/bin/sh
+# Builds Skylight.app into dist/. Needs Rust and the Xcode command line tools.
+#
+#   packaging/macos/package.sh             for this Mac
+#   packaging/macos/package.sh universal   for Apple silicon and Intel
+#
+# The app is signed for this Mac only. To hand it to others, sign it with a
+# Developer ID and have Apple notarize it: set SIGN to the identity's name.
+set -eu
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+
+export MACOSX_DEPLOYMENT_TARGET=13.0
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+app="$root/dist/Skylight.app"
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+
+if [ "${1:-}" = universal ]; then
+    targets="aarch64-apple-darwin x86_64-apple-darwin"
+else
+    targets=$(rustc -vV | sed -n 's/^host: //p')
+fi
+for target in $targets; do
+    cargo build --release --workspace --target "$target"
+done
+
+rm -rf "${app:?}"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+# The hook program and `sky` sit beside the app, which looks for them there.
+for name in skylight skylight-hook sky; do
+    built=""
+    for target in $targets; do
+        built="$built $target/release/$name"
+    done
+    # Cargo can be told to build somewhere else.
+    # shellcheck disable=SC2086
+    (cd "${CARGO_TARGET_DIR:-target}" && lipo -create $built -output "$app/Contents/MacOS/$name")
+done
+
+# The icon, from the one the Windows build carries.
+mkdir "$work/icon.iconset"
+sips -s format png crates/skylight/assets/app.ico --out "$work/icon.png" >/dev/null
+for size in 16 32 128 256 512; do
+    sips -z $size $size "$work/icon.png" --out "$work/icon.iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$work/icon.png" --out "$work/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$work/icon.iconset" -o "$app/Contents/Resources/Skylight.icns"
+cp crates/skylight/assets/ui-font-license.txt crates/skylight/assets/khmer-font-license.txt "$app/Contents/Resources/"
+
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.coppsary.skylight</string>
+    <key>CFBundleName</key><string>Skylight</string>
+    <key>CFBundleExecutable</key><string>skylight</string>
+    <key>CFBundleIconFile</key><string>Skylight</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Skylight tells you when a Bluetooth device connects or leaves.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Skylight draws the level bars of what is playing. Nothing is recorded.</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist" >/dev/null
+
+sign=${SIGN:--}
+# Notarizing needs the hardened runtime, which asks for sound input by name.
+if [ "$sign" != - ]; then
+    cat > "$work/entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+PLIST
+    set -- --options runtime --timestamp --entitlements "$work/entitlements"
+else
+    set --
+fi
+for name in skylight-hook sky; do
+    codesign --force --sign "$sign" "$@" "$app/Contents/MacOS/$name"
+done
+codesign --force --sign "$sign" "$@" "$app"
+codesign --verify --strict "$app"
+echo "Built $app ($version)"

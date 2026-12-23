@@ -1,18 +1,17 @@
-//! The tall lyrics view: lines that glide with the song over blurred artwork.
+//! The full lyrics: lines that glide with the song.
 
 use crate::render::text::{style, Align, Style};
 use crate::sources::lyrics::Line;
-use crate::sources::media::Art;
-use crate::ui::{ms, Layer, Ui};
+use crate::ui::{ms, Canvas, Layer, Ui};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
 use windows::Foundation::Numerics::Vector2;
 use windows::UI::Composition::*;
 
-const TEXT: Style = style(24.0, 720.0, Align::Left);
+const TEXT: Style = style(19.0, 680.0, Align::Left);
 /// Room for the blur beside the first letters.
 const EDGE: f32 = 8.0;
-const GAP: f32 = 16.0;
+const GAP: f32 = 14.0;
 /// Free space above the first and below the last line, where lines fade.
 const ENDS: f32 = 26.0;
 /// The current line rests this far down the view.
@@ -27,6 +26,8 @@ struct Row {
     y: f32,
     h: f32,
     drawn: Option<(ContainerVisual, Layer)>,
+    /// Drawn in the song's colour, as the line being sung.
+    lit: bool,
 }
 
 pub struct Sheet {
@@ -40,6 +41,11 @@ pub struct Sheet {
     /// How far the lines are rolled up.
     from: f32,
     browsing: Option<Instant>,
+    accent: (f32, f32, f32),
+}
+
+fn write(c: &Canvas, text: &str, width: f32, high: f32, ink: (f32, f32, f32)) -> Result<()> {
+    c.text.wrap(c.dc, text, TEXT, (EDGE, 0.0, width, high + 1.0), &c.color(ink, 1.0)?)
 }
 
 /// How far to roll so that a line at `y` rests well, without empty ends.
@@ -57,7 +63,14 @@ impl Sheet {
         let roll = ui.c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&roll)?;
         put.InsertAtTop(&root)?;
-        Ok(Self { root, roll, rows: vec![], width, high: 0.0, total: 0.0, now: None, from: 0.0, browsing: None })
+        Ok(Self { root, roll, rows: vec![], width, high: 0.0, total: 0.0, now: None, from: 0.0, browsing: None, accent: (1.0, 1.0, 1.0) })
+    }
+
+    /// Moves to another column. The lines have to be filled in again.
+    pub fn place(&mut self, ui: &Ui, at: (f32, f32), width: f32) -> Result<()> {
+        self.root.SetOffset(ui.v3((at.0 - EDGE, at.1)))?;
+        self.width = width;
+        self.clear()
     }
 
     /// Replaces the lines and gives the height they need.
@@ -68,7 +81,7 @@ impl Sheet {
             // Silence between verses.
             let text = if line.text.is_empty() { "\u{2022} \u{2022} \u{2022}" } else { &line.text };
             let h = ui.text.height(text, TEXT, self.width)?.ceil();
-            self.rows.push(Row { text: text.into(), y, h, drawn: None });
+            self.rows.push(Row { text: text.into(), y, h, drawn: None, lit: false });
             y += h + GAP;
         }
         self.total = y - GAP + ENDS;
@@ -81,6 +94,11 @@ impl Sheet {
         self.rows.clear();
         (self.now, self.from, self.browsing) = (None, 0.0, None);
         Ok(())
+    }
+
+    /// The colour of the line being sung. Set before `open`.
+    pub fn tint(&mut self, accent: (f32, f32, f32)) {
+        self.accent = accent;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -197,9 +215,9 @@ impl Sheet {
                 continue;
             }
             let size = (self.width + EDGE * 2.0, row.h);
-            let layer = ui.layer(size, |c| {
-                c.text.wrap(c.dc, &row.text, TEXT, (EDGE, 0.0, self.width, row.h + 1.0), &c.white(1.0)?)
-            })?;
+            let lit = self.now == Some(i);
+            let ink = if lit { self.accent } else { (1.0, 1.0, 1.0) };
+            let layer = ui.layer(size, |c| write(c, &row.text, self.width, row.h, ink))?;
             // Lines grow from their first letters.
             layer.visual.SetCenterPoint(ui.v3((EDGE, row.h / 2.0)))?;
             let holder = ui.c.CreateContainerVisual()?;
@@ -219,6 +237,7 @@ impl Sheet {
             let (opacity, blur, zoom) = self.look(i);
             layer.look(ui, opacity, blur, zoom, 1)?;
             self.rows[i].drawn = Some((holder, layer));
+            self.rows[i].lit = lit;
         }
         Ok(())
     }
@@ -235,120 +254,20 @@ impl Sheet {
         (0.42, (far * 0.35).min(1.4), 0.95)
     }
 
-    fn light(&self, ui: &Ui, time: u64) -> Result<()> {
-        for (i, row) in self.rows.iter().enumerate() {
-            if let Some((_, layer)) = &row.drawn {
-                let (opacity, blur, zoom) = self.look(i);
-                layer.look(ui, opacity, blur, zoom, time)?;
+    fn light(&mut self, ui: &Ui, time: u64) -> Result<()> {
+        for i in 0..self.rows.len() {
+            let (opacity, blur, zoom) = self.look(i);
+            let (lit, accent, width) = (self.now == Some(i), self.accent, self.width);
+            let row = &mut self.rows[i];
+            let Some((_, layer)) = &row.drawn else { continue };
+            if row.lit != lit {
+                let ink = if lit { accent } else { (1.0, 1.0, 1.0) };
+                layer.redraw(ui, |c| write(c, &row.text, width, row.h, ink))?;
+                row.lit = lit;
             }
+            layer.look(ui, opacity, blur, zoom, time)?;
         }
         Ok(())
-    }
-}
-
-/// Side of the small blurred picture, in pixels.
-const SMALL: usize = 48;
-
-/// Blurred, darkened copy of the artwork, `SMALL` pixels wide.
-fn soften(art: &[u8], side: usize) -> Vec<u8> {
-    let mut p = vec![[0f32; 3]; SMALL * SMALL];
-    for (i, to) in p.iter_mut().enumerate() {
-        let at = |v: usize| (v * side + side / 2) / SMALL;
-        let from = (at(i / SMALL) * side + at(i % SMALL)) * 4;
-        *to = std::array::from_fn(|c| art[from + c] as f32);
-    }
-    // A few box blurs are as good as a true one.
-    const R: usize = 5;
-    for turn in 0..6 {
-        let (step, line) = if turn % 2 == 0 { (1, SMALL) } else { (SMALL, 1) };
-        let old = p.clone();
-        for a in 0..SMALL {
-            for b in 0..SMALL {
-                p[a * line + b * step] = std::array::from_fn(|c| {
-                    let near = |d: usize| old[a * line + (b + d).saturating_sub(R).min(SMALL - 1) * step][c];
-                    (0..=R * 2).map(near).sum::<f32>() / (R * 2 + 1) as f32
-                });
-            }
-        }
-    }
-    p.iter()
-        .flat_map(|c| {
-            let grey = (c[0] + c[1] + c[2]) / 3.0;
-            // Richer, then never brighter than white text can stand.
-            let rich = c.map(|v| (grey + (v - grey) * 2.0).max(0.0));
-            let top = rich.iter().copied().fold(1.0, f32::max);
-            let dim = (92.0 / top).min(0.6);
-            [rich[0] * dim, rich[1] * dim, rich[2] * dim, 255.0].map(|v| v as u8)
-        })
-        .collect()
-}
-
-/// The artwork's colours, drifting slowly behind the lyrics.
-pub struct Glass {
-    root: ContainerVisual,
-    brush: CompositionSurfaceBrush,
-    turning: [SpriteVisual; 2],
-}
-
-impl Glass {
-    pub fn new(ui: &Ui, put: &VisualCollection, middle: f32, size: (f32, f32)) -> Result<Self> {
-        let root = ui.c.CreateContainerVisual()?;
-        root.SetOpacity(0.0)?;
-        let brush = ui.c.CreateSurfaceBrush()?;
-        brush.SetStretch(CompositionStretch::Fill)?;
-        // Covers the view at any angle, also when turning around a point that
-        // is off by `shift`: side * (0.5 - 2 * shift) must reach the corners.
-        let side = size.0.hypot(size.1) * 1.5;
-        let turning = [(0.0, 1.0, 1.0), (-0.08, 0.5, -1.0)].map(|(shift, alpha, way)| -> Result<_> {
-            let v = ui.c.CreateSpriteVisual()?;
-            v.SetSize(ui.v2((side, side)))?;
-            v.SetCenterPoint(ui.v3((side * (0.5 + shift), side * 0.5)))?;
-            v.SetOffset(ui.v3((middle - side / 2.0, size.1 / 2.0 - side / 2.0)))?;
-            v.SetBrush(&brush)?;
-            v.SetOpacity(alpha)?;
-            v.SetRotationAngleInDegrees(if way > 0.0 { 0.0 } else { 140.0 })?;
-            if ui.motion {
-                let a = ui.c.CreateScalarKeyFrameAnimation()?;
-                let from = if way > 0.0 { 0.0 } else { 140.0 };
-                let even = ui.c.CreateLinearEasingFunction()?;
-                a.InsertKeyFrame(0.0, from)?;
-                a.InsertKeyFrameWithEasingFunction(1.0, from + 360.0 * way, &even)?;
-                a.SetDuration(ms(if way > 0.0 { 70_000 } else { 95_000 }))?;
-                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-                v.StartAnimation(&"RotationAngleInDegrees".into(), &a)?;
-            }
-            root.Children()?.InsertAtTop(&v)?;
-            Ok(v)
-        });
-        let [a, b] = turning;
-        put.InsertAtBottom(&root)?;
-        Ok(Self { root, brush, turning: [a?, b?] })
-    }
-
-    pub fn paint(&self, ui: &Ui, art: Option<&Art>) -> Result<()> {
-        let pixels = match art {
-            Some(art) if art.side > 0 => soften(&art.pixels, art.side as usize),
-            _ => [38, 34, 32, 255].repeat(SMALL * SMALL),
-        };
-        self.brush.SetSurface(&ui.gpu.image(&pixels, SMALL as u32)?)
-    }
-
-    pub fn show(&self, ui: &Ui, on: bool) -> Result<()> {
-        ui.ease(&self.root, "Opacity", if on { 1.0 } else { 0.0 }, if on { 600 } else { 200 })
-    }
-
-    /// Drifts only while the song plays.
-    pub fn drift(&self, on: bool) -> Result<()> {
-        for v in &self.turning {
-            if let Ok(run) = v.TryGetAnimationController(&"RotationAngleInDegrees".into()) {
-                if on { run.Resume()? } else { run.Pause()? }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn remove(&self, put: &VisualCollection) -> Result<()> {
-        put.Remove(&self.root)
     }
 }
 
@@ -364,14 +283,5 @@ mod tests {
         assert_eq!(target(1950.0, 2000.0, 600.0), 1400.0);
         // Everything fits, so nothing moves.
         assert_eq!(target(300.0, 500.0, 600.0), 0.0);
-    }
-
-    #[test]
-    fn artwork_becomes_dark_enough_for_white_text() {
-        let white = soften(&[255u8; 60 * 60 * 4], 60);
-        assert_eq!(white.len(), SMALL * SMALL * 4);
-        assert!(white.chunks(4).all(|p| p[..3].iter().all(|v| *v <= 93) && p[3] == 255));
-        let blue = soften(&[200, 60, 40, 255].repeat(90 * 90), 90);
-        assert!(blue[0] > blue[1] && blue[1] > blue[2]);
     }
 }

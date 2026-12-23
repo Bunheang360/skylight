@@ -1,4 +1,5 @@
-//! The windows, timers and messages of Windows.
+//! The windows, timers and messages of Windows. A Mac runs this file too,
+//! through the layer that stands in for Windows, with words of its own.
 
 use super::*;
 use windows::core::{w, Interface, BOOL};
@@ -14,6 +15,7 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{Compositor, ContainerVisual};
 
 /// Fonts that come with Windows and suit small sizes. Inter is built in, so it has no name here.
+#[cfg(windows)]
 pub(super) const FONTS: [(&str, Option<&str>); 5] = [
     ("Inter", None),
     ("Segoe UI", Some("Segoe UI Variable")),
@@ -21,9 +23,28 @@ pub(super) const FONTS: [(&str, Option<&str>); 5] = [
     ("Georgia", Some("Georgia")),
     ("Consolas", Some("Consolas")),
 ];
+#[cfg(windows)]
 pub(super) const STARTUP: &str = "Start with Windows";
+#[cfg(windows)]
 pub(super) const LIKE_SYSTEM: &str = "Like Windows";
+#[cfg(windows)]
 pub(super) const UNANIMATED: &str = "Animations are switched off in Windows";
+
+/// The same on a Mac.
+#[cfg(target_os = "macos")]
+pub(super) const FONTS: [(&str, Option<&str>); 5] = [
+    ("Inter", None),
+    ("Helvetica", Some("Helvetica Neue")),
+    ("Avenir", Some("Avenir Next")),
+    ("Georgia", Some("Georgia")),
+    ("Menlo", Some("Menlo")),
+];
+#[cfg(target_os = "macos")]
+pub(super) const STARTUP: &str = "Start at login";
+#[cfg(target_os = "macos")]
+pub(super) const LIKE_SYSTEM: &str = "Like macOS";
+#[cfg(target_os = "macos")]
+pub(super) const UNANIMATED: &str = "Reduce motion is on in macOS";
 
 /// The window that had the keyboard before the island took it.
 pub(super) type Before = HWND;

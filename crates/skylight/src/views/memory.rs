@@ -1,6 +1,8 @@
-//! Memory in use: a small ring beside the bar, and the largest apps when open.
+//! Memory in use: a chip in a ring beside the bar, and the largest apps when open.
 
+use super::parts::tinted;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::memory::{App, Use};
@@ -11,6 +13,8 @@ use windows::core::Result;
 type Rgb = (f32, f32, f32);
 const PAD: f32 = 22.0;
 const COMPACT: f32 = 204.0;
+/// The bubble is longer than a round one, to say how full in figures.
+const BALL: f32 = 78.0;
 const RING: f32 = 31.0;
 const MIDDLE: (f32, f32) = (PAD + RING + 2.0, 60.0);
 const LIST_X: f32 = PAD + RING * 2.0 + 28.0;
@@ -54,8 +58,9 @@ impl Memory {
             now, apps: vec![], form: Form::Hidden,
             card: ui.layer((W, TALL), |_| Ok(()))?,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
-            bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
+            bubble: ui.layer((BALL, PILL), |_| Ok(()))?,
         };
+        me.bubble.visual.SetOffset(ui.v3(((PILL - BALL) / 2.0, 0.0)))?;
         for (layer, w) in [(&me.card, W), (&me.pill, COMPACT)] {
             layer.visual.SetOffset(ui.v3((left(w), 0.0)))?;
             main.content.Children()?.InsertAtTop(&layer.visual)?;
@@ -83,10 +88,12 @@ impl Memory {
         let number = format!("{:.0}", part * 100.0);
         let small = (PILL / 2.0, PILL / 2.0);
         match self.form {
-            Form::Hidden | Form::Bar(_) => self.bubble.redraw(ui, |c| {
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
                 c.arc(small, 12.5, 2.4, 1.0, &c.color(tint, 0.25)?)?;
                 c.arc(small, 12.5, 2.4, part, &c.color(tint, 1.0)?)?;
-                c.text.draw(c.dc, &number, style(11.5, 680.0, Align::Center), (0.0, 0.0, PILL, PILL), &c.white(1.0)?)
+                tinted(c, &icons::MEMORY, small, 15.0, (1.0, 1.0, 1.0), 0.95)?;
+                let area = (PILL - 3.0, 0.0, BALL - PILL - 2.0, PILL);
+                c.text.draw(c.dc, &format!("{number}%"), style(13.0, 650.0, Align::Center), area, &c.white(1.0)?)
             }),
             Form::Compact => self.pill.redraw(ui, |c| {
                 c.arc((small.0 + 1.0, small.1), 8.5, 2.8, 1.0, &c.color(tint, 0.25)?)?;
@@ -100,9 +107,10 @@ impl Memory {
                 c.arc(MIDDLE, RING, 6.0, part, &c.color(tint, 1.0)?)?;
                 let area = (MIDDLE.0 - RING, MIDDLE.1 - 12.0, RING * 2.0, 24.0);
                 c.text.draw(c.dc, &format!("{number}%"), style(17.0, 680.0, Align::Center), area, &c.white(1.0)?)?;
+                let under = |y: f32| (PAD - 12.0, MIDDLE.1 + RING + y, RING * 2.0 + 28.0, 16.0);
+                c.text.draw(c.dc, "Memory", style(12.5, 650.0, Align::Center), under(8.0), &c.white(0.95)?)?;
                 let sum = format!("{:.1} of {:.0} GB", self.now.used, self.now.total);
-                let area = (PAD - 12.0, MIDDLE.1 + RING + 9.0, RING * 2.0 + 28.0, 16.0);
-                c.text.draw(c.dc, &sum, style(11.5, 540.0, Align::Center), area, &c.white(0.55)?)?;
+                c.text.draw(c.dc, &sum, style(11.5, 540.0, Align::Center), under(24.0), &c.white(0.55)?)?;
                 self.draw_apps(ui, c, tint)
             }),
         }
@@ -145,6 +153,10 @@ impl Activity for Memory {
 
     fn bubble(&self) -> &Layer {
         &self.bubble
+    }
+
+    fn ball(&self) -> f32 {
+        BALL
     }
 
     fn pointer(&mut self, _: &Ui, _: Pointer, _: f32, _: f32) -> Result<bool> {

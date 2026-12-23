@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg_attr(windows, path = "../windows/sources/ai.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/ai.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/ai.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/ai.rs")]
 mod sys;
 use sys::{called, listen, running, Line, HOME};
 
@@ -154,6 +155,8 @@ pub fn program(pids: &[u32]) -> Option<String> {
         // Its desktop app has the same name, but only opens a window.
         stem(path) == LOGGED.trim_start_matches('.')
             && !Path::new(path).parent().is_some_and(|dir| dir.join("resources").is_dir())
+            // On a Mac that app is a bundle.
+            && !(cfg!(target_os = "macos") && path.contains(".app/Contents/MacOS/"))
     })
 }
 

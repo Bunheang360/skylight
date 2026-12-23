@@ -5,7 +5,8 @@ use crate::config::Config;
 use std::path::{Path, PathBuf};
 
 #[cfg_attr(windows, path = "../windows/sources/picture.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/picture.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/picture.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/picture.rs")]
 mod os;
 use os::{ask, load};
 

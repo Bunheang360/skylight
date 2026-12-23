@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[cfg_attr(windows, path = "../windows/sources/bluetooth.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/bluetooth.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/bluetooth.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/bluetooth.rs")]
 mod os;
 pub use os::start;
 
@@ -44,6 +45,7 @@ impl Kind {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     /// Category and sub-category of a low energy device.
     fn modern(category: u16, sub: u16) -> Self {
         match (category, sub) {

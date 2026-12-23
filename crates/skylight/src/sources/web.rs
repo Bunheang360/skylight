@@ -3,10 +3,11 @@
 use windows::core::Result;
 
 #[cfg_attr(windows, path = "../windows/sources/web.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/web.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/web.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/web.rs")]
 mod sys;
 use sys::ask;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub use sys::request;
 
 pub fn encode(s: &str) -> String {

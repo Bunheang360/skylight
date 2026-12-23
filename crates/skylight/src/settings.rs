@@ -11,7 +11,8 @@ use std::ops::Range;
 use windows::core::Result;
 
 #[cfg_attr(windows, path = "windows/settings.rs")]
-#[cfg_attr(not(windows), path = "linux/settings.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/settings.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/settings.rs")]
 mod frame;
 pub use frame::{Frame, Proc};
 
@@ -164,12 +165,26 @@ impl Settings {
     }
 
     pub fn moved(&mut self, ui: &Ui, x: f32, y: f32) -> Result<Option<Pick>> {
+        let was = self.lit();
         self.at = Some((x, y));
         if let Some(i) = self.held {
             return Ok(self.slide(i, x, false));
         }
-        self.draw(ui)?;
+        // Drawing the whole window costs on a Mac, and most moves change
+        // nothing.
+        if !cfg!(target_os = "macos") || self.lit() != was {
+            self.draw(ui)?;
+        }
         Ok(None)
+    }
+
+    /// What the pointer lights up: a tab, or a row.
+    fn lit(&self) -> (Option<usize>, Option<usize>) {
+        let Some((x, y)) = self.at else { return (None, None) };
+        let tab = (x < SIDE && y >= TABS_Y).then(|| ((y - TABS_Y) / TAB) as usize).filter(|i| *i < TABS.len());
+        let over = self.held.is_none() && y > HEAD_Y - 14.0 && (X..X + W).contains(&x);
+        let row = over.then(|| self.placed().find(|(_, _, r)| r.contains(&y)).map(|p| p.0)).flatten();
+        (tab, row)
     }
 
     pub fn up(&mut self, x: f32) -> Option<Pick> {
@@ -250,7 +265,11 @@ impl Settings {
         let mods = self.frame.held().into_iter().zip(["Ctrl", "Alt", "Shift", "Win"]);
         let mut all: Vec<&str> = mods.filter(|m| m.0).map(|m| m.1).collect();
         if !all.iter().any(|m| *m != "Shift") {
-            self.trouble = Some("Hold Ctrl, Alt or Win as well");
+            self.trouble = Some(if cfg!(target_os = "macos") {
+                "Hold Control, Option or Command as well"
+            } else {
+                "Hold Ctrl, Alt or Win as well"
+            });
             return Some(Pick::Listen);
         }
         all.push(&name);
@@ -422,6 +441,9 @@ impl Settings {
                     (_, "") => "None",
                     (_, v) => v,
                 };
+                // Stored as on Windows; named as the Mac names them.
+                #[cfg(target_os = "macos")]
+                let text = &text.replace("Alt", "Option").replace("Win", "Cmd");
                 let w = c.text.width(text, style(13.5, 580.0, Align::Center))? + 26.0;
                 let area = (right - w, middle - 14.0, w, 28.0);
                 c.card(area, 8.0, &if waits { c.color(BLUE, 0.9)? } else { c.white(if over { 0.18 } else { 0.12 })? });

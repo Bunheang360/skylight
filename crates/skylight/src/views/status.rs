@@ -63,7 +63,16 @@ impl Status {
             Self::Power(Change::Low(level)) => {
                 Look { level: Some(*level), ..look("Low battery", &format!("{level}% left. Plug in soon"), &icons::BOLT, RED) }
             }
-            Self::Power(Change::Saver(true)) => look("Energy saver", "On. Windows is saving battery", &icons::LEAF, YELLOW),
+            Self::Power(Change::Saver(true)) => {
+                let saving = if cfg!(windows) {
+                    "On. Windows is saving battery"
+                } else if cfg!(target_os = "macos") {
+                    "On. Your Mac is saving battery"
+                } else {
+                    "On. Saving battery"
+                };
+                look("Energy saver", saving, &icons::LEAF, YELLOW)
+            },
             Self::Power(Change::Saver(false)) => look("Energy saver", "Off", &icons::LEAF, GREY),
             Self::Power(Change::Mode(name)) => {
                 let tint = match *name {

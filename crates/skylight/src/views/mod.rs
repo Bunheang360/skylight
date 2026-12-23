@@ -22,10 +22,31 @@ use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;
 use windows::core::Result;
 
+/// A camera housing at the top of the screen, which the island hangs from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Camera {
+    pub width: f32,
+    pub height: f32,
+}
+
 /// Height of the resting pill.
 pub const PILL: f32 = 36.67;
 /// As wide as the bar gets, so opening it only makes it taller.
 pub const EXPANDED_WIDTH: f32 = 460.0;
+
+/// Where on the canvas an open view is laid out: usually one card in the
+/// middle, or one side of a wide panel.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Column {
+    pub from: f32,
+    pub width: f32,
+}
+
+impl Column {
+    pub fn card() -> Self {
+        Self { from: left(EXPANDED_WIDTH), width: EXPANDED_WIDTH }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Form {
@@ -33,6 +54,9 @@ pub enum Form {
     Compact,
     /// Part of the wide bar, starting at this canvas x.
     Bar(f32),
+    /// The small pill spread round a camera, from one canvas x to another:
+    /// what it has on the left at one end, the rest at the other.
+    Wings(f32, f32),
     Expanded,
 }
 
@@ -47,6 +71,11 @@ pub trait Activity {
     fn size(&self, form: Form) -> (f32, f32);
     /// Moves content to its place for `form`.
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()>;
+    /// Lays the open view out in `column`, before it is measured or arranged.
+    /// Only views that can be narrower or wider than a card do anything.
+    fn set_column(&mut self, _: &Ui, _: Column) -> Result<()> {
+        Ok(())
+    }
     /// Content of the detached circle.
     fn bubble(&self) -> &Layer;
     /// Width of the detached circle, for one that stretches.

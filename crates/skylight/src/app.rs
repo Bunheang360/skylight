@@ -20,7 +20,7 @@ use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::voice::Voice;
-use crate::views::{left, Activity, Form, Pointer, PILL};
+use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL};
 use crate::window::{self, Windows, CANVAS};
 use crate::{connect, launch};
 use std::cell::RefCell;
@@ -31,8 +31,9 @@ use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
 #[path = "options.rs"]
 mod options;
-#[cfg_attr(windows, path = "windows/app.rs")]
-#[cfg_attr(not(windows), path = "linux/app.rs")]
+// A Mac offers the calls of Windows, so it runs the same file.
+#[cfg_attr(any(windows, target_os = "macos"), path = "windows/app.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/app.rs")]
 mod os;
 
 /// Argument that lets a new process wait for the old one.
@@ -55,6 +56,27 @@ const BRIEF: Duration = Duration::from_millis(3600);
 /// Called back over an app window, it opens only after this long.
 const LINGER: Duration = Duration::from_millis(550);
 const LOOK: Duration = Duration::from_millis(250);
+/// Height of a bar split round a camera: the camera's, unless that is too low
+/// for the artwork.
+fn row(camera: f32) -> f32 {
+    camera.max(28.0)
+}
+/// What was last laid out: the view, the widths of the bar's parts, the camera,
+/// whether the bar is split round it and the card that opened from it.
+type Laid = (View, (f32, f32), Option<Camera>, bool, Option<Opened>);
+/// Least width of one side of the card that opens from a split bar.
+const SIDE: f32 = 310.0;
+/// Length of each side of the short split bar, with one thing on it, and with
+/// two.
+const WING_ALONE: f32 = 44.0;
+const WING: f32 = 72.0;
+/// Air above and below the line between its two sides.
+const SEAM_GAP: f32 = 14.0;
+/// Corners of a bar beside a camera, like the camera's own.
+const NOTCH_ROUND: f32 = 12.0;
+/// Enough when nothing waits on the answer.
+#[cfg(target_os = "macos")]
+const GLANCE: Duration = Duration::from_secs(3);
 /// How long it stays when called without the pointer reaching it.
 const CALLED: Duration = Duration::from_millis(1500);
 /// Part of the top edge that calls the island.
@@ -100,13 +122,24 @@ pub struct App {
     bubble: Shape,
     views: Views,
     state: State,
-    shown: Option<(View, (f32, f32))>,
+    shown: Option<Laid>,
+    /// The card open below a split bar.
+    opened: Option<Opened>,
+    /// The camera housing the island hangs from, showing its bar below.
+    camera: Option<Camera>,
+    /// How often it looks around now.
+    #[cfg(target_os = "macos")]
+    looking: Duration,
     config: Config,
     events: Receiver<Event>,
     player: Sender<media::Command>,
     levels: Levels,
     notices: notices::Notices,
     chat: Option<sources::voice::Remote>,
+    /// The Calls page shows the steps for a chat app of one's own.
+    pub(super) steps: bool,
+    /// The sign-in under way was turned down.
+    refused: bool,
     hover: bool,
     /// The keyboard is ours, and the window that had it before.
     keys: Option<os::Before>,
@@ -155,10 +188,13 @@ pub struct App {
     choosing: bool,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
+    /// Line between the two sides of a card, and how long it was drawn.
+    seam: Layer,
+    ruled: f32,
     geared: bool,
     /// The pointer is on it.
     lit: bool,
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
 
@@ -219,7 +255,7 @@ pub fn run() -> Result<()> {
         sources::calls::start((call::ICON * a.ui.scale) as u32);
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
-        a.state.set_ready(Kind::Focus, true);
+        a.state.set_ready(Kind::Focus, a.config.focus_card);
         a.refresh()
     });
     // After the island is up, so the first readings have somewhere to go.
@@ -245,6 +281,41 @@ pub fn run() -> Result<()> {
 type Area = (f32, f32, f32);
 
 /// Input area of an open island, so shrinking never drops the pointer.
+/// Places a long bar split round a camera, from the widths of its two parts and
+/// the lengths of its two sides: where each part starts, and how far the middle
+/// of the whole is from that of the camera. What is in a side keeps to its
+/// outer end.
+fn split_bar((_, second): (f32, f32), (one, other): (f32, f32), camera: f32) -> (f32, f32, f32) {
+    let edge = (CANVAS.0 - camera) / 2.0;
+    (edge - one, edge + camera + other - second, (other - one) / 2.0)
+}
+
+/// The card a split bar opens into.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Opened {
+    /// Left edge and width on the canvas.
+    from: f32,
+    width: f32,
+    /// Music on the left of the camera and the AI tools on the right.
+    pair: bool,
+    /// The full lyrics are open and take the AI tools' side.
+    sung: bool,
+}
+
+/// Places that card, from how far the bar reaches to each side of the camera's
+/// middle, and whether it has `both` music and AI on it. It only opens
+/// outwards: no edge of the bar ends up outside it.
+fn opened((left, right): (f32, f32), both: bool) -> Opened {
+    let middle = CANVAS.0 / 2.0;
+    if both {
+        let (left, right) = (left.max(SIDE), right.max(SIDE));
+        return Opened { from: middle - left, width: left + right, pair: true, sung: false };
+    }
+    // One card alone opens under its own side of the bar.
+    let width = (left + right).max(EXPANDED_WIDTH);
+    Opened { from: middle + (right - left - width) / 2.0, width, pair: false, sung: false }
+}
+
 fn cover(old: Area, new: Area) -> Area {
     (old.0.min(new.0), old.1.max(new.1), old.2.max(new.2))
 }
@@ -270,10 +341,14 @@ impl App {
         host.show(&root)?;
         let gear = ui.layer((PILL, PILL), |c| icon(c, &icons::GEAR, (PILL / 2.0, PILL / 2.0), 22.0, 0.85))?;
         bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
+        let seam = ui.layer((1.0, 1.0), |_| Ok(()))?;
+        main.content.Children()?.InsertAtTop(&seam.visual)?;
         Ok(Self {
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
-            chat: sources::voice::start((26.0 * windows.scale) as u32).ok(),
+            chat: sources::voice::start((26.0 * windows.scale) as u32, &config.discord_app).ok(),
+            steps: false,
+            refused: false,
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
             hsv: crate::theme::to_hsv(config.theme.tint),
@@ -282,6 +357,10 @@ impl App {
             state,
             config,
             shown: None,
+            opened: None,
+            camera: None,
+            #[cfg(target_os = "macos")]
+            looking: LOOK,
             hover: false,
             keys: None,
             pressed: false,
@@ -309,6 +388,8 @@ impl App {
             hushed: None,
             taken: vec![],
             gear,
+            seam,
+            ruled: 0.0,
             geared: false,
             lit: false,
             host,
@@ -325,7 +406,100 @@ impl App {
         (wide(music, Kind::Music), wide(ai, Kind::Ai))
     }
 
+    /// How long each side of the split bar is, left and right of the camera.
+    /// With something on both, they are as long as each other.
+    fn wings(&mut self, view: View) -> (f32, f32) {
+        let View::Bar { music, ai, .. } = view else { return (0.0, 0.0) };
+        if !self.config.split_long {
+            let each = match (music, ai) {
+                (true, true) => WING,
+                (false, false) => 0.0,
+                _ => WING_ALONE,
+            };
+            return (each, each);
+        }
+        let (first, second) = self.parts(view);
+        if music && ai { (first.max(second), first.max(second)) } else { (first, second) }
+    }
+
+    /// How far a split bar reaches to each side of the camera's middle.
+    fn reach(&mut self, camera: f32) -> (f32, f32) {
+        let (music, ai) = self.state.sides();
+        let (one, other) = self.wings(View::Bar { music, ai, bubble: None });
+        (camera / 2.0 + one, camera / 2.0 + other)
+    }
+
+    /// Puts the views of an open card in their places, before they are
+    /// measured, as their height hangs on their width.
+    fn lay_out(&mut self, view: View) -> Result<Option<Opened>> {
+        let View::Expanded(kind) = view else { return Ok(None) };
+        let camera = self.camera.filter(|_| self.split() && matches!(kind, Kind::Music | Kind::Ai));
+        let card = camera.map(|c| {
+            let reach = self.reach(c.width);
+            let both = self.state.sides() == (true, true);
+            // A question or a piece of news has both sides to itself.
+            let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
+            Opened { pair: self.state.paired, sung, ..opened(reach, both) }
+        });
+        let column = |from, width| Column { from, width };
+        let at = match card {
+            Some(o) if o.pair => {
+                let middle = CANVAS.0 / 2.0;
+                let right = column(middle, o.from + o.width - middle);
+                [(Kind::Music, Some(column(o.from, middle - o.from))), (Kind::Ai, Some(right))]
+            }
+            _ => {
+                let one = card.map_or(Column::card(), |o| column(o.from, o.width));
+                [(kind, Some(one)), (kind, None)]
+            }
+        };
+        for (kind, at) in at {
+            if let (Some(view), Some(at)) = (self.views.get(kind), at) {
+                view.set_column(&self.ui, at)?;
+            }
+        }
+        if let Some(music) = &mut self.views.music {
+            music.set_beside(&self.ui, at[1].1.filter(|_| card.is_some_and(|o| o.pair)))?;
+        }
+        Ok(card)
+    }
+
+    /// Which side of the open card `x` is on, if it has two.
+    fn side(&self, x: f32) -> Option<Kind> {
+        let card = self.opened.filter(|o| o.pair)?;
+        Some(if card.sung || card.from + x < CANVAS.0 / 2.0 { Kind::Music } else { Kind::Ai })
+    }
+
+    /// Where the view of `kind` starts within the open card.
+    fn inset(&self, kind: Kind) -> f32 {
+        let right = self.opened.filter(|o| o.pair && kind == Kind::Ai);
+        right.map_or(0.0, |o| CANVAS.0 / 2.0 - o.from)
+    }
+
     fn size(&mut self, view: View) -> (f32, f32) {
+        let usual = self.usual_size(view);
+        match self.camera {
+            None => usual,
+            // With nothing to say it is just the camera.
+            Some(c) if view == View::Hidden => (c.width, 0.0),
+            Some(c) if view == View::Idle => (c.width, c.height),
+            // Split, the bar is in line with the camera.
+            Some(c) if self.split() && matches!(view, View::Bar { .. }) => {
+                let (one, other) = self.wings(view);
+                (c.width + one + other, row(c.height))
+            }
+            Some(c) => match self.opened.filter(|o| o.pair && matches!(view, View::Expanded(_))) {
+                // As tall as the taller of its two sides.
+                Some(card) => {
+                    let mut tall = |kind| self.views.get(kind).map_or(0.0, |a| a.size(Form::Expanded).1);
+                    (card.width, tall(Kind::Music).max(tall(Kind::Ai)) + c.height)
+                }
+                None => (usual.0.max(c.width), usual.1 + c.height),
+            },
+        }
+    }
+
+    fn usual_size(&mut self, view: View) -> (f32, f32) {
         match view {
             View::Hidden => (IDLE.0, 0.0),
             View::Idle if self.state.quiet => (IDLE.0, 0.0),
@@ -339,26 +513,73 @@ impl App {
         }
     }
 
+    /// The closed bar has a part on each side of the camera.
+    fn split(&self) -> bool {
+        self.camera.is_some() && self.config.notch_split
+    }
+
+    /// How far everything sits below its usual place, to clear a camera.
+    fn below(&self) -> f32 {
+        self.camera.map_or(0.0, |c| c.height)
+    }
+
     /// Brings the screen in line with the state.
     fn refresh(&mut self) -> Result<()> {
+        self.camera = self.windows.camera();
+        let below = self.below();
+        let split = self.split();
+        // Its two sides are those of the wide bar.
+        self.state.wide = self.config.wide || split;
+        // A question or a piece of news takes the whole card.
+        let news = self.views.ai.as_ref().is_some_and(Ai::has_news);
+        self.state.paired = split && self.state.sides() == (true, true) && !news;
         let view = self.state.view();
+        self.opened = self.lay_out(view)?;
+        let card = self.opened;
         let size = self.size(view);
         let old = self.area;
         let parts = self.parts(view);
-        let changed = self.shown != Some((view, parts));
+        // Where the two parts of the wide bar start, and how far the middle of
+        // the island is from the middle of the screen.
+        let (first, second, shift) = match self.camera {
+            Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.wings(view), c.width),
+            // Under a camera, the two may be narrower than what they hang from.
+            _ => {
+                let start = left(if parts.0 + parts.1 > 0.0 { parts.0 + parts.1 } else { size.0 });
+                (start, start + parts.0, 0.0)
+            }
+        };
+        let changed = self.shown != Some((view, parts, self.camera, split, card));
         if changed {
-            self.shown = Some((view, parts));
+            self.shown = Some((view, parts, self.camera, split, card));
             let (shown, bubble) = match view {
                 View::Hidden | View::Idle => (None, None),
                 View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
                 View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
                 View::Bar { bubble, .. } => (None, bubble),
             };
+            // Split and short, each side is half of the small pill, or with one
+            // thing to show, the whole of it spread round the camera.
+            let (music_part, ai_part) = match (view, self.camera) {
+                (View::Bar { music, ai, .. }, Some(c)) if split && !self.config.split_long => {
+                    let wing = self.wings(view).0;
+                    let edge = (CANVAS.0 - c.width) / 2.0;
+                    let (from, to) = (edge - wing, edge + c.width + wing);
+                    if music && ai {
+                        (Form::Wings(from, edge), Form::Wings(edge + c.width, to))
+                    } else {
+                        (Form::Wings(from, to), Form::Wings(from, to))
+                    }
+                }
+                _ => (Form::Bar(first), Form::Bar(second)),
+            };
             for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
-                        (View::Bar { music: true, .. }, Kind::Music) => Form::Bar(left(size.0)),
-                        (View::Bar { ai: true, .. }, Kind::Ai) => Form::Bar(left(size.0) + parts.0),
+                        (View::Bar { music: true, .. }, Kind::Music) => music_part,
+                        (View::Bar { ai: true, .. }, Kind::Ai) => ai_part,
+                        (_, Kind::Ai) if card.is_some_and(|o| o.sung) => Form::Hidden,
+                        (_, Kind::Music | Kind::Ai) if card.is_some_and(|o| o.pair) => Form::Expanded,
                         _ => shown.filter(|s| s.0 == kind).map_or(Form::Hidden, |s| s.1),
                     };
                     a.arrange(&self.ui, form)?;
@@ -374,18 +595,57 @@ impl App {
             self.windows.place()?;
         }
 
+        let pair = card.is_some_and(|o| o.pair);
+        if pair {
+            let tall = (size.1 - below - SEAM_GAP * 2.0).max(1.0);
+            if tall != self.ruled {
+                self.ruled = tall;
+                self.seam.resize(&self.ui, (1.0, tall))?;
+                self.seam.visual.SetOffset(self.ui.v3((CANVAS.0 / 2.0 - 0.5, SEAM_GAP)))?;
+                self.seam.redraw(&self.ui, |c| c.line((0.5, 0.0), (0.5, tall), 1.0, &c.white(0.12)?))?;
+            }
+        }
+        self.seam.show(&self.ui, pair)?;
+
         let open = matches!(view, View::Expanded(_));
-        self.start_x = left(size.0);
+        // Split and closed, everything is in the row of the camera. Else it is
+        // below it.
+        let beside = split && !open;
+        let lift = if beside { (row(below) - PILL) / 2.0 } else { below };
+        self.main.lower(&self.ui, lift)?;
+        self.bubble.hang(&self.ui, if beside { 0.0 } else { below })?;
+        self.bubble.lower(&self.ui, if beside { lift } else { 0.0 })?;
+        // Under the camera the closed bar keeps the pill's round, though the
+        // body is taller. Beside it, the corners are like the camera's.
+        let round = if beside { NOTCH_ROUND } else { PILL / 2.0 };
+        self.main.tighten(&self.ui, self.camera.filter(|_| !open).map(|_| round))?;
+        // Opening never makes it narrower, or its ends would slip away from
+        // under the pointer.
+        let brief = view == View::Expanded(Kind::Status);
+        // Where the content begins, and the width and shift of the body.
+        let (start, wide, shift) = match self.camera {
+            // The ends of a split bar are not evenly placed round the camera, so
+            // what opens from it has to reach both, and hold its own content.
+            Some(c) if split && open => match card {
+                Some(o) => (o.from, o.width, o.from + o.width / 2.0 - CANVAS.0 / 2.0),
+                None => {
+                    let (one, other) = self.reach(c.width);
+                    let (one, other) = (one.max(size.0 / 2.0), other.max(size.0 / 2.0));
+                    (left(size.0), one + other, (other - one) / 2.0)
+                }
+            },
+            _ => {
+                let wide = if open && !brief { size.0.max(self.rested) } else { size.0 };
+                (left(size.0) + shift, wide, shift)
+            }
+        };
+        self.start_x = start;
         if !open {
             self.rested = size.0;
             if size.1 > 0.0 {
                 self.usual = size.0;
             }
         }
-        // Opening never makes it narrower, or its ends would slip away from
-        // under the pointer.
-        let brief = view == View::Expanded(Kind::Status);
-        let wide = if open && !brief { size.0.max(self.rested) } else { size.0 };
         let grow = if self.hover && !open { 6.0 } else { 0.0 };
         let drawn = if size.1 > 0.0 { (wide + grow, size.1 + grow / 2.0) } else { size };
         if size.1 + SPARE > self.windows.room {
@@ -393,8 +653,17 @@ impl App {
         } else if size.1 != self.drawn.2 && self.windows.room > CANVAS.1 {
             self.start(Timer::Trim, Duration::from_secs(3));
         }
+        // Against a camera it is black, whatever the theme is made of.
+        let camera = self.camera.map(|c| c.height);
+        if self.main.meet(camera) | self.bubble.meet(camera) {
+            self.dress()?;
+        }
+        self.main.seal(&self.ui, !matches!(view, View::Expanded(_)))?;
+        self.bubble.seal(&self.ui, true)?;
+
         self.main.morph(&self.ui, drawn)?;
         let middle = CANVAS.0 / 2.0;
+        self.main.slide(&self.ui, middle + shift)?;
         // The quick menu leads to the settings by itself.
         let geared = open && self.state.wanted() && view != View::Expanded(Kind::Menu);
         if geared != self.geared {
@@ -410,9 +679,11 @@ impl App {
         };
         let width = if open { wide } else { size.0 };
         let reach = if out { width / 2.0 + GAP + long / 2.0 } else { 0.0 };
-        self.bubble.slide(&self.ui, middle + reach)?;
+        self.bubble.slide(&self.ui, middle + shift + reach)?;
         // Smaller while hidden, so its outline never peeks out.
-        let ball = if out { PILL } else { (size.1 - 10.0).clamp(0.0, PILL - 10.0) };
+        // Beside the camera it is no taller than the camera's row.
+        let full = if beside { PILL.min(row(below)) } else { PILL };
+        let ball = if out { full } else { (size.1 - below - 10.0).clamp(0.0, PILL - 10.0) };
         self.bubble.morph(&self.ui, (if out { long } else { ball }, ball))?;
 
         // Glass would show what waits behind the main pill.
@@ -420,10 +691,13 @@ impl App {
 
         self.follow_music();
 
-        let end = left(wide) + wide + if out { GAP + long } else { 0.0 };
-        self.drawn = (left(wide), end, size.1);
+        let from = left(wide) + shift;
+        let end = from + wide + if out { GAP + long } else { 0.0 };
+        self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.watch();
+        #[cfg(target_os = "macos")]
+        self.follow_look();
         // Out of the way means that even clicks at the very top get through.
         let gone = self.gone();
         if gone {
@@ -437,6 +711,18 @@ impl App {
     /// Made way, and nothing of it shows.
     fn gone(&self) -> bool {
         self.state.away() && self.state.view() == View::Hidden
+    }
+
+    /// Looking a few times a second keeps the processor from resting, so only
+    /// while auto hide or the edge of the screen depends on it.
+    #[cfg(target_os = "macos")]
+    fn follow_look(&mut self) {
+        let waiting = self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone());
+        let every = if waiting { LOOK } else { GLANCE };
+        if every != self.looking {
+            self.looking = every;
+            self.start(Timer::Look, every);
+        }
     }
 
     /// Height of the canvas. The large one costs memory, so it is never kept.
@@ -486,16 +772,24 @@ impl App {
                 }
                 Event::Call(call) => self.call(call.map(|c| *c))?,
                 Event::Voice(room) => self.voice(room.map(|r| *r))?,
+                Event::Refused => (self.steps, self.refused) = (true, true),
                 Event::Linked(trouble) => {
+                    // Elsewhere it says where the steps are; on their own page
+                    // they are right below.
+                    let told = if std::mem::take(&mut self.refused) {
+                        Some(format!("{} refused. Follow the steps below", sources::voice::name()))
+                    } else {
+                        trouble.clone()
+                    };
                     let page = self.views.menu.as_ref().map(|m| m.page);
                     if let Some(call) = &mut self.views.call {
-                        call.linked(&self.ui, trouble.clone())?;
+                        call.linked(&self.ui, trouble)?;
                         self.shown = None;
                     }
                     if page == Some(Page::Talk) && self.state.view() == View::Expanded(Kind::Menu) {
-                        self.fill_menu(Page::Talk, trouble.clone())?;
+                        self.fill_menu(Page::Talk, told.clone())?;
                     }
-                    self.fill_settings(Some(Page::Talk), trouble)?;
+                    self.fill_settings(Some(Page::Talk), told)?;
                     self.refresh()?;
                 }
                 Event::Run(run) => self.run(run)?,
@@ -524,7 +818,7 @@ impl App {
                         view.list(&self.ui, apps)?;
                     }
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
                 Event::Behind(shot) => {
@@ -571,7 +865,8 @@ impl App {
             self.fill_settings(Some(Page::Ai), None)?;
         }
         // No need to announce what the user is already looking at.
-        let reading = (self.hover || self.typing()) && self.state.view() == View::Expanded(Kind::Ai);
+        let seen = self.state.view() == View::Expanded(Kind::Ai) || self.opened.is_some_and(|o| o.pair);
+        let reading = (self.hover || self.typing()) && seen;
         if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
             if let Some(view) = &mut self.views.ai {
                 view.announce(&self.ui, Some(news))?;
@@ -1070,10 +1365,18 @@ impl App {
         match view {
             View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } if beyond => Some(kind),
             View::Compact { main, .. } => Some(main),
-            View::Bar { music, ai, .. } => match self.parts(view).0 {
-                edge if music && (x < edge || !ai) => Some(Kind::Music),
-                _ => ai.then_some(Kind::Ai),
-            },
+            View::Bar { music, ai, .. } => {
+                let edge = match self.camera.filter(|_| self.split()) {
+                    // Split, the middle of the camera parts the two.
+                    Some(c) => self.wings(view).0 + c.width / 2.0,
+                    // Centred, should the body be wider than the two.
+                    None => {
+                        let (first, second) = self.parts(view);
+                        first + (self.size(view).0 - first - second).max(0.0) / 2.0
+                    }
+                };
+                if music && (x < edge || !ai) { Some(Kind::Music) } else { ai.then_some(Kind::Ai) }
+            }
             _ => None,
         }
     }
@@ -1081,6 +1384,7 @@ impl App {
     /// Offers a pointer event to the open view.
     fn offer(&mut self, what: Pointer, x: f32, y: f32) -> Result<bool> {
         let View::Expanded(kind) = self.state.view() else { return Ok(false) };
+        let (x, y) = (x - self.inset(kind), y - self.below());
         self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))
     }
 
@@ -1102,6 +1406,10 @@ impl App {
         if !self.on_island(x, y) {
             self.spent = true;
             return Ok(());
+        }
+        // With two sides, the one pressed is in use from now on.
+        if let Some(kind) = self.side(x) {
+            self.state.open(kind);
         }
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
@@ -1140,6 +1448,9 @@ impl App {
         }
         if !self.hover {
             self.hover = true;
+            // A paused song may have been put away to save memory.
+            #[cfg(target_os = "macos")]
+            media::wake();
             os::watch_leave(&self.windows)?;
             self.stop(Timer::Close);
             // Over an app it may only be in passing.
@@ -1232,7 +1543,8 @@ impl App {
 
     fn on_gear(&self, x: f32, y: f32) -> bool {
         let x = x + self.start_x;
-        self.geared && x > self.end() + GAP / 2.0 && x <= self.drawn.1 + 2.0 && y <= PILL + 4.0
+        let y = y - self.below();
+        self.geared && x > self.end() + GAP / 2.0 && x <= self.drawn.1 + 2.0 && (0.0..=PILL + 4.0).contains(&y)
     }
 
     /// Turns the gear a little while the pointer is on it.
@@ -1437,6 +1749,9 @@ impl App {
         self.start(Timer::Quiet, pull::QUIET + Duration::from_millis(20));
         if !sideways && !self.pull.busy() {
             if let View::Expanded(kind) = self.state.view() {
+                // With two sides, the one under the pointer scrolls.
+                let at = self.cursor().map(|x| x + self.area.0 - self.start_x);
+                let kind = at.and_then(|x| self.side(x)).unwrap_or(kind);
                 if self.views.get(kind).map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))? {
                     // The rest of this gesture must not close the island.
                     self.pull.take(now);
@@ -1445,9 +1760,11 @@ impl App {
             }
         }
         // Touchpads send fine steps and may be set to move content with the
-        // fingers, which flips the sign. Wheels send whole notches.
+        // fingers, which flips the sign. Wheels send whole notches, which only
+        // a Mac flips too.
         let notch = delta % 120.0 == 0.0;
-        let by = if !sideways && !notch && os::touchpad_flipped() { -delta } else { delta };
+        let flips = !notch || cfg!(target_os = "macos");
+        let by = if !sideways && flips && os::touchpad_flipped() { -delta } else { delta };
         let free = !sideways || self.state.can_swipe();
         if let Some(step) = self.pull.scroll(by, sideways, notch, free, !self.config.single, now) {
             let speed = self.pull.speed();
@@ -1473,6 +1790,45 @@ fn moves(config: &Config) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The canvas of a Mac is the one made for a split bar.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_split_bar_only_ever_opens_outwards() {
+        let middle = CANVAS.0 / 2.0;
+        for camera in [150.0, 185.0, 230.0] {
+            // Nothing, music alone, AI alone with every tool, and both.
+            for (first, second) in [(0.0, 0.0), (240.0, 0.0), (0.0, 370.0), (240.0, 130.0), (PILL, 370.0)] {
+                let (left, right) = (camera / 2.0 + first, camera / 2.0 + second);
+                for both in [true, false] {
+                    let card = opened((left, right), both);
+                    let end = card.from + card.width;
+                    assert!(card.from <= middle - left && end >= middle + right, "{camera} {first} {second} {card:?}");
+                    assert!(card.width >= if both { SIDE * 2.0 } else { EXPANDED_WIDTH });
+                    // With the gear beside it, it stays on the canvas.
+                    assert!(card.from >= 0.0 && end + GAP + PILL <= CANVAS.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_split_bar_keeps_clear_of_the_camera() {
+        for camera in [150.0, 185.0, 230.0f32] {
+            for parts in [(0.0, 0.0), (240.0, 0.0), (0.0, 116.0), (240.0, 300.0)] {
+                // Sides as long as their parts, and both as long as the longer.
+                let long = f32::max(parts.0, parts.1);
+                for sides in [parts, (long, long)] {
+                    let (first, second, shift) = split_bar(parts, sides, camera);
+                    let (left_edge, right_edge) = ((CANVAS.0 - camera) / 2.0, (CANVAS.0 + camera) / 2.0);
+                    // Each part keeps to the outer end of its side.
+                    assert_eq!((first, second + parts.1), (left_edge - sides.0, right_edge + sides.1));
+                    let width = camera + sides.0 + sides.1;
+                    assert!((CANVAS.0 / 2.0 + shift - width / 2.0 - first).abs() < 0.01);
+                }
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

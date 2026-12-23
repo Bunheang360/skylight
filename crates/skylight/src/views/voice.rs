@@ -264,7 +264,7 @@ impl Voice {
             self.mark(c, (PILL - 9.0, PILL - 9.5), 13.0)
         };
         match self.form {
-            Form::Hidden | Form::Bar(_) => self.picture.redraw(ui, small),
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.picture.redraw(ui, small),
             Form::Compact => self.pill.redraw(ui, |c| {
                 small(c)?;
                 let area = (COMPACT - 84.0, 0.0, 70.0, PILL);

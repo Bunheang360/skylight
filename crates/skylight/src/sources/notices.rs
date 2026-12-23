@@ -6,7 +6,8 @@ use super::media::Art;
 use std::sync::{Arc, Condvar, Mutex};
 
 #[cfg_attr(windows, path = "../windows/sources/notices.rs")]
-#[cfg_attr(not(windows), path = "../linux/sources/notices.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/notices.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/notices.rs")]
 mod sys;
 
 pub struct Notice {

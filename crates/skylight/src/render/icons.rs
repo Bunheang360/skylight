@@ -2,7 +2,8 @@
 //! corners stay soft at any size.
 
 #[cfg_attr(windows, path = "../windows/render/icons.rs")]
-#[cfg_attr(not(windows), path = "../linux/render/icons.rs")]
+#[cfg_attr(target_os = "macos", path = "../windows/render/icons.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/render/icons.rs")]
 mod pen;
 pub use pen::draw;
 
@@ -101,6 +102,13 @@ pub const GAUGE: Icon = Icon {
     fill: "M12 13.4 L12.01 13.4 L12 13.41 Z",
     line: "M5.6 18.4 C2.6 15 3 9.6 6.6 6.8 C10 4.2 14.6 4.2 17.6 7 C21 10.2 21.2 15 18.4 18.4 M12 13.4 L15.4 9.6",
     pen: (3.0, 1.9),
+};
+/// A memory chip: a square with its legs.
+pub const MEMORY: Icon = Icon {
+    fill: "",
+    line: "M7 7 L17 7 L17 17 L7 17 Z M10 3.5 L10 7 M14 3.5 L14 7 M10 17 L10 20.5 M14 17 L14 20.5 \
+           M3.5 10 L7 10 M3.5 14 L7 14 M17 10 L20.5 10 M17 14 L20.5 14",
+    pen: (0.0, 2.0),
 };
 pub const BLUETOOTH: Icon = Icon { fill: "", line: "M7 8 L17 16 L12 20.4 L12 3.6 L17 8 L7 16", pen: (0.0, 1.9) };
 pub const EARBUDS: Icon = Icon {
