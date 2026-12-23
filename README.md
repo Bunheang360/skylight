@@ -52,8 +52,8 @@ The desktop keeps some things from it:
 
 ### macOS
 
-For macOS 13 or later. Download `skylight-macos.zip` from the [latest release](https://github.com/COPPSARY/skylight/releases/latest),
-open it, move Skylight to Applications and open it there. Apple has not checked the app, so macOS stops it
+For macOS 13 or later. Download `skylight-macos.dmg` from the [latest release](https://github.com/COPPSARY/skylight/releases/latest),
+open it, drag Skylight onto Applications and open it there. Apple has not checked the app, so macOS stops it
 the first time: allow it in System Settings, under Privacy & Security, with "Open Anyway".
 
 To build it yourself you need Rust and the Xcode command line tools (`xcode-select --install`).

@@ -66,8 +66,9 @@ jobs:
       - run: packaging/linux/package.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: linux
           path: dist/skylight-linux-x86_64.tar.gz
+          # As it is, not inside another zip.
+          archive: false
           if-no-files-found: error
 
   macos:
@@ -81,17 +82,14 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: cargo fetch --locked
       - run: packaging/macos/package.sh universal
-      # Keeps the signature and the permissions, which other zips can lose.
-      - run: ditto -c -k --keepParent dist/Skylight.app dist/skylight-macos.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: macos
-          path: dist/skylight-macos.zip
+          path: dist/skylight-macos.dmg
+          archive: false
           if-no-files-found: error
 
   draft:
     needs: [windows, linux, macos]
-    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -101,14 +99,18 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - name: Put all files in a draft release
+      - name: All files are there
+        run: |
+          cd files
+          sha256sum SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Put them in a draft release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           cd files
-          sha256sum SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.zip > SHA256SUMS.txt
-          cat SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Skylight ${GITHUB_REF_NAME#v}" \
             --notes "Write what is new, try the files, then publish." \
-            SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.zip SHA256SUMS.txt
+            SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg SHA256SUMS.txt
