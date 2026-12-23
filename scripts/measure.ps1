@@ -1,13 +1,13 @@
 # Runs the release build and reports its memory and CPU use.
 param([string]$Mode = '', [int]$Seconds = 15)
-$exe = Join-Path $PSScriptRoot '..\target\release\island.exe'
+$exe = Join-Path $PSScriptRoot '..\target\release\skylight.exe'
 $run = @{ FilePath = $exe; PassThru = $true }
 if ($Mode) { $run.ArgumentList = $Mode }
 $p = Start-Process @run
 try {
     Start-Sleep 4
     $p.Refresh()
-    if ($p.HasExited) { throw "island exited early, code $($p.ExitCode) (already running?)" }
+    if ($p.HasExited) { throw "skylight exited early, code $($p.ExitCode) (already running?)" }
     $cpu = $p.TotalProcessorTime.TotalMilliseconds
     Start-Sleep $Seconds
     $p.Refresh()
