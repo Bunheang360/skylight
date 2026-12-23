@@ -236,6 +236,8 @@ impl App {
                     at: FONTS.iter().position(|f| f.1 == c.font.as_deref()), what: Which::Font,
                 });
                 items.push(Item::Head(""));
+                let version = End::Word(env!("CARGO_PKG_VERSION"));
+                items.push(Item::Row(Row { label: "Version".into(), note: String::new(), end: version, pick: None }));
                 items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
             _ => items.extend(self.rows(page, trouble).into_iter().map(Item::Row)),

@@ -171,6 +171,11 @@ pub struct Music {
     main: ContainerVisual,
 }
 
+/// What the row of players shows of them.
+fn faces(players: &[Player]) -> Vec<(Option<*const Art>, bool)> {
+    players.iter().map(|p| (p.icon.as_ref().map(Arc::as_ptr), p.shown)).collect()
+}
+
 impl Music {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
         let mut me = Self {
@@ -318,8 +323,12 @@ impl Music {
     }
 
     pub fn set_players(&mut self, ui: &Ui, players: Vec<Player>) -> Result<()> {
+        // Players report every few seconds, mostly without news.
+        let same = faces(&self.players) == faces(&players);
         self.players = players;
-        self.draw_strip(ui)?;
+        if !same {
+            self.draw_strip(ui)?;
+        }
         if self.page == Page::Sounds { self.refresh_sounds(ui) } else { Ok(()) }
     }
 
@@ -957,7 +966,21 @@ fn clock(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clock;
+    use super::*;
+
+    #[test]
+    fn players_are_drawn_again_only_for_what_can_be_seen() {
+        let icon = || Some(Arc::new(Art { pixels: vec![0; 4], side: 1, accent: (0.0, 0.0, 0.0) }));
+        let player = |icon, title: &str, shown| Player {
+            id: "a".into(), name: "A".into(), icon, title: title.into(), playing: true, shown, favourite: false,
+        };
+        let one = icon();
+        let now = [player(one.clone(), "Song", true)];
+        assert!(faces(&now) == faces(&[player(one.clone(), "Next song", true)]));
+        assert!(faces(&now) != faces(&[player(one.clone(), "Song", false)]));
+        assert!(faces(&now) != faces(&[player(icon(), "Song", true)]));
+        assert!(faces(&now) != faces(&[]));
+    }
 
     #[test]
     fn clock_reads_naturally() {

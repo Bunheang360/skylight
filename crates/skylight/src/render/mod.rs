@@ -5,6 +5,7 @@ pub mod icons;
 pub mod path;
 pub mod text;
 
+use std::cell::Cell;
 use windows::core::{Interface, Result};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Foundation::Size;
@@ -22,6 +23,7 @@ use windows::UI::Composition::*;
 pub struct Gpu {
     device: CompositionGraphicsDevice,
     dxgi: IDXGIDevice3,
+    drew: Cell<bool>,
 }
 
 impl Gpu {
@@ -50,6 +52,7 @@ impl Gpu {
             Ok(Self {
                 device,
                 dxgi,
+                drew: Cell::new(false),
             })
         }
     }
@@ -61,6 +64,7 @@ impl Gpu {
         scale: f32,
         draw: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
     ) -> Result<CompositionDrawingSurface> {
+        self.drew.set(true);
         let surface = self.device.CreateDrawingSurface(
             Size {
                 Width: (size.0 * scale).ceil(),
@@ -134,6 +138,11 @@ impl Gpu {
             dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
         }
         Ok(())
+    }
+
+    /// True when something was drawn since the last call.
+    pub fn drew(&self) -> bool {
+        self.drew.replace(false)
     }
 
     /// Hands cached driver memory back. Call after drawing settles.
