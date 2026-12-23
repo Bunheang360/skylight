@@ -71,6 +71,8 @@ pub struct Config {
     pub logged: bool,
     /// Connect to the third AI tool.
     pub agent: bool,
+    /// Ask on the island before each command of that tool.
+    pub commands: bool,
     /// AI usage in the bar at all.
     pub usage: bool,
     /// Open when the user signs in. The installer goes by this.
@@ -119,7 +121,7 @@ fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
 impl Default for Config {
     fn default() -> Self {
         Self { theme: Theme::default(), notch: false, fullscreen: false, hide: Hide::Apps, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, offered: false, hooked: true, logged: true, agent: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: false, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![] }
     }
 }
@@ -200,6 +202,7 @@ impl Config {
                 "connect_ai_tool" => c.hooked = on,
                 "logged_ai_tool" => c.logged = on,
                 "third_ai_tool" => c.agent = on,
+                "third_ai_tool_commands" => c.commands = on,
                 "usage" => c.usage = on,
                 "start_with_windows" => c.startup = on,
                 "usage_numbers" => c.numbers = on,
@@ -307,6 +310,8 @@ impl Config {
              logged_ai_tool = {}\n\
              # Show the third AI tool, and connect to it.\n\
              third_ai_tool = {}\n\
+             # Ask on the island before each of its commands, even ones it runs by itself.\n\
+             third_ai_tool_commands = {}\n\
              # Show AI usage in the bar. Finished work and requests still appear.\n\
              usage = {}\n\
              # AI usage in the bar as numbers instead of circles.\n\
@@ -338,6 +343,7 @@ impl Config {
             yes(self.hooked),
             yes(self.logged),
             yes(self.agent),
+            yes(self.commands),
             yes(self.usage),
             yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
@@ -378,6 +384,7 @@ mod tests {
             hooked: false,
             logged: false,
             agent: false,
+            commands: true,
             usage: false,
             startup: false,
             offered: true,

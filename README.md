@@ -92,8 +92,11 @@ What works depends on the tool:
 |---|---|---|---|
 | Usage limits | Yes | Yes | No |
 | Questions | Yes | Yes | Yes |
-| Permission | Yes | Yes | In the tool only |
+| Permission | Yes | Yes | Commands, if you turn it on |
 | Replies | For an hour | While it is open | For 20 seconds, longer once you open the reply |
+
+The third tool does not tell when it needs permission. "Approve commands here" under "AI tools" therefore
+asks before every command, even those it would run by itself. It is off until you turn it on.
 
 The third tool counts as busy while the island waits for your reply, which is why that time is short.
 

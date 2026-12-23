@@ -57,6 +57,11 @@ impl App {
                     let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
                     row.pick = row.pick.filter(|_| found);
                     rows.push(row);
+                    if i == 2 && found && on {
+                        let label = format!("Approve {} commands here", ai::name(tool));
+                        let note = "Asks before every one, even those it runs by itself";
+                        rows.push(switch(&label, c.commands, Pick::Commands).note(note.into()));
+                    }
                 }
                 rows.push(switch("Show AI usage", c.usage, Pick::Usage).note("Finished work and requests still appear".into()));
                 if c.usage {
@@ -390,9 +395,16 @@ impl App {
                 if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
                 self.notices.allow(c.notify.clone());
             }
+            Pick::Commands => {
+                let failed = connect::set(2, true, !c.commands).err();
+                trouble = failed.map(|e| format!("{} was not changed: {e}", ai::name(ai::AGENT)));
+                if trouble.is_none() {
+                    c.commands ^= true;
+                }
+            }
             Pick::Tool(i) => {
                 let on = if i == 1 { !c.logged } else { !connect::connected(i) };
-                let failed = connect::set(i, on).err();
+                let failed = connect::set(i, on, c.commands).err();
                 trouble = failed.map(|e| format!("{} was not changed: {e}", ai::name(ai::TOOLS[i])));
                 if trouble.is_none() {
                     match i {

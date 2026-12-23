@@ -234,7 +234,7 @@ pub fn run() -> Result<()> {
             if on && connect::available(tool) {
                 // If this fails, the switch in settings stays off and says why
                 // when clicked.
-                let _ = connect::renew(tool);
+                let _ = connect::renew(tool, a.config.commands);
             }
         }
         ai::follow(a.config.logged);

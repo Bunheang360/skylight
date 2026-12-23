@@ -46,30 +46,31 @@ pub fn present(tool: usize) -> bool {
 }
 
 /// Connects a tool, or brings the entries of an older version up to date.
-pub fn renew(tool: usize) -> io::Result<()> {
+/// `commands` also asks before each command, for the tool where that is a choice.
+pub fn renew(tool: usize, commands: bool) -> io::Result<()> {
     let text = fs::read_to_string(settings(tool)).unwrap_or_default();
     let current = serde_json::from_str::<Map<String, Value>>(text.trim_start_matches('\u{feff}')).is_ok_and(|now| {
         let mut new = now.clone();
         remove(&mut new);
-        add(&mut new, &target().to_string_lossy().replace('\\', "/"), tool).is_ok() && new == now
+        add(&mut new, &target().to_string_lossy().replace('\\', "/"), tool, commands).is_ok() && new == now
     });
-    if current { Ok(()) } else { set(tool, true) }
+    if current { Ok(()) } else { set(tool, true, commands) }
 }
 
-pub fn set(tool: usize, on: bool) -> io::Result<()> {
+pub fn set(tool: usize, on: bool, commands: bool) -> io::Result<()> {
     let exe = if on { Some(place()?) } else { None };
-    write(&settings(tool), exe.as_deref(), tool)
+    write(&settings(tool), exe.as_deref(), tool, commands)
 }
 
 /// Takes our entries out of every tool.
 pub fn leave() {
     for tool in (0..TOOLS.len()).filter(|t| present(*t)) {
-        let _ = set(tool, false);
+        let _ = set(tool, false, false);
     }
 }
 
 /// Rewrites one settings file, with our entries for `exe` or without them.
-fn write(path: &Path, exe: Option<&str>, tool: usize) -> io::Result<()> {
+fn write(path: &Path, exe: Option<&str>, tool: usize, commands: bool) -> io::Result<()> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -89,7 +90,7 @@ fn write(path: &Path, exe: Option<&str>, tool: usize) -> io::Result<()> {
     let mut all: Map<String, Value> = if body.trim().is_empty() { Map::new() } else { serde_json::from_str(body)? };
     remove(&mut all);
     if let Some(exe) = exe {
-        add(&mut all, exe, tool)?;
+        add(&mut all, exe, tool, commands)?;
         // Not over the copy from before we first came.
         if path.exists() && !text.contains(MARK) {
             fs::write(path.with_extension("json.before-skylight"), &text)?;
@@ -129,15 +130,16 @@ fn place() -> io::Result<String> {
     Ok(to.to_string_lossy().replace('\\', "/"))
 }
 
-fn add(all: &mut Map<String, Value>, exe: &str, tool: usize) -> io::Result<()> {
+fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, commands: bool) -> io::Result<()> {
     let odd = || io::Error::other("unexpected settings layout");
     // For tools that take one line instead of a program and its arguments.
     let line = |mode: &str| if exe.contains(' ') { format!("\"{exe}\" {mode}") } else { format!("{exe} {mode}") };
     let run = |mode: &str, time: u32| json!({ "type": "command", "command": line(&format!("{mode} {tool}")), "timeout": time });
     if tool == 2 {
+        let asks = if commands { "^(ask_question|run_command)$" } else { "^ask_question$" };
         all.insert(OURS.into(), json!({
             "PreInvocation": [run("event", 5)],
-            "PreToolUse": [{ "matcher": "^ask_question$", "hooks": [run("ask", ASKS)] }],
+            "PreToolUse": [{ "matcher": asks, "hooks": [run("ask", ASKS)] }],
             "Stop": [run("reply", ASKS)],
         }));
         return Ok(());
@@ -206,7 +208,7 @@ mod tests {
             "statusLine": { "type": "command", "command": "my-line" }
         }));
         let mut all = mine.clone();
-        add(&mut all, "C:/x/skylight-hook.exe", 0).unwrap();
+        add(&mut all, "C:/x/skylight-hook.exe", 0, false).unwrap();
         assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(all["statusLine"]["command"], "my-line");
         remove(&mut all);
@@ -220,18 +222,18 @@ mod tests {
         let file = dir.join("settings.json");
         let mine = "{\n  \"theme\": \"dark\"\n}\n";
         fs::write(&file, mine).unwrap();
-        write(&file, Some("C:/x/skylight-hook.exe"), 0).unwrap();
+        write(&file, Some("C:/x/skylight-hook.exe"), 0, false).unwrap();
         assert!(fs::read_to_string(&file).unwrap().contains(MARK));
         assert_eq!(fs::read_to_string(dir.join("settings.json.before-skylight")).unwrap(), mine);
-        write(&file, None, 0).unwrap();
+        write(&file, None, 0, false).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), mine);
         for odd in ["", "\u{feff}{}"] {
             fs::write(&file, odd).unwrap();
-            write(&file, Some("C:/x/skylight-hook.exe"), 0).unwrap();
+            write(&file, Some("C:/x/skylight-hook.exe"), 0, false).unwrap();
             assert!(fs::read_to_string(&file).unwrap().contains(MARK));
         }
         fs::write(&file, "{ // not plain json").unwrap();
-        assert!(write(&file, Some("x/skylight-hook.exe"), 0).is_err());
+        assert!(write(&file, Some("x/skylight-hook.exe"), 0, false).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ // not plain json");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -240,11 +242,11 @@ mod tests {
     fn entries_from_the_old_name_are_replaced() {
         let mine = object(json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "my-own" }] }] } }));
         let (mut old, mut new) = (mine.clone(), mine.clone());
-        add(&mut old, "C:/x/island-hook.exe", 0).unwrap();
-        add(&mut new, "C:/y/skylight-hook.exe", 0).unwrap();
+        add(&mut old, "C:/x/island-hook.exe", 0, false).unwrap();
+        add(&mut new, "C:/y/skylight-hook.exe", 0, false).unwrap();
         remove(&mut old);
         assert_eq!(old, mine);
-        add(&mut old, "C:/y/skylight-hook.exe", 0).unwrap();
+        add(&mut old, "C:/y/skylight-hook.exe", 0, false).unwrap();
         assert_eq!(old, new);
     }
 
@@ -253,7 +255,7 @@ mod tests {
         let mut all = Map::new();
         for _ in 0..2 {
             remove(&mut all);
-            add(&mut all, "C:/x/skylight-hook.exe", 0).unwrap();
+            add(&mut all, "C:/x/skylight-hook.exe", 0, false).unwrap();
         }
         assert_eq!(all["hooks"].as_object().unwrap().len(), EVENTS.len());
         assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 1);
@@ -270,7 +272,7 @@ mod tests {
         ];
         for (tool, mine) in mine.into_iter().map(object).enumerate() {
             let mut all = mine.clone();
-            add(&mut all, "C:/a b/skylight-hook.exe", tool).unwrap();
+            add(&mut all, "C:/a b/skylight-hook.exe", tool, false).unwrap();
             assert!(Value::Object(all.clone()).to_string().contains("ask"));
             remove(&mut all);
             assert_eq!(all, mine);
@@ -280,7 +282,16 @@ mod tests {
     #[test]
     fn nothing_is_made_for_a_tool_that_was_never_connected() {
         let file = std::env::temp_dir().join(format!("skylight-none-{}", std::process::id())).join("hooks.json");
-        write(&file, None, 1).unwrap();
+        write(&file, None, 1, false).unwrap();
         assert!(!file.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn commands_are_asked_about_only_when_wanted() {
+        for commands in [false, true] {
+            let mut all = Map::new();
+            add(&mut all, "C:/x/skylight-hook.exe", 2, commands).unwrap();
+            assert_eq!(all[OURS]["PreToolUse"][0]["matcher"].as_str().unwrap().contains("run_command"), commands);
+        }
     }
 }

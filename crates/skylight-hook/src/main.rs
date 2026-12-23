@@ -203,8 +203,11 @@ fn decision(answer: &str, input: &Value, tool: usize) -> Option<Value> {
     };
     let plan = input["tool_name"] == "ExitPlanMode";
     match answer {
-        // Only commands and plans are allowed or denied, and not by every tool.
-        "allow" | "deny" if questions(input).is_some() || tool == AGENT => None,
+        // Only commands and plans are allowed or denied.
+        "allow" | "deny" if questions(input).is_some() => None,
+        // Rules the user made in the tool itself still hold.
+        "allow" if tool == AGENT => Some(json!({ "decision": "auto_approve" })),
+        "deny" if tool == AGENT => Some(json!({ "decision": "deny", "reason": "The user said no." })),
         // A plan only counts as approved when it is handed back.
         "allow" if plan => permission(json!({ "behavior": "allow", "updatedInput": input["tool_input"] })),
         "allow" => permission(json!({ "behavior": "allow" })),
@@ -306,11 +309,11 @@ fn question(input: &Value, from: usize) -> Option<Value> {
 
 /// What the tool wants to do, and whether that is all of it.
 fn detail(input: &Value) -> (String, bool) {
-    let mut text = match ["command", "file_path", "notebook_path", "url"].iter().find_map(|k| input[*k].as_str()) {
+    let mut text = match ["command", "CommandLine", "file_path", "notebook_path", "url"].iter().find_map(|k| input[*k].as_str()) {
         Some(text) => text.to_string(),
         None => input.to_string(),
     };
-    if input["dangerouslyDisableSandbox"] == true {
+    if input["dangerouslyDisableSandbox"] == true || input["BypassSandbox"] == true {
         text.insert_str(0, "Outside the sandbox:\n");
     }
     let short = cut(&text, REPLY);
@@ -441,6 +444,17 @@ mod tests {
         let ask = json!({ "hookEventName": "PreToolUse", "conversationId": "c", "toolCall": { "name": "ask_question", "args": {
             "questions": [{ "question": "Go?", "options": ["Yes", "No"], "is_multi_select": false }] } } });
         assert_eq!(question(&adapt(&ask), AGENT).unwrap()["questions"][0]["options"], json!([["Yes", ""], ["No", ""]]));
+    }
+
+    #[test]
+    fn commands_of_the_third_tool_can_be_allowed() {
+        let call = adapt(&json!({ "hookEventName": "PreToolUse", "conversationId": "c", "toolCall": { "name": "run_command",
+            "args": { "CommandLine": "npm test", "BypassSandbox": true } } }));
+        let q = question(&call, AGENT).unwrap();
+        assert_eq!((q["kind"].as_str(), q["detail"].as_str()), (Some("ask"), Some("Outside the sandbox:\nnpm test")));
+        assert_eq!(decision("allow", &call, AGENT).unwrap(), json!({ "decision": "auto_approve" }));
+        assert_eq!(decision("deny", &call, AGENT).unwrap()["decision"], "deny");
+        assert!(decision("", &call, AGENT).is_none());
     }
 
     #[test]
