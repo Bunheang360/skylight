@@ -1,0 +1,16 @@
+name: Idea
+description: Something Skylight could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: The need matters more than a finished design.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows, Linux or both

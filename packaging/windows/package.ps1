@@ -17,7 +17,7 @@ foreach ($f in $files) {
     if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
 }
 $files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1', 'old-name.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
-$files += (Join-Path $root 'README.md'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')
+$files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')
 $zip = Join-Path $root 'target\skylight.zip'
 Compress-Archive $files $zip -Force
 "Packed $zip"

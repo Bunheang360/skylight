@@ -2,6 +2,10 @@
 name = "skylight-hook"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "What AI tools call to reach the island, and the sky command for builds and tests."
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }

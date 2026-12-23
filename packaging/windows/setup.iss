@@ -46,6 +46,7 @@ Name: path; Description: "Add the ""sky"" command to terminals, to follow builds
 Source: "{#Built}\skylight.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\skylight-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\sky.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "skylight-license.txt"; Flags: ignoreversion
 Source: "..\..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "old-name.ps1"; Flags: dontcopy
 Source: "path.ps1"; Flags: dontcopy
