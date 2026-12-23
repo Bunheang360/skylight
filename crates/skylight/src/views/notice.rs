@@ -56,6 +56,7 @@ impl Notice {
         self.card.redraw(ui, |c| {
             let middle = (PAD + ICON / 2.0, height / 2.0);
             match &d.icon {
+                Some(i) if d.round => ui.gpu.circle(c.dc, &i.pixels, i.side, middle, ICON / 2.0)?,
                 Some(i) => ui.gpu.rounded(c.dc, &i.pixels, i.side, middle, ICON, 10.0)?,
                 None => tinted(c, &icons::BELL, middle, 28.0, (1.0, 1.0, 1.0), 0.9)?,
             }

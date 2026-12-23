@@ -1,7 +1,7 @@
 //! Watches the notifications apps send to the desktop, over D-Bus. Nothing is
 //! answered or changed; the desktop shows them as before.
 
-use super::{picked, Notice, Notices};
+use super::{chat, message, picked, Notice, Notices};
 use crate::sources::apps::{entry, entries, picture};
 use crate::sources::{bus, post, Event};
 use std::collections::HashMap;
@@ -65,8 +65,12 @@ fn watch(shared: &Notices, side: u32) -> Option<()> {
     ];
     MonitoringProxy::new(&bus).ok()?.become_monitor(&rules, 0).ok()?;
     let mut last = (String::new(), String::new(), String::new());
-    for message in MessageIterator::from(bus).flatten() {
-        let Some(heard) = hear(&message) else { continue };
+    let installed = entry(entries(), "org.telegram.desktop", None);
+    if let Some(e) = installed {
+        shared.0 .0.lock().unwrap().apps.push(e.name.clone());
+    }
+    for sent in MessageIterator::from(bus).flatten() {
+        let Some(heard) = hear(&sent) else { continue };
         let asked = if heard.entry.is_empty() { &heard.app } else { &heard.entry };
         let known = entry(entries(), asked, None);
         let name = known.map_or_else(|| asked.clone(), |e| e.name.clone());
@@ -94,7 +98,12 @@ fn watch(shared: &Notices, side: u32) -> Option<()> {
                 .find_map(|i| picture(i.strip_prefix("file://").unwrap_or(i), side));
             let id = known.map_or_else(|| asked.clone(), |e| e.id.clone());
             let title = if title.is_empty() { name } else { title };
-            post(Event::Notice(Box::new(Notice { id, title, body: detail, icon })));
+            let (title, body) = if chat(&id) || chat(&heard.app) {
+                message(&[title]).unwrap_or_default()
+            } else {
+                (title, detail)
+            };
+            post(Event::Notice(Box::new(Notice { id, title, body, icon, round: false })));
         }
     }
     Some(())

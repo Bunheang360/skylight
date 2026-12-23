@@ -1,9 +1,9 @@
 //! The system only sends change events to packaged apps, so this looks every
 //! couple of seconds, and only while at least one app is picked.
 
-use super::{picked, Notice, Notices};
+use super::{chat, message, picked, toast, Notice, Notices};
 use crate::sources::media::decode;
-use crate::sources::{post, Event};
+use crate::sources::{apps, post, Event};
 use std::collections::HashSet;
 use std::time::Duration;
 use windows::core::Result;
@@ -12,6 +12,9 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::UI::Notifications::Management::UserNotificationListener;
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 
+/// A chat app offered before it ever sent anything, if it is installed: its
+/// id, its name, and the kind of link it opens.
+const CHAT: (&str, &str, &str) = ("Telegram.TelegramDesktop", "Telegram", "tg");
 const LOOK: Duration = Duration::from_secs(2);
 /// With no app picked, only refresh the list offered in the menu.
 const REST: Duration = Duration::from_secs(300);
@@ -32,6 +35,9 @@ impl Notices {
 
 fn watch(shared: &Notices, side: u32) -> Result<()> {
     let listener = UserNotificationListener::Current()?;
+    if apps::opener(CHAT.2).is_some() {
+        shared.0 .0.lock().unwrap().apps.push(CHAT.1.into());
+    }
     // Everything already waiting at the start is old news.
     let mut seen: Option<HashSet<u32>> = None;
     loop {
@@ -73,7 +79,11 @@ fn watch(shared: &Notices, side: u32) -> Result<()> {
 }
 
 fn name(n: &UserNotification) -> Result<String> {
-    Ok(n.AppInfo()?.DisplayInfo()?.DisplayName()?.to_string_lossy())
+    let info = n.AppInfo()?;
+    if info.AppUserModelId()?.to_string_lossy() == CHAT.0 {
+        return Ok(CHAT.1.into());
+    }
+    Ok(info.DisplayInfo()?.DisplayName()?.to_string_lossy())
 }
 
 fn read(n: &UserNotification, app: String, side: u32) -> Result<Notice> {
@@ -91,9 +101,19 @@ fn read(n: &UserNotification, app: String, side: u32) -> Result<Notice> {
             lines.push(line);
         }
     }
+    let id = info.AppUserModelId()?.to_string_lossy();
+    let mut photo = None;
+    if chat(&id) || chat(&app) {
+        photo = toast::photo(n.Id()?, side);
+        if let Some((title, body)) = message(&lines) {
+            lines = vec![title, body];
+        }
+    }
     let title = if lines.is_empty() { app } else { lines.remove(0) };
     let size = Size { Width: side as f32, Height: side as f32 };
-    let icon = info.DisplayInfo()?.GetLogo(size).and_then(|l| decode(&l.into(), side)).ok();
-    let id = info.AppUserModelId()?.to_string_lossy();
-    Ok(Notice { id, title, body: lines.join(" \u{b7} "), icon })
+    let round = photo.is_some();
+    let logo = || info.DisplayInfo()?.GetLogo(size).and_then(|l| decode(&l.into(), side));
+    let own = || apps::icon(&apps::opener(CHAT.2)?, side).filter(|_| id == CHAT.0);
+    let icon = photo.or_else(|| logo().ok()).or_else(own);
+    Ok(Notice { id, title, body: lines.join(" \u{b7} "), icon, round })
 }

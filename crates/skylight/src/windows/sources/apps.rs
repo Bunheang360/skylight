@@ -37,6 +37,18 @@ pub fn exe(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&path[..len as usize]))
 }
 
+/// Program that opens links of this kind, such as "https", for this user.
+pub fn opener(kind: &str) -> Option<String> {
+    let command = text(HKEY_CURRENT_USER, &format!("SOFTWARE\\Classes\\{kind}\\shell\\open\\command"))?;
+    let path = command.trim_start_matches('"').split('"').next()?;
+    std::path::Path::new(path).is_file().then(|| path.into())
+}
+
+/// The icon in a program file.
+pub fn icon(path: &str, side: u32) -> Option<Art> {
+    unsafe { extract(path, side) }
+}
+
 impl Browsers {
     pub fn load() -> Self {
         let mut all = vec![];

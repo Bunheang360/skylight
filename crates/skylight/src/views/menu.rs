@@ -124,6 +124,9 @@ pub enum Pick {
     AppPage,
     Start,
     Quit,
+    /// Where the system lets an app notify without a pop-up.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Popups,
     /// Notifications of this app.
     App(String),
 }

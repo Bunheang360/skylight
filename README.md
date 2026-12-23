@@ -279,6 +279,19 @@ under **App Testers** on the developer site.
 Nothing from other apps is shown until you pick them under "Alerts" in
 settings. The system may still show its own banner as well.
 
+### Messages from a chat app
+
+Of a supported chat app the island shows the photo, the name and "Sent a message", never the text.
+It reads what the app hands to Windows, so notifications have to stay on, without their pop-up:
+
+1. In the chat app's notification settings, turn on **Desktop notifications** and
+   **Use Windows notifications**.
+2. Turn the app on under "Alerts" in settings.
+3. Click **Hide the pop-up** below it. In the Windows settings that open, click the app, turn off
+   **Show notification banners** and leave **Show notifications in notification center** on.
+
+On Linux there is no photo, and the desktop decides whether it shows a pop-up. macOS does not allow it.
+
 ## Privacy
 
 Replies of finished sessions, questions, and commands waiting for your permission, go from the
@@ -297,6 +310,10 @@ clipboard once for an app ID, which is a long number. Anything else is ignored a
 
 For glass, the island looks at the part of the screen behind it. That picture is blurred, kept
 in memory only, and replaced many times a second.
+
+The text of a chat message is dropped as its notification is read, and is neither shown nor saved.
+The photo of who wrote comes from a file of the chat app on this PC, which the list of
+notifications that Windows keeps points to. Nothing is sent anywhere.
 
 Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in settings. Titles from a web

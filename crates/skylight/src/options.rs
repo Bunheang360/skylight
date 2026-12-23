@@ -111,8 +111,24 @@ impl App {
             }
             Page::Notices => {
                 let apps = self.notices.choices();
-                let mut rows: Vec<Row> =
-                    apps.into_iter().map(|(app, on)| Row::new(&app, End::Switch(on), Pick::App(app.clone()))).collect();
+                let mut rows = vec![];
+                for (app, on) in apps {
+                    let row = Row::new(&app, End::Switch(on), Pick::App(app.clone()));
+                    if !notices::chat(&app) {
+                        rows.push(row);
+                        continue;
+                    }
+                    let note = match (on, cfg!(windows)) {
+                        (true, true) => "Needs \u{201c}Use Windows notifications\u{201d} on in its own settings",
+                        _ => "Shows who wrote, never what they wrote",
+                    };
+                    rows.push(row.note(note.into()));
+                    #[cfg(windows)]
+                    if on {
+                        let hide = Row::new(&format!("Hide the {app} pop-up"), End::More, Pick::Popups);
+                        rows.push(hide.note(format!("Click {app} there, then turn off notification banners")));
+                    }
+                }
                 if rows.is_empty() {
                     let label = if cfg!(target_os = "macos") {
                         "macOS keeps them to itself".into()
@@ -634,6 +650,10 @@ impl App {
                 self.gone = true;
                 window::copy(self.windows.input, BACK);
                 launch::web(&app_page(&c.discord_app));
+            }
+            Pick::Popups => {
+                #[cfg(windows)]
+                launch::settings(launch::Place::Notifications);
             }
             Pick::Start => {
                 c.startup = !autostart::enabled();

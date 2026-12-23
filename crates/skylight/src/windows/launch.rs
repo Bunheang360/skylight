@@ -1,7 +1,7 @@
 //! Brings the app behind an activity to the front.
 
 use crate::sources::apps::{belongs, exe, stem};
-use windows::core::{w, Result, BOOL, HSTRING};
+use windows::core::{w, Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
@@ -12,6 +12,7 @@ pub enum Place {
     Power,
     Bluetooth,
     Tasks,
+    Notifications,
 }
 
 pub fn settings(place: Place) {
@@ -20,6 +21,7 @@ pub fn settings(place: Place) {
             Place::Power => w!("ms-settings:powersleep"),
             Place::Bluetooth => w!("ms-settings:bluetooth"),
             Place::Tasks => w!("taskmgr.exe"),
+            Place::Notifications => w!("ms-settings:notifications"),
         };
         ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL);
     });
@@ -43,8 +45,8 @@ pub fn focus(id: &str) {
                 let _ = ShowWindow(window, SW_RESTORE);
             }
             let _ = SetForegroundWindow(window);
-        } else {
-            let _ = activate(id);
+        } else if activate(id).is_err() {
+            start(id);
         }
     }
 }
@@ -98,6 +100,24 @@ unsafe fn activate(id: &str) -> Result<()> {
         shell.ActivateApplication(&HSTRING::from(id), None, AO_NONE)?;
     }
     Ok(())
+}
+
+/// Opens a classic program by its id in the Start menu, for one that has only
+/// hidden windows. Says nothing if there is none.
+fn start(id: &str) {
+    let item = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut ask = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+            lpFile: PCWSTR(item.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let _ = ShellExecuteExW(&mut ask);
+        CoUninitialize();
+    });
 }
 
 struct Find<'a> {
