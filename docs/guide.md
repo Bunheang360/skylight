@@ -1,0 +1,144 @@
+# User guide
+
+[← Back to the README](../README.md) · [AI tools](ai-tools.md) · [Calls](calls.md) · [Windows](windows.md) · [macOS](macos.md) · [Linux](linux.md)
+
+- [Use](#use)
+- [Look](#look)
+- [Players and sound](#players-and-sound)
+- [Lyrics](#lyrics)
+- [Alerts](#alerts)
+- [Notifications](#notifications)
+  - [Messages from a chat app](#messages-from-a-chat-app)
+- [Memory](#memory)
+- [Focus timer](#focus-timer)
+- [Builds and tests](#builds-and-tests)
+- [Shortcuts](#shortcuts)
+- [Settings](#settings)
+
+## Use
+
+| Do this | To |
+|---|---|
+| Hover | Open it. Move away to close |
+| Two fingers up, or wheel up, while over it | Close it. Again hides it |
+| Touch the top edge of the screen where it was | Bring it back |
+| Scroll sideways, or drag it, while it is open | Switch activity, back and forth |
+| Click the song title | Go to the app that is playing |
+| Click the gear beside the open island, or open the app again from the Start menu | All settings |
+| Right-click | Quick settings, all settings, and quit |
+
+The island hides while an app window is where it sits, such as a maximized browser, and
+clicks go to the app. To call it back, rest the pointer on the middle of the top edge for a moment, or
+press Ctrl+Alt+I. On Linux it can only do this
+[for some apps](linux.md#what-is-different), and on a Mac it is off at first. Under Island in the settings you can turn this off, keep it hidden
+always, use only the shortcut, or silence alerts while it is hidden.
+
+## Look
+
+Open the island and click the gear beside it. Everything you change shows on the island at once.
+
+- **Themes:** plain colours, three kinds of glass, or your own picture. Each has its own
+  colour, blur, tint, outline, light and corners to adjust.
+- **Style:** a floating island, or a notch joined to the edge of the screen.
+- **Movement:** it stretches when you pull it and springs back. One swipe moves one card, or
+  several if you choose so. If animations are switched
+  off in Windows, turn them on here for the island only.
+
+Glass blurs what is behind the island. To see that without seeing itself, the island is
+left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#what-is-different)
+and [macOS](macos.md#what-is-different) do this differently.
+
+On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).
+
+![The settings window with ten themes and colour sliders](images/settings.png)
+
+## Players and sound
+
+![The open island with a song, its controls and the volume](images/player.png)
+
+Music apps win over web browsers, so a video does not replace your song. Under
+the controls is an icon for every player: click one to switch to it. The last
+button lists everything that makes sound, with a volume for each app. The star
+marks your favourite, which wins whenever it plays. A browser counts as one
+player, however many tabs are playing.
+
+## Lyrics
+
+When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
+the two lines at the bottom, for the whole song. On a Mac's split card the words go beside
+the player, in place of the AI tools until you close them. Scroll to read ahead and it
+returns to the song by itself. Click a line to jump there.
+
+## Alerts
+
+A short alert shows when you plug in or unplug, when the battery is low, when energy saver
+or the power mode changes, and when a Bluetooth device connects or leaves, with its
+battery level if it tells one.
+
+## Notifications
+
+Nothing from other apps is shown until you pick them under "Alerts" in
+settings. The system may still show its own banner as well.
+
+### Messages from a chat app
+
+Of a supported chat app the island shows the photo, the name and "Sent a message", never the text.
+It reads what the app hands to Windows, so notifications have to stay on, without their pop-up:
+
+1. In the chat app's notification settings, turn on **Desktop notifications** and
+   **Use Windows notifications**.
+2. Turn the app on under "Alerts" in settings.
+3. Click **Hide the pop-up** below it. In the Windows settings that open, click the app, turn off
+   **Show notification banners** and leave **Show notifications in notification center** on.
+
+On Linux there is no photo, and the desktop decides whether it shows a pop-up. macOS does not allow it.
+
+## Memory
+
+Swipe to it in the open island for the total and the four largest apps. It shows beside the
+bar, as a chip and how full it is, only when memory runs low, or always if you prefer. Click it
+for the task manager.
+
+## Focus timer
+
+Its card is on the island to start it from: open the island, swipe to it and press play, for
+25 minutes of work, then a 5 minute break, and round again. **Add to island** (or **Add to
+notch**) under Focus timer in settings takes the card off or puts it back, as does **Show focus
+timer** in the right-click menu. Settings can change both lengths, and pause your music during breaks.
+
+## Builds and tests
+
+Put `sky` in front of a command:
+
+    sky cargo test
+
+It runs as usual, with the same output and exit code, and the island shows when it
+passes or fails. Only the program and one plain word after it are shown, since
+arguments can hold secrets.
+
+## Shortcuts
+
+| Press | To |
+|---|---|
+| Ctrl+Alt+I | Open or close |
+| Ctrl+Alt+M | Show the next player |
+| Ctrl+Alt+P | Play or pause |
+
+On a Mac it is Control+Option with the same letters. Change them under "Shortcuts" in settings, which also says when another app already
+uses one.
+
+## Settings
+
+Click the gear beside the open island, or open Skylight again from your apps.
+
+| Page | What is there |
+|---|---|
+| **Appearance** | Themes, colours, glass, edges, background picture |
+| **Island** | Island or notch, wide bar, auto hide, animations, swiping, memory use |
+| **Alerts** | Charging, low battery, Bluetooth, and which apps may show notifications |
+| **Music** | Synced lyrics, pausing during focus breaks |
+| **AI tools** | Which tools are connected, usage, replies |
+| **Calls** | The microphone, and who is talking |
+| **Focus timer** | Its card, and the length of work and breaks |
+| **Shortcuts** | On or off, and which keys |
+| **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |
