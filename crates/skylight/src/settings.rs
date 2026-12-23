@@ -1,14 +1,19 @@
 //! The settings window. The app decides what is on each page; this draws it
 //! and says what was changed. Changes show on the island at once.
 
+use crate::guide::{Button, Shown, Step};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::theme::{from_hsv, Back, Theme, LIGHT, PRESETS};
 use crate::ui::{Canvas, Layer, Ui};
+use crate::views::call::AMBER;
+use crate::views::guide::{Guide, SIZE as ART};
 use crate::views::menu::{End, Page, Pick, Row, Slide, Which};
 use crate::views::parts::{icon, tinted};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 use windows::core::Result;
+use windows::UI::Composition::ContainerVisual;
 
 #[cfg_attr(windows, path = "windows/settings.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/settings.rs")]
@@ -42,6 +47,19 @@ const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 const SKY: Rgb = (0.25, 0.64, 1.0);
 
 type Rgb = (f32, f32, f32);
+/// A box: x, y, width and height.
+type Area = (f32, f32, f32, f32);
+
+/// The guide, from its top: way back, warning, title, text, drawing, buttons.
+const WARN: f32 = 42.0;
+const TITLE_Y: f32 = 32.0;
+const DRAWING_Y: f32 = 94.0;
+const MAIN_H: f32 = 42.0;
+const GUIDE: f32 = 500.0;
+const LINK: f32 = 68.0;
+/// A click this soon after the page turned by itself was meant for the page
+/// before. Coming back to the window turns it, often with that same click.
+const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
 const TABS: [Tab; 9] = [
@@ -66,6 +84,10 @@ pub enum Item {
     Themes(Option<usize>),
     /// A shortcut, by its place in the settings.
     Key { label: &'static str, value: String, which: usize },
+    /// Something to connect: its name, how that is going, and the button.
+    Link { label: String, note: String, good: Option<bool>, button: Button },
+    /// One step of the guide. It has the page to itself.
+    Guide(Box<Shown>),
 }
 
 impl Item {
@@ -75,9 +97,49 @@ impl Item {
             Self::Head(_) => 40.0,
             Self::Row(r) if !r.note.is_empty() => 56.0,
             Self::Choice { note, .. } if !note.is_empty() => 58.0,
+            Self::Link { .. } => LINK,
+            Self::Guide(_) => GUIDE,
             Self::Themes(_) => INSET * 2.0 + (TILE.1 + 10.0) * PRESETS.len().div_ceil(TILES) as f32 - 10.0,
             _ => 46.0,
         }
+    }
+}
+
+/// Width of a button, from the text in it.
+fn wide(text: &str) -> f32 {
+    text.chars().count() as f32 * 7.6 + 36.0
+}
+
+fn inside((x, y, w, h): Area, (px, py): (f32, f32)) -> bool {
+    (x..x + w).contains(&px) && (y..y + h).contains(&py)
+}
+
+/// Where the main button of a guide is, with the quiet one under it.
+fn under(s: &Shown, y: f32) -> (Area, Area) {
+    let top = y + drawing(s) + ART.1 + 14.0;
+    let centred = |w: f32, y, h| (X + (W - w) / 2.0, y, w, h);
+    (centred(wide(&s.main.text).max(250.0), top, MAIN_H), centred(s.other.as_ref().map_or(0.0, |b| wide(&b.text)), top + MAIN_H + 5.0, 28.0))
+}
+
+fn drawing(s: &Shown) -> f32 {
+    DRAWING_Y + if s.warn.is_some() { WARN } else { 0.0 }
+}
+
+/// The buttons of an item that starts at `y`, and what each one does.
+fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
+    match item {
+        Item::Link { button, .. } => {
+            let w = wide(&button.text);
+            vec![((X + W - INSET - w, y + LINK / 2.0 - 17.0, w, 34.0), button.pick.clone())]
+        }
+        Item::Guide(s) => {
+            let back = s.step.before().map_or(Pick::Unguide, Pick::Guide);
+            let (main, other) = under(s, y);
+            let mut all = vec![((X - 8.0, y - 6.0, 76.0, 30.0), back), (main, s.main.pick.clone())];
+            all.extend(s.other.as_ref().map(|b| (other, b.pick.clone())));
+            all
+        }
+        _ => vec![],
     }
 }
 
@@ -88,6 +150,7 @@ fn parts(options: &[&str]) -> Vec<f32> {
 
 pub struct Settings {
     pub frame: Frame,
+    root: ContainerVisual,
     pub page: Page,
     title: &'static str,
     items: Vec<Item>,
@@ -100,16 +163,23 @@ pub struct Settings {
     listening: Option<usize>,
     trouble: Option<&'static str>,
     layer: Layer,
+    /// The moving drawing of a step, only while it is seen.
+    art: Option<Guide>,
+    /// The page turned without a click.
+    turned: Option<Instant>,
 }
 
 impl Settings {
     pub fn open(ui: &Ui, proc: Proc) -> Result<Self> {
         let layer = ui.layer(SIZE, |_| Ok(()))?;
         layer.look(ui, 1.0, 0.0, 1.0, 1)?;
-        let frame = Frame::open(ui, proc, SIZE, &layer.visual)?;
+        let root = ui.c.CreateContainerVisual()?;
+        root.SetSize(ui.v2(SIZE))?;
+        root.Children()?.InsertAtTop(&layer.visual)?;
+        let frame = Frame::open(ui, proc, SIZE, &root)?;
         Ok(Self {
-            frame, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
-            at: None, held: None, listening: None, trouble: None, layer,
+            frame, root, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
+            at: None, held: None, listening: None, trouble: None, layer, art: None, turned: None,
         })
     }
 
@@ -128,7 +198,37 @@ impl Settings {
         self.items = items;
         self.theme = theme.clone();
         self.scroll = self.scroll.min(self.longest());
+        self.illustrate(ui)?;
         self.draw(ui)
+    }
+
+    /// Puts the drawing that belongs to the page into it, or takes it away.
+    fn illustrate(&mut self, ui: &Ui) -> Result<()> {
+        let step = self.items.iter().find_map(|i| if let Item::Guide(s) = i { Some(s.step) } else { None });
+        let put = self.root.Children()?;
+        if self.art.as_ref().map(|a| a.step) != step {
+            if let Some(old) = self.art.take() {
+                put.Remove(&old.root)?;
+            }
+            if let Some(step) = step {
+                let art = Guide::new(ui, step)?;
+                put.InsertAtTop(&art.root)?;
+                self.art = Some(art);
+            }
+        }
+        let Some(art) = &self.art else { return Ok(()) };
+        let y = self.placed().find_map(|(_, i, r)| if let Item::Guide(s) = i { Some(r.start + drawing(s)) } else { None });
+        art.root.SetOffset(ui.v3((X, y.unwrap_or(0.0))))
+    }
+
+    /// The page is about to turn by itself.
+    pub fn turning(&mut self) {
+        self.turned = Some(Instant::now());
+    }
+
+    /// The step of the guide on show.
+    pub fn step(&self) -> Option<Step> {
+        self.art.as_ref().map(|a| a.step)
     }
 
     /// True while the next keys become a shortcut.
@@ -157,6 +257,7 @@ impl Settings {
             return Ok(());
         }
         self.scroll = to;
+        self.illustrate(ui)?;
         self.draw(ui)
     }
 
@@ -178,13 +279,14 @@ impl Settings {
         Ok(None)
     }
 
-    /// What the pointer lights up: a tab, or a row.
-    fn lit(&self) -> (Option<usize>, Option<usize>) {
-        let Some((x, y)) = self.at else { return (None, None) };
+    /// What the pointer lights up: a tab, a row, or a button in it.
+    fn lit(&self) -> (Option<usize>, Option<usize>, Option<usize>) {
+        let Some((x, y)) = self.at else { return (None, None, None) };
         let tab = (x < SIDE && y >= TABS_Y).then(|| ((y - TABS_Y) / TAB) as usize).filter(|i| *i < TABS.len());
         let over = self.held.is_none() && y > HEAD_Y - 14.0 && (X..X + W).contains(&x);
         let row = over.then(|| self.placed().find(|(_, _, r)| r.contains(&y)).map(|p| p.0)).flatten();
-        (tab, row)
+        let button = self.placed().find_map(|(_, i, r)| buttons(i, r.start).iter().position(|b| inside(b.0, (x, y))));
+        (tab, row, button)
     }
 
     pub fn up(&mut self, x: f32) -> Option<Pick> {
@@ -202,6 +304,9 @@ impl Settings {
     pub fn down(&mut self, x: f32, y: f32) -> Option<Pick> {
         self.at = Some((x, y));
         self.trouble = None;
+        if self.turned.take().is_some_and(|t| t.elapsed() < SETTLE) {
+            return None;
+        }
         if self.listening.take().is_some() {
             return Some(Pick::Quiet);
         }
@@ -215,6 +320,9 @@ impl Settings {
         let (i, from) = self.placed().find(|(_, _, r)| r.contains(&y)).map(|(i, _, r)| (i, r.start))?;
         match &self.items[i] {
             Item::Row(row) => row.pick.clone(),
+            item @ (Item::Link { .. } | Item::Guide(_)) => {
+                buttons(item, from).into_iter().find(|b| inside(b.0, (x, y))).map(|b| b.1)
+            }
             Item::Slide { .. } if x >= X + W - INSET - SLIDER - 12.0 => {
                 self.held = Some(i);
                 self.slide(i, x, false)
@@ -312,7 +420,7 @@ impl Settings {
         let mut groups = vec![];
         for (_, item, r) in self.placed() {
             match item {
-                Item::Head(_) => groups.extend(group.take()),
+                Item::Head(_) | Item::Guide(_) => groups.extend(group.take()),
                 _ => group = Some(group.map_or(r.start, |g| g.start)..r.end),
             }
         }
@@ -433,6 +541,21 @@ impl Settings {
                 Ok(())
             }
             Item::Themes(now) => self.draw_themes(ui, c, *now, y),
+            Item::Link { label, note, good, button } => {
+                let (area, _) = buttons(item, y).remove(0);
+                let mut x = X + INSET;
+                if let Some(good) = good {
+                    let (tint, glyph, ink) = if *good { (GREEN, &icons::CHECK, white) } else { (AMBER, &icons::ALERT, (0.0, 0.0, 0.0)) };
+                    c.disc((x + 13.0, middle), 13.0, &c.color(tint, 1.0)?);
+                    tinted(c, glyph, (x + 13.0, middle), 20.0, ink, 1.0)?;
+                    x += 40.0;
+                }
+                let w = area.0 - x - 12.0;
+                c.text.draw(c.dc, label, style(15.0, 620.0, Align::Left), (x, middle - 22.0, w, 22.0), &c.white(1.0)?)?;
+                c.text.draw(c.dc, note, style(13.0, 480.0, Align::Left), (x, middle, w, 20.0), &c.white(0.65)?)?;
+                self.draw_button(c, button, area, 13.5)
+            }
+            Item::Guide(shown) => self.draw_guide(c, shown, y),
             Item::Key { label, value, which } => {
                 let waits = self.listening == Some(*which);
                 self.label(c, label, "", y, h, 260.0, white, 1.0)?;
@@ -450,6 +573,54 @@ impl Settings {
                 c.text.draw(c.dc, text, style(13.5, 580.0, Align::Center), area, &c.white(1.0)?)
             }
         }
+    }
+
+    fn draw_button(&self, c: &Canvas, button: &Button, area: Area, size: f32) -> Result<()> {
+        let over = self.at.is_some_and(|at| inside(area, at));
+        c.pill(area, &match (button.main, over) {
+            (true, false) => c.color(BLUE, 1.0)?,
+            (true, true) => c.color((0.2, 0.61, 1.0), 1.0)?,
+            (false, over) => c.white(if over { 0.2 } else { 0.13 })?,
+        });
+        c.text.draw(c.dc, &button.text, style(size, 620.0, Align::Center), area, &c.white(1.0)?)
+    }
+
+    fn draw_guide(&self, c: &Canvas, s: &Shown, y: f32) -> Result<()> {
+        let over = |area| self.at.is_some_and(|at| inside(area, at));
+        let back = buttons(&self.items[0], y).first().map_or((0.0, 0.0, 0.0, 0.0), |b| b.0);
+        let ink = if over(back) { 1.0 } else { 0.65 };
+        icon(c, &icons::BACK, (X + 5.0, y + 9.0), 16.0, ink)?;
+        c.text.draw(c.dc, "Back", style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
+        let (now, all) = (s.step.number(), Step::ALL.len());
+        let text = format!("Step {now} of {all}");
+        c.text.draw(c.dc, &text, style(13.0, 540.0, Align::Right), (X + W - 90.0, y - 2.0, 90.0, 22.0), &c.white(0.6)?)?;
+        for i in 0..all {
+            // The step of now is a longer dot.
+            let (w, x) = if i + 1 == now { (18.0, 0.0) } else { (7.0, if i + 1 > now { 11.0 } else { 0.0 }) };
+            let area = (X + W / 2.0 - 27.0 + i as f32 * 13.0 + x, y + 5.5, w, 7.0);
+            c.pill(area, &if i < now { c.color(BLUE, 1.0)? } else { c.white(0.2)? });
+        }
+
+        let mut top = y + TITLE_Y;
+        if let Some(warn) = &s.warn {
+            c.card((X, top, W, 32.0), 9.0, &c.color(AMBER, 0.15)?);
+            c.disc((X + 18.0, top + 16.0), 9.0, &c.color(AMBER, 1.0)?);
+            tinted(c, &icons::ALERT, (X + 18.0, top + 16.0), 15.0, (0.0, 0.0, 0.0), 1.0)?;
+            c.text.draw(c.dc, warn, style(13.0, 540.0, Align::Left), (X + 36.0, top, W - 46.0, 32.0), &c.color(AMBER, 1.0)?)?;
+            top += WARN;
+        }
+        c.text.draw(c.dc, &s.title, style(20.0, 680.0, Align::Left), (X, top, W, 26.0), &c.white(1.0)?)?;
+        // One line where it fits, however wide the font is.
+        let how = c.text.fit(&s.text, style(14.5, 480.0, Align::Left), W)?;
+        c.text.draw(c.dc, &s.text, how, (X, top + 27.0, W, 22.0), &c.white(0.75)?)?;
+
+        let (main, other) = under(s, y);
+        self.draw_button(c, &s.main, main, 15.0)?;
+        if let Some(b) = &s.other {
+            let ink = c.white(if over(other) { 1.0 } else { 0.6 })?;
+            c.text.draw(c.dc, &b.text, style(13.0, 540.0, Align::Center), other, &ink)?;
+        }
+        Ok(())
     }
 
     fn draw_themes(&self, _: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
@@ -496,5 +667,19 @@ mod tests {
             assert!(TABS[i + 1..].iter().all(|t| t.0 != tab.0));
         }
         assert!(TABS_Y + TABS.len() as f32 * TAB < SIZE.1);
+    }
+
+    #[test]
+    fn a_step_fits_without_scrolling() {
+        use crate::guide::{shown, Stage};
+        assert!(HEAD_Y + GUIDE + PAD <= SIZE.1);
+        for step in Step::ALL {
+            for gone in [false, true] {
+                let s = shown(step, gone, &Stage::Offer, Some("Something is wrong".into()));
+                for (area, _) in buttons(&Item::Guide(Box::new(s)), 0.0) {
+                    assert!(area.1 + area.3 <= GUIDE && area.0 >= X - 8.0 && area.0 + area.2 <= X + W);
+                }
+            }
+        }
     }
 }

@@ -1,11 +1,13 @@
 //! Ties state, views and windows together on the UI thread.
 
 use crate::config::{Config, Hide, Memory as Shown, Motion};
+use crate::guide::{self, Stage};
 use crate::island::pull::{self, Bend, Pull, Step};
 use crate::island::state::{Edge, Kind, State, View};
 use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
+use crate::sources::voice::Trouble;
 use crate::sources::{self, ai, behind, lyrics, media, memory, notices, power, Event};
 use crate::render::icons;
 use crate::ui::{Layer, Ui};
@@ -136,10 +138,14 @@ pub struct App {
     levels: Levels,
     notices: notices::Notices,
     chat: Option<sources::voice::Remote>,
-    /// The Calls page shows the steps for a chat app of one's own.
-    pub(super) steps: bool,
-    /// The sign-in under way was turned down.
-    refused: bool,
+    /// The chat app was asked, and has not answered.
+    waiting: bool,
+    /// Why it is not connected.
+    trouble: Option<Trouble>,
+    /// The step of the guide the Calls page shows, and whether the website of
+    /// that step was opened.
+    step: Option<guide::Step>,
+    gone: bool,
     hover: bool,
     /// The keyboard is ours, and the window that had it before.
     keys: Option<os::Before>,
@@ -256,6 +262,13 @@ pub fn run() -> Result<()> {
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
         a.state.set_ready(Kind::Focus, a.config.focus_card);
+        // To see how a trouble looks without being in a call.
+        if guide::pretended().is_some() {
+            let found = sources::calls::running().into_iter().find(|p| sources::voice::is(&p.1));
+            a.call(found.map(|(pid, path)| sources::calls::Call {
+                name: sources::voice::name(), icon: None, path, pids: vec![pid], since: ai::now(),
+            }))?;
+        }
         a.refresh()
     });
     // After the island is up, so the first readings have somewhere to go.
@@ -347,8 +360,10 @@ impl App {
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             chat: sources::voice::start((26.0 * windows.scale) as u32, &config.discord_app).ok(),
-            steps: false,
-            refused: false,
+            waiting: false,
+            trouble: guide::pretended(),
+            step: None,
+            gone: false,
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
             hsv: crate::theme::to_hsv(config.theme.tint),
@@ -772,26 +787,7 @@ impl App {
                 }
                 Event::Call(call) => self.call(call.map(|c| *c))?,
                 Event::Voice(room) => self.voice(room.map(|r| *r))?,
-                Event::Refused => (self.steps, self.refused) = (true, true),
-                Event::Linked(trouble) => {
-                    // Elsewhere it says where the steps are; on their own page
-                    // they are right below.
-                    let told = if std::mem::take(&mut self.refused) {
-                        Some(format!("{} refused. Follow the steps below", sources::voice::name()))
-                    } else {
-                        trouble.clone()
-                    };
-                    let page = self.views.menu.as_ref().map(|m| m.page);
-                    if let Some(call) = &mut self.views.call {
-                        call.linked(&self.ui, trouble)?;
-                        self.shown = None;
-                    }
-                    if page == Some(Page::Talk) && self.state.view() == View::Expanded(Kind::Menu) {
-                        self.fill_menu(Page::Talk, told.clone())?;
-                    }
-                    self.fill_settings(Some(Page::Talk), told)?;
-                    self.refresh()?;
-                }
+                Event::Linked(trouble) => self.linked(trouble)?,
                 Event::Run(run) => self.run(run)?,
                 Event::Notice(n) => self.notice(*n)?,
                 Event::Ai(tool, update) => self.ai(tool, update)?,
@@ -973,7 +969,7 @@ impl App {
         }
         self.shown = None;
         if let Some(data) = data.filter(|_| self.config.calls) {
-            let call = Call::new(&self.ui, &self.main, &self.bubble, data, self.chat.clone())?;
+            let call = Call::new(&self.ui, &self.main, &self.bubble, data, self.stage())?;
             let first = call.offers() && !self.config.offered;
             self.views.call = Some(call);
             self.state.set_live(Kind::Call, true);
@@ -1401,7 +1397,7 @@ impl App {
         if self.on_gear(x, y) {
             self.spent = true;
             self.light(false)?;
-            return self.open_settings();
+            return self.open_settings(Page::Look);
         }
         if !self.on_island(x, y) {
             self.spent = true;
@@ -1415,7 +1411,8 @@ impl App {
         self.spent = self.offer(Pointer::Down, x, y)?;
         self.press = os::pointer().filter(|_| !self.spent);
         self.focus_changed();
-        if let Some(pick) = self.views.menu.as_mut().and_then(Menu::take) {
+        let link = self.views.call.as_mut().and_then(Call::take);
+        if let Some(pick) = link.or_else(|| self.views.menu.as_mut().and_then(Menu::take)) {
             return self.picked(pick, false);
         }
         if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {

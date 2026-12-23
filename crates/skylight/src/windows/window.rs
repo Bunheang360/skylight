@@ -66,6 +66,45 @@ pub fn clipboard(owner: HWND) -> Option<String> {
     }
 }
 
+/// Puts text on the clipboard.
+pub fn copy(owner: HWND, text: &str) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(owner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, block: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, size: usize) -> *mut c_void;
+        fn GlobalLock(block: *mut c_void) -> *const u16;
+        fn GlobalUnlock(block: *mut c_void) -> i32;
+        fn GlobalFree(block: *mut c_void) -> *mut c_void;
+    }
+    const UNICODE_TEXT: u32 = 13;
+    const MOVEABLE: u32 = 2;
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(owner.0) == 0 {
+            return;
+        }
+        let block = GlobalAlloc(MOVEABLE, text.len() * 2);
+        let to = if block.is_null() { std::ptr::null_mut() } else { GlobalLock(block).cast_mut() };
+        if !to.is_null() {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+            GlobalUnlock(block);
+            EmptyClipboard();
+            // From then on it belongs to Windows.
+            if SetClipboardData(UNICODE_TEXT, block).is_null() {
+                GlobalFree(block);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
 /// Tallest an island may get: down to the taskbar, with some air.
 pub fn tallest(scale: f32) -> f32 {
     let mut area = RECT::default();

@@ -257,21 +257,19 @@ If your voice chat app supports it, the island can show the server's picture ins
 the microphone, and the face of whoever talks, for as long as they do. A red mark shows
 that you are muted or deafened. Open it for everyone in the call, with mute and deafen.
 
-Your first call shows a Connect button; click it, then approve it in the chat app. It is also
+Your first call shows a Connect button; click it, then click Authorize in the chat app. It is also
 under "Calls" in settings. It needs the chat app's desktop version, not the one in a browser.
 Without it, calls look as described above.
 
-Discord gives apps it has not approved to their testers only. If Skylight's own app does not let
-you in, make one of your own, which is free and takes a few minutes, once. "Calls" in settings
-then shows the steps in turn (or click **Trouble connecting?** there):
+Discord gives apps it has not approved to their testers only. If it does not let you in, the island
+shows **Set up**. That opens a guide with moving drawings of where to click, which takes a few
+minutes, once, and is free:
 
-1. **Make a Discord app:** **Open** goes to the
-   [developer site](https://discord.com/developers/applications). Create it and copy its
-   **Application ID**.
-2. **Paste its ID:** **Paste** takes the ID and opens that app's **OAuth2** page (if it opens
-   somewhere else, choose OAuth2 there). Add the redirect `http://127.0.0.1`, turn on
-   **Public Client** and save.
-3. **Connect**, and approve the request that Discord shows.
+1. **Make a Discord app** on the [developer site](https://discord.com/developers/applications).
+2. **Copy its ID.** Come back to the settings, and it is filled in by itself.
+3. **Change two settings** on the app's **OAuth2** page: turn on **Public Client** and add the
+   redirect `http://127.0.0.1`, then save.
+4. **Connect**, and click Authorize in Discord.
 
 The app belongs to your account, so you should be let in as it is. If you are not, add yourself
 under **App Testers** on the developer site.
@@ -293,6 +291,9 @@ never saved, and the island does not hear or record the call. Pictures come from
 chat service. The sign-in is kept encrypted for your Windows account, or in your keychain on a
 Mac, until you turn this off or uninstall. On Linux it is a file only you can read, not
 encrypted.
+
+While the second step of its setup guide is open, coming back to the settings window looks at the
+clipboard once for an app ID, which is a long number. Anything else is ignored and never kept.
 
 For glass, the island looks at the part of the screen behind it. That picture is blurred, kept
 in memory only, and replaced many times a second.

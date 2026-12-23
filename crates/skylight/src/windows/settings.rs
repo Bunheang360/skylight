@@ -9,7 +9,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::SpriteVisual;
+use windows::UI::Composition::ContainerVisual;
 
 /// What Windows calls with messages for the window.
 pub type Proc = WNDPROC;
@@ -20,7 +20,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), root: &SpriteVisual) -> Result<Self> {
+    pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), root: &ContainerVisual) -> Result<Self> {
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             RegisterClassW(&WNDCLASSW {

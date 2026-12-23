@@ -24,7 +24,7 @@ pub const APP: &str = "1584995111119355997";
 /// Where an app of one's own is made.
 pub const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// Where the service would send a browser; here it only has to match.
-const BACK: &str = "http://127.0.0.1";
+pub const BACK: &str = "http://127.0.0.1";
 const SCOPES: [&str; 3] = ["rpc", "rpc.voice.read", "rpc.voice.write"];
 const HOST: &str = "discord.com";
 const PICTURES: &str = "cdn.discordapp.com";
@@ -33,6 +33,29 @@ const LIVE: [&str; 5] =
     ["SPEAKING_START", "SPEAKING_STOP", "VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE"];
 /// Wait before looking for the chat app again.
 const AGAIN: Duration = Duration::from_secs(10);
+/// What it closes a connection with when it does not know the app.
+const NO_SUCH_APP: i64 = 4000;
+
+/// Why it is not connected.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// The desktop app is not there, or went away.
+    NotOpen,
+    /// The built-in app only lets in its testers.
+    NotLetIn,
+    /// The user said no.
+    Cancelled,
+    Offline,
+    /// There is no app with the user's ID.
+    WrongId,
+    /// The user's app lacks the address, or is not a public client.
+    Redirect,
+    NotPublic,
+    /// The permission ran out or was taken back.
+    Expired,
+    /// Anything else, in the words of the chat app.
+    Other(String),
+}
 
 #[derive(Clone, Default)]
 pub struct Person {
@@ -222,7 +245,7 @@ impl Worker {
                 }
                 match &mut self.pipe {
                     Some(p) => { let _ = p.send(0, &json!({ "v": 1, "client_id": self.app })); }
-                    None if self.asking => self.failed(&format!("Open the {} desktop app first", name())),
+                    None if self.asking => self.failed(Trouble::NotOpen),
                     None => {}
                 }
             }
@@ -237,7 +260,7 @@ impl Worker {
                     Err(_) => {
                         self.close();
                         if self.asking {
-                            self.failed(&format!("{} closed the connection", name()));
+                            self.failed(Trouble::NotOpen);
                         }
                         wake.wait(Some(AGAIN));
                     }
@@ -264,17 +287,9 @@ impl Worker {
         }
     }
 
-    /// The app that comes with Skylight only lets in its testers, so the page
-    /// shows how to make another.
-    fn refused_built_in(&self) {
-        if self.app == APP {
-            post(Event::Refused);
-        }
-    }
-
-    fn failed(&mut self, why: &str) {
+    fn failed(&mut self, why: Trouble) {
         self.asking = false;
-        post(Event::Linked(Some(why.into())));
+        post(Event::Linked(Some(why)));
     }
 
     fn wish(&mut self, wish: Do) {
@@ -352,8 +367,7 @@ impl Worker {
         if op == 2 {
             // Refused, such as when this app is not allowed for the account.
             self.close();
-            self.refused_built_in();
-            self.failed(&refusal(&self.app, m["message"].as_str()));
+            self.failed(refusal(&self.app, m["code"].as_i64().unwrap_or(0), m["message"].as_str().unwrap_or_default()));
             self.remote.wake.wait(Some(AGAIN));
             return;
         }
@@ -384,8 +398,7 @@ impl Worker {
                 }
             }
             "AUTHORIZE" if bad => {
-                self.refused_built_in();
-                self.failed(&refusal(&self.app, d["message"].as_str()));
+                self.failed(refusal(&self.app, d["code"].as_i64().unwrap_or(0), d["message"].as_str().unwrap_or_default()));
             }
             "AUTHORIZE" => {
                 let code = d["code"].as_str().unwrap_or_default();
@@ -395,11 +408,8 @@ impl Worker {
                         post(Event::Linked(None));
                         self.sign_in(&key);
                     }
-                    Ok(_) => self.failed("The sign-in could not be kept"),
-                    Err(said) => {
-                        self.refused_built_in();
-                        self.failed(&unsigned(&self.app, said));
-                    }
+                    Ok(_) => self.failed(Trouble::Other("the sign-in could not be kept".into())),
+                    Err(said) => self.failed(unsigned(&self.app, said)),
                 }
             }
             "AUTHENTICATE" if bad => match Key::load().filter(|_| !self.renewed).ok_or(true).and_then(|k| k.renew()) {
@@ -412,7 +422,7 @@ impl Worker {
                 Err(true) => {
                     let _ = std::fs::remove_file(Key::path());
                     self.close();
-                    self.failed("Connect again to see who is talking");
+                    self.failed(Trouble::Expired);
                 }
             },
             "AUTHENTICATE" => {
@@ -526,24 +536,31 @@ impl Worker {
     }
 }
 
-/// Why the chat app said no, and what can be done about it.
-fn refusal(app: &str, said: Option<&str>) -> String {
-    match said {
-        _ if app == APP => format!("{} refused. See Settings \u{2192} Calls", name()),
-        // With their own app, what it says is what to put right.
-        Some(said) => format!("{}: {said}", name()),
-        None => format!("{} refused", name()),
+/// Why the chat app said no while asking.
+fn refusal(app: &str, code: i64, said: &str) -> Trouble {
+    let low = said.to_lowercase();
+    if low.contains("access_denied") || low.contains("cancel") {
+        Trouble::Cancelled
+    } else if app == APP {
+        Trouble::NotLetIn
+    } else if code == NO_SUCH_APP || low.contains("client id") || low.contains("invalid_client") {
+        Trouble::WrongId
+    } else if low.contains("redirect") {
+        Trouble::Redirect
+    } else {
+        Trouble::Other(if said.is_empty() { "it said no".into() } else { said.into() })
     }
 }
 
 /// Why the code was not turned into a sign-in.
-fn unsigned(app: &str, said: Option<String>) -> String {
-    match said {
-        _ if app == APP => "Signing in did not work".into(),
+fn unsigned(app: &str, said: Option<String>) -> Trouble {
+    match said.as_deref() {
+        None => Trouble::Offline,
+        Some(_) if app == APP => Trouble::NotLetIn,
         // It asked for a secret, so the app is not a public client.
-        Some(said) if said == "invalid_client" => "Turn on Public Client for your app".into(),
-        Some(said) => format!("{}: {said}", name()),
-        None => "Turn on Public Client and add the redirect".into(),
+        Some("invalid_client") => Trouble::NotPublic,
+        Some(said) if said.contains("redirect") => Trouble::Redirect,
+        Some(said) => Trouble::Other(said.into()),
     }
 }
 
@@ -596,7 +613,7 @@ impl Key {
         })
     }
 
-    /// The error is what the service said, if it said anything.
+    /// The error is what the service said, or nothing if it was not reached.
     fn from_code(app: &str, code: &str, proof: &str) -> std::result::Result<Self, Option<String>> {
         let form = [
             ("grant_type", "authorization_code"), ("client_id", app), ("code", code),
@@ -605,7 +622,8 @@ impl Key {
         let answer = web::send(HOST, "/api/oauth2/token", &form).map_err(|_| None)?;
         Self::read(&answer, app).ok_or_else(|| {
             let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
-            v["error_description"].as_str().or(v["error"].as_str()).map(Into::into)
+            let said = v["error_description"].as_str().or(v["error"].as_str());
+            Some(said.unwrap_or("signing in did not work").into())
         })
     }
 
@@ -755,11 +773,16 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_says_what_to_do() {
-        assert_eq!(refusal(APP, Some("Invalid")), format!("{} refused. See Settings \u{2192} Calls", name()));
-        assert_eq!(refusal("1", Some("Invalid Client ID")), format!("{}: Invalid Client ID", name()));
-        assert_eq!(unsigned("1", None), "Turn on Public Client and add the redirect");
-        assert_eq!(unsigned("1", Some("invalid_client".into())), "Turn on Public Client for your app");
+    fn a_refusal_is_understood() {
+        // Said by the chat app and its service on 2026-12-23.
+        assert_eq!(refusal("1", 4000, "Invalid Client ID"), Trouble::WrongId);
+        assert_eq!(unsigned("1", Some("invalid_client".into())), Trouble::NotPublic);
+        assert_eq!(unsigned("1", Some("Invalid \"redirect_uri\" in request.".into())), Trouble::Redirect);
+        // Whoever says no or is offline needs no app of their own.
+        assert_eq!(refusal(APP, 5000, "OAuth2 Error: access_denied: The resource owner denied the request"), Trouble::Cancelled);
+        assert_eq!(unsigned(APP, None), Trouble::Offline);
+        assert_eq!(refusal(APP, 5000, "OAuth2 Error: invalid_scope"), Trouble::NotLetIn);
+        assert_eq!(refusal("1", 0, "Busy"), Trouble::Other("Busy".into()));
     }
 
     #[cfg(windows)]

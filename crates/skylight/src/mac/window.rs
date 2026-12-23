@@ -52,6 +52,11 @@ pub fn clipboard(_: HWND) -> Option<String> {
     host::clipboard()
 }
 
+/// Puts text on the clipboard.
+pub fn copy(_: HWND, text: &str) {
+    host::copy(text)
+}
+
 /// Tallest an island may get: down to the Dock, with some air.
 pub fn tallest(scale: f32) -> f32 {
     let screen = host::screen();

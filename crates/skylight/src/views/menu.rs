@@ -2,6 +2,7 @@
 
 use super::parts::icon;
 use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::guide::Step;
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -106,13 +107,20 @@ pub enum Pick {
     Calls,
     /// Connect or disconnect the voice chat app.
     Voice,
-    /// Take the ID of the user's own app there from the clipboard, do without
-    /// it, or go where one is made.
+    /// Bring it to the front, where it asks for permission.
+    ShowChat,
+    /// Opens the page about it in the window.
+    Chat,
+    /// Show a step to an app of one's own there, or no longer.
+    Guide(Step),
+    Unguide,
+    /// Take the ID of that app from the clipboard, or do without it.
     PasteApp,
     RemoveApp,
+    /// Go where one is made, to the list of them, or to its page with the
+    /// address it needs copied.
     CreateApp,
-    /// Show the steps for an app of one's own, or go to its page.
-    Help,
+    Site,
     AppPage,
     Start,
     Quit,

@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use windows::core::Result;
 use windows::Foundation::Numerics::Vector2;
-use windows::UI::Composition::{ContainerVisual, SpriteVisual};
+use windows::UI::Composition::ContainerVisual;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 
@@ -25,7 +25,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn open(ui: &Ui, _: Proc, size: (f32, f32), content: &SpriteVisual) -> Result<Self> {
+    pub fn open(ui: &Ui, _: Proc, size: (f32, f32), content: &ContainerVisual) -> Result<Self> {
         let x = connection()?;
         let px = |v: f32| (v * ui.scale).round();
         let (w, h) = (px(size.0), px(size.1));

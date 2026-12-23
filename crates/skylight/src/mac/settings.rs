@@ -8,7 +8,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::WNDPROC;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::SpriteVisual;
+use windows::UI::Composition::ContainerVisual;
 
 /// What is called with messages for the window.
 pub type Proc = WNDPROC;
@@ -19,7 +19,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), root: &SpriteVisual) -> Result<Self> {
+    pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), root: &ContainerVisual) -> Result<Self> {
         let role = host::Role::Titled("Skylight settings", size.0 as f64, size.1 as f64);
         let window = host::create(role, proc);
         host::center(window);

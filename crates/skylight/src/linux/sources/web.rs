@@ -15,6 +15,8 @@ pub fn request(url: &str, form: Option<String>) -> Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .user_agent("island-client/1.0")
+        // What the service says when it refuses a sign-in is wanted.
+        .http_status_as_error(form.is_none())
         .build()
         .into();
     let answer = match form {

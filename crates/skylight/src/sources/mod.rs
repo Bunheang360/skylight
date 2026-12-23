@@ -63,9 +63,7 @@ pub enum Event {
     /// The voice channel the user is in, whenever anything in it changes.
     Voice(Option<Box<voice::Room>>),
     /// Connecting to the voice chat app ended, with what went wrong.
-    Linked(Option<String>),
-    /// It would not have the built-in app.
-    Refused,
+    Linked(Option<voice::Trouble>),
     Notice(Box<notices::Notice>),
     /// Master volume or output device changed.
     Volume,
