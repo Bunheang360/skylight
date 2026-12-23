@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--disconnect") {
-        if connect::connected() {
+        if connect::present() {
             let _ = connect::set(false);
         }
         sources::voice::forget();
@@ -33,11 +33,11 @@ fn main() -> Result<()> {
     if !connect::complete() {
         // Opened inside the zip, which unpacks this one file only.
         let text = w!("Please unpack the whole zip first, then open Install in the unpacked folder.");
-        unsafe { MessageBoxW(None, text, w!("Dynamic Islet"), MB_ICONINFORMATION) };
+        unsafe { MessageBoxW(None, text, w!("Skylight"), MB_ICONINFORMATION) };
         return Ok(());
     }
     unsafe {
-        let _single = CreateMutexW(None, true, w!("DynamicIsletSingleInstance"))?;
+        let _single = CreateMutexW(None, true, w!("SkylightSingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // After a restart the old process may still be on its way out.
             let again = std::env::args().any(|a| a == app::AGAIN);
@@ -51,5 +51,6 @@ fn main() -> Result<()> {
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
     }
+    config::adopt();
     app::run()
 }

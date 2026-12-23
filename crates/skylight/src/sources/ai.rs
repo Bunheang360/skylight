@@ -193,7 +193,7 @@ fn pipe(first: bool) -> Option<HANDLE> {
             bInheritHandle: false.into(),
         };
         let pipe = CreateNamedPipeW(
-            w!(r"\\.\pipe\dynamic-islet"),
+            w!(r"\\.\pipe\skylight"),
             if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX },
             PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             32, 256, 4096, 0, Some(&access),

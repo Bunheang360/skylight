@@ -36,6 +36,9 @@ const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const BLUE: (f32, f32, f32) = (0.04, 0.52, 1.0);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
+/// The colour of the logo.
+const SKY: Rgb = (0.25, 0.64, 1.0);
+
 type Rgb = (f32, f32, f32);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
@@ -105,7 +108,7 @@ impl Settings {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: proc,
                 hInstance: instance,
-                lpszClassName: w!("IsletSettings"),
+                lpszClassName: w!("SkylightSettings"),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hIcon: LoadIconW(Some(instance), windows::core::PCWSTR(1 as _)).unwrap_or_default(),
                 ..Default::default()
@@ -117,7 +120,7 @@ impl Settings {
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let window = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP, w!("IsletSettings"), w!("Dynamic Islet settings"), kind,
+                WS_EX_NOREDIRECTIONBITMAP, w!("SkylightSettings"), w!("Skylight settings"), kind,
                 // Lower than the middle, so the island stays in view.
                 (sw - w) / 2, ((sh - h) * 2 / 3).max(0), w, h, None, None, Some(instance), None,
             )?;
@@ -302,7 +305,9 @@ impl Settings {
 
     fn draw_tabs(&self, c: &Canvas) -> Result<()> {
         c.card((0.0, 0.0, SIDE, SIZE.1), 0.0, &c.color((0.085, 0.085, 0.095), 1.0)?);
-        c.text.draw(c.dc, "Dynamic Islet", style(15.0, 680.0, Align::Left), (20.0, 20.0, SIDE - 30.0, 26.0), &c.white(0.9)?)?;
+        c.card((18.0, 20.0, 25.0, 25.0), 6.5, &c.color(SKY, 1.0)?);
+        icon(c, &icons::LOGO, (30.5, 32.5), 18.0, 1.0)?;
+        c.text.draw(c.dc, "Skylight", style(16.0, 680.0, Align::Left), (52.0, 19.0, SIDE - 62.0, 27.0), &c.white(0.95)?)?;
         for (i, (page, name, glyph, tint)) in TABS.iter().enumerate() {
             let y = TABS_Y + i as f32 * TAB;
             let over = self.at.is_some_and(|(x, at)| x < SIDE && (y..y + TAB).contains(&at));

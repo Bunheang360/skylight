@@ -18,4 +18,4 @@ if ($Add -and -not $there) {
 $reg.SetValue('Path', $new, $kind)
 $reg.Close()
 # Clearing a variable that does not exist tells open programs about the change.
-[Environment]::SetEnvironmentVariable('DynamicIsletNone', $null, 'User')
+[Environment]::SetEnvironmentVariable('SkylightNone', $null, 'User')

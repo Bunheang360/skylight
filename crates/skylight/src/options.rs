@@ -227,7 +227,7 @@ impl App {
                     at: FONTS.iter().position(|f| f.1 == c.font.as_deref()), what: Which::Font,
                 });
                 items.push(Item::Head(""));
-                items.push(Item::Row(Row::new("Quit Dynamic Islet", End::Nothing, Pick::Quit)));
+                items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
             _ => items.extend(self.rows(page, trouble).into_iter().map(Item::Row)),
         }

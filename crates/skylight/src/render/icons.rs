@@ -15,6 +15,12 @@ pub struct Icon {
     pen: (f32, f32),
 }
 
+/// The app's own mark: two window panes with a line of light between them.
+pub const LOGO: Icon = Icon {
+    fill: "M21.5 2.5 L21.5 6.375 C21.5 8.86 19.485 10.875 17 10.875 L2.5 10.875 C2.5 6.249 6.529 2.5 11.5 2.5 Z \
+           M2.5 21.5 L2.5 17.625 C2.5 15.14 4.515 13.125 7 13.125 L21.5 13.125 C21.5 17.751 17.471 21.5 12.5 21.5 Z",
+    line: "", pen: (0.0, 0.0),
+};
 pub const PLAY: Icon = Icon { fill: "M7.5 5 L19 12 L7.5 19 Z", line: "", pen: (2.6, 0.0) };
 pub const PAUSE: Icon = Icon {
     fill: "M7.2 5.2 L8.8 5.2 L8.8 18.8 L7.2 18.8 Z M15.2 5.2 L16.8 5.2 L16.8 18.8 L15.2 18.8 Z",
@@ -49,13 +55,13 @@ pub const NOTE: Icon = Icon {
            M18.6 15.4 C18.6 18 14 18.4 14 15.8 C14 13.6 18.6 13 18.6 15.4 Z",
     line: "M9.4 17.4 L9.4 6.4 L18.6 4.4 L18.6 15.4", pen: (0.8, 1.8),
 };
-/// Three sliders, for the sound list.
 /// Settings.
 pub const GEAR: Icon = Icon {
     fill: "", pen: (0.0, 3.0),
     line: "M17.3 12 C17.3 14.93 14.93 17.3 12 17.3 C9.07 17.3 6.7 14.93 6.7 12 C6.7 9.07 9.07 6.7 12 6.7 C14.93 6.7 17.3 9.07 17.3 12 Z \
            M18 12 L19.7 12 M16.24 16.24 L17.44 17.44 M12 18 L12 19.7 M7.76 16.24 L6.56 17.44 M6 12 L4.3 12 M7.76 7.76 L6.56 6.56 M12 6 L12 4.3 M16.24 7.76 L17.44 6.56",
 };
+/// Three sliders, for the sound list.
 pub const MIXER: Icon = Icon {
     fill: "M8.2 5.2 L8.2 7.8 L9 7.8 L9 5.2 Z M15 10.7 L15 13.3 L15.8 13.3 L15.8 10.7 Z M10.2 16.2 L10.2 18.8 L11 18.8 L11 16.2 Z",
     line: "M4 6.5 L20 6.5 M4 12 L20 12 M4 17.5 L20 17.5", pen: (2.6, 1.7),

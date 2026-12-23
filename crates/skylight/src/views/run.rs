@@ -1,4 +1,4 @@
-//! Builds and tests started with the `islet` command.
+//! Builds and tests started with the `sky` command.
 
 use super::parts::tinted;
 use super::tick::Tick;

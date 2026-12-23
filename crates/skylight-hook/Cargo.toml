@@ -1,5 +1,5 @@
 [package]
-name = "island-hook"
+name = "skylight-hook"
 version.workspace = true
 edition.workspace = true
 

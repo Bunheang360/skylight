@@ -3,7 +3,7 @@
 //! file in question; never prompts) and passes that on through a named pipe. Exits at once when the island is not running.
 
 use serde_json::{json, Value};
-use island_hook::{ancestors, open, send};
+use skylight_hook::{ancestors, open, send};
 use std::io::Read;
 
 fn main() {

@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-const PIPE: &str = r"\\.\pipe\dynamic-islet";
+const PIPE: &str = r"\\.\pipe\skylight";
 
 /// Delivers one line to the island, if it is running.
 pub fn send(message: &str) {

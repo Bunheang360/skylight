@@ -1,6 +1,6 @@
-//! `islet cargo test` runs a command as usual and shows it on the island.
+//! `sky cargo test` runs a command as usual and shows it on the island.
 
-use island_hook::{ancestors, send};
+use skylight_hook::{ancestors, send};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,12 +10,12 @@ use std::time::Instant;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let Some(program) = args.next() else {
-        eprintln!("Usage: islet <command> [arguments]\nRuns the command and shows its progress on the island.");
+        eprintln!("Usage: sky <command> [arguments]\nRuns the command and shows its progress on the island.");
         exit(2);
     };
     let args: Vec<OsString> = args.collect();
     let Some(path) = find(&program) else {
-        eprintln!("islet: '{}' was not found", program.to_string_lossy());
+        eprintln!("sky: '{}' was not found", program.to_string_lossy());
         exit(127);
     };
     // Ctrl+C is for the command. This program stays to report the end.
@@ -34,7 +34,7 @@ fn main() {
     let mut child = match Command::new(&path).args(&args).spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("islet: could not start '{}': {e}", program.to_string_lossy());
+            eprintln!("sky: could not start '{}': {e}", program.to_string_lossy());
             exit(126);
         }
     };

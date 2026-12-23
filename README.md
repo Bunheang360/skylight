@@ -1,4 +1,6 @@
-# Dynamic Islet
+<img src="crates/skylight/assets/logo.svg" alt="" width="88">
+
+# Skylight
 
 A lightweight, native island for the top of your Windows 11 desktop.
 
@@ -11,6 +13,9 @@ notifications from the apps you pick. Uses about 10 to 15 MB of memory.
 Download the zip from the latest release, unpack all of it, and double-click `Install`
 in the unpacked folder. Do the same with a newer zip to update. Windows may warn you,
 because the programs are not signed.
+
+Skylight was called Dynamic Islet before. Installing it replaces that version and keeps your
+settings. The command for builds and tests is now `sky`.
 
 The island then opens when you sign in. Turn that off in its settings, under General, or
 install with `install.ps1 -NoStartup`. If you build it yourself, the scripts are in `packaging`.
@@ -91,9 +96,9 @@ player, however many tabs are playing.
 
 ## Builds and tests
 
-Put `islet` in front of a command:
+Put `sky` in front of a command:
 
-    islet cargo test
+    sky cargo test
 
 It runs as usual, with the same output and exit code, and the island shows when it
 passes or fails. Only the program and one plain word after it are shown, since
@@ -161,4 +166,4 @@ browser are not sent unless you made the browser your favourite player.
 Needs Rust (MSVC toolchain) and the Windows 11 SDK.
 
     cargo build --release --workspace
-    target\release\island.exe
+    target\release\skylight.exe

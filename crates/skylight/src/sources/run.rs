@@ -1,10 +1,10 @@
-//! A build or test started through the `islet` command.
+//! A build or test started through the `sky` command.
 
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
-    /// Process id of the `islet` command itself.
+    /// Process id of the `sky` command itself.
     pub id: u32,
     pub name: String,
     pub folder: String,

@@ -6,7 +6,7 @@ use windows::Win32::System::Registry::*;
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Where Windows keeps what the user switched off in its own list.
 const LIST: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
-const NAME: PCWSTR = w!("DynamicIslet");
+const NAME: PCWSTR = w!("Skylight");
 
 pub fn enabled() -> bool {
     let entry = unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, NAME, RRF_RT_REG_SZ, None, None, None).is_ok() };

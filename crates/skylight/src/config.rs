@@ -1,7 +1,7 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
 use crate::theme::{hex, unhex, Back, Theme};
-use std::{fs, path::PathBuf};
+use std::{fs, path::{Path, PathBuf}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -96,6 +96,24 @@ pub struct Config {
     pub notify: Vec<String>,
 }
 
+/// Moves the settings over from when the app was called Dynamic Islet.
+pub fn adopt() {
+    let path = Config::path();
+    let new = path.parent().unwrap();
+    let _ = take_over(&new.with_file_name("Dynamic Islet"), new);
+}
+
+fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
+    if new.exists() || !old.is_dir() {
+        return Ok(());
+    }
+    fs::rename(old, new)?;
+    // The background picture is kept in the same folder.
+    let file = new.join("settings.txt");
+    let text = fs::read_to_string(&file)?;
+    fs::write(file, text.replace(&*old.to_string_lossy(), &new.to_string_lossy()))
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self { theme: Theme::default(), notch: false, fullscreen: false, hide: Hide::Apps, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
@@ -106,7 +124,7 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> PathBuf {
-        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Dynamic Islet").join("settings.txt")
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Skylight").join("settings.txt")
     }
 
     pub fn load() -> Self {
@@ -207,7 +225,7 @@ impl Config {
         let yes = |b| if b { "yes" } else { "no" };
         let t = &self.theme;
         let looks = format!(
-            "# Dynamic Islet settings. The settings window changes all of these.\n\
+            "# Skylight settings. The settings window changes all of these.\n\
              # Restart the app after editing them here.\n\
              # solid, glass or picture, and its colour.\n\
              theme = {}\n\
@@ -373,6 +391,25 @@ mod tests {
     fn a_file_from_an_older_version_keeps_the_old_look() {
         let c = Config::parse("wide = no\nlyrics = no");
         assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), false, false));
+    }
+
+    #[test]
+    fn settings_move_over_from_the_old_name_once() {
+        let base = std::env::temp_dir().join(format!("skylight-test-move-{}", std::process::id()));
+        let (old, new) = (base.join("Dynamic Islet"), base.join("Skylight"));
+        let settings = |at: &Path| format!("notch = yes\ntheme_picture = {}\n", at.join("backgrounds").join("a.png").display());
+        fs::create_dir_all(old.join("backgrounds")).unwrap();
+        fs::write(old.join("backgrounds").join("a.png"), "picture").unwrap();
+        fs::write(old.join("settings.txt"), settings(&old)).unwrap();
+        take_over(&old, &new).unwrap();
+        assert!(!old.exists() && new.join("backgrounds").join("a.png").exists());
+        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        // Never over settings that are already there.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.txt"), "notch = no").unwrap();
+        take_over(&old, &new).unwrap();
+        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -4,7 +4,9 @@ use crate::sources::ai::{home, HOOKED};
 use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
-const MARK: &str = "island-hook";
+const MARK: &str = "skylight-hook";
+/// The same from when the app was called Dynamic Islet.
+const OLD: &str = "island-hook";
 const EVENTS: [&str; 9] = [
     "SessionStart", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure",
     "Interrupt", "SessionEnd",
@@ -21,6 +23,11 @@ pub fn available() -> bool {
 
 pub fn connected() -> bool {
     fs::read_to_string(settings()).is_ok_and(|s| s.contains(MARK))
+}
+
+/// Whether anything of ours is there, under the old name too.
+pub fn present() -> bool {
+    fs::read_to_string(settings()).is_ok_and(|s| s.contains(MARK) || s.contains(OLD))
 }
 
 pub fn set(on: bool) -> io::Result<()> {
@@ -43,17 +50,17 @@ fn write(path: &Path, exe: Option<&str>) -> io::Result<()> {
     if let Some(exe) = exe {
         add(&mut all, exe)?;
         if path.exists() {
-            fs::write(path.with_extension("json.before-islet"), &text)?;
+            fs::write(path.with_extension("json.before-skylight"), &text)?;
         }
     }
-    let new = path.with_extension("json.islet-new");
+    let new = path.with_extension("json.skylight-new");
     fs::write(&new, serde_json::to_string_pretty(&all)? + "\n")?;
     fs::rename(new, path)
 }
 
 /// Where the hook program comes from: the folder this program is in.
 fn source() -> io::Result<PathBuf> {
-    Ok(std::env::current_exe()?.with_file_name("island-hook.exe"))
+    Ok(std::env::current_exe()?.with_file_name("skylight-hook.exe"))
 }
 
 /// False when the hook program is missing, so this is not a whole copy.
@@ -63,9 +70,9 @@ pub fn complete() -> bool {
 
 /// Copies the hook program somewhere stable and returns its path.
 fn place() -> io::Result<String> {
-    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("DynamicIslet");
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight");
     fs::create_dir_all(&base)?;
-    let to = base.join("island-hook.exe");
+    let to = base.join("skylight-hook.exe");
     let from = source()?;
     // Copying fails while the program runs, so leave an equal one alone.
     if fs::read(&from)? != fs::read(&to).unwrap_or_default() {
@@ -95,7 +102,7 @@ fn add(all: &mut Map<String, Value>, exe: &str) -> io::Result<()> {
 }
 
 fn remove(all: &mut Map<String, Value>) {
-    let ours = |v: &Value| v["command"].as_str().is_some_and(|c| c.contains(MARK));
+    let ours = |v: &Value| v["command"].as_str().is_some_and(|c| c.contains(MARK) || c.contains(OLD));
     if let Some(hooks) = all.get_mut("hooks").and_then(Value::as_object_mut) {
         let before = hooks.len();
         hooks.retain(|_, list| {
@@ -129,7 +136,7 @@ mod tests {
             "statusLine": { "type": "command", "command": "my-line" }
         }));
         let mut all = mine.clone();
-        add(&mut all, "C:/x/island-hook.exe").unwrap();
+        add(&mut all, "C:/x/skylight-hook.exe").unwrap();
         assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(all["statusLine"]["command"], "my-line");
         remove(&mut all);
@@ -138,25 +145,37 @@ mod tests {
 
     #[test]
     fn file_round_trip_keeps_a_copy_and_refuses_broken_files() {
-        let dir = std::env::temp_dir().join(format!("islet-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("skylight-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.json");
         let mine = "{\n  \"theme\": \"dark\"\n}\n";
         fs::write(&file, mine).unwrap();
-        write(&file, Some("C:/x/island-hook.exe")).unwrap();
+        write(&file, Some("C:/x/skylight-hook.exe")).unwrap();
         assert!(fs::read_to_string(&file).unwrap().contains(MARK));
-        assert_eq!(fs::read_to_string(dir.join("settings.json.before-islet")).unwrap(), mine);
+        assert_eq!(fs::read_to_string(dir.join("settings.json.before-skylight")).unwrap(), mine);
         write(&file, None).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), mine);
         for odd in ["", "\u{feff}{}"] {
             fs::write(&file, odd).unwrap();
-            write(&file, Some("C:/x/island-hook.exe")).unwrap();
+            write(&file, Some("C:/x/skylight-hook.exe")).unwrap();
             assert!(fs::read_to_string(&file).unwrap().contains(MARK));
         }
         fs::write(&file, "{ // not plain json").unwrap();
-        assert!(write(&file, Some("x/island-hook.exe")).is_err());
+        assert!(write(&file, Some("x/skylight-hook.exe")).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ // not plain json");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn entries_from_the_old_name_are_replaced() {
+        let mine = object(json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "my-own" }] }] } }));
+        let (mut old, mut new) = (mine.clone(), mine.clone());
+        add(&mut old, "C:/x/island-hook.exe").unwrap();
+        add(&mut new, "C:/y/skylight-hook.exe").unwrap();
+        remove(&mut old);
+        assert_eq!(old, mine);
+        add(&mut old, "C:/y/skylight-hook.exe").unwrap();
+        assert_eq!(old, new);
     }
 
     #[test]
@@ -164,7 +183,7 @@ mod tests {
         let mut all = Map::new();
         for _ in 0..2 {
             remove(&mut all);
-            add(&mut all, "C:/x/island-hook.exe").unwrap();
+            add(&mut all, "C:/x/skylight-hook.exe").unwrap();
         }
         assert_eq!(all["hooks"].as_object().unwrap().len(), EVENTS.len());
         assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 1);
