@@ -1,0 +1,141 @@
+# Skylight on macOS
+
+[← Back to the README](../README.md) · [Windows](windows.md) · [Linux](linux.md) · [User guide](guide.md)
+
+- [What it needs](#what-it-needs)
+- [Install](#install)
+- [Permissions](#permissions)
+- [Update](#update)
+- [Open at login](#open-at-login)
+- [Remove](#remove)
+- [What is different](#what-is-different)
+- [On a Mac with a notch](#on-a-mac-with-a-notch)
+- [Where things are](#where-things-are)
+- [Problems](#problems)
+- [Build it yourself](#build-it-yourself)
+
+## What it needs
+
+macOS 13 or later, on Apple silicon or Intel. The level bars of what is playing need macOS 14.2 or later.
+
+## Install
+
+1. Download [skylight-macos.dmg](https://github.com/COPPSARY/skylight/releases/latest/download/skylight-macos.dmg) and open it.
+2. Drag Skylight onto Applications, and open it there.
+3. Apple has not checked the app, so macOS stops it the first time. Open **System Settings**, then
+   **Privacy & Security**, and click **Open Anyway**. The button is there for
+   [about an hour](https://support.apple.com/guide/mac-help/mh40616/mac) after you tried to open the app.
+
+To check the download, compare what `shasum -a 256 skylight-macos.dmg` prints with
+[SHA256SUMS.txt](https://github.com/COPPSARY/skylight/releases/latest/download/SHA256SUMS.txt).
+
+To use `sky` in a terminal, add `/Applications/Skylight.app/Contents/MacOS` to your `PATH`.
+
+## Permissions
+
+macOS asks before the app may see Bluetooth devices, and may ask before it listens to what is
+playing to draw the level bars. Saying no only turns that part off.
+
+## Update
+
+Quit Skylight, then install the newer version the same way and let it replace the old one. Your settings stay.
+
+## Open at login
+
+It does, unless you turn off **Start at login** in the settings, under **General**.
+
+## Remove
+
+1. Run this, which takes its entries out of the AI tools' settings and turns off starting at login:
+
+   ```sh
+   /Applications/Skylight.app/Contents/MacOS/skylight --disconnect
+   ```
+
+2. Quit it with a right-click on the island.
+3. Delete the app, and `~/Library/Application Support/Skylight`.
+
+## What is different
+
+It is built from the same code, and looks and works the same as on Windows, apart from this:
+
+| | On macOS |
+|---|---|
+| Where it sits | On a Mac with a notch: below the menu bar in Island style, hanging from the camera in Notch style. At the top edge otherwise |
+| Auto hide | Off at first, as app windows are nearly always under it |
+| Shortcuts | Control+Option+I, M and P |
+| Settings | Click the gear, or open the app again from Finder or Spotlight |
+| Notifications from other apps | Not available. macOS does not let an app read them |
+| Volume for each app | Not available. The main volume and the output can be changed |
+| Players | The one macOS names as "now playing", not a list of all of them |
+| Mute in a call | Mutes the microphone for every app |
+| Glass | Uses the system's blur, so the blur and colour strength sliders do not change it |
+| Hide from screenshots | Newer screen recorders may show the island anyway |
+| Memory | A click opens Activity Monitor |
+| Voice chat sign-in | Kept in your keychain |
+| Its own memory use | About 10 to 20 MB, and 4 MB more while there is a song to show |
+
+Apple offers no public way to read what another app is playing. Skylight reads it through a
+private system interface, with a small library run by `/usr/bin/perl`. A future macOS may
+close this, and the music card would then stay empty.
+
+To save memory, that reader runs only while something is playing sound or there is a song to
+show.
+
+## On a Mac with a notch
+
+Choose **Settings → Island → Style → Notch** and Skylight hangs from the camera housing, with the
+same cards as on Windows. At rest only the camera shows. **Notch layout** says where the closed
+bar goes:
+
+- **Below** (the default): the same bar as on Windows, moved down to sit under the camera.
+- **Split:** music on the left of the camera and AI usage on the right, in the menu bar row,
+  both sides the same length. It opens into one card with the player on the left and the AI
+  tools on the right, and never gets narrower than the bar. A question from a tool, or news
+  from one, takes the whole card. **Split bar** says how long the closed bar is:
+  - **Short** (the default): the small pill spread round the camera, with the artwork and level
+    bars on one side and the mark of one AI tool, with how much it has used, on the other.
+  - **Long:** the song's name, and each AI tool by name.
+
+So that it reads as one with the camera, the island is black there whatever theme is chosen:
+all over while closed, and at the top while open, fading into the theme below.
+
+The black body reaches the top of the screen, so where a bar or card is wider than the camera
+it covers that part of the menu bar while it shows. Split covers more of that row, and Long
+more than Short, so it can hide the ends of long menus and some status icons.
+
+With the **Island** style, or on a screen without a notch, none of this applies.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| The app, with `sky` inside | `/Applications/Skylight.app` |
+| Settings | `~/Library/Application Support/Skylight/settings.txt` |
+
+## Problems
+
+| What you see | What to do |
+|---|---|
+| macOS will not open it | Use **Open Anyway**, as under [Install](#install). A Mac managed by a company or school may not offer it |
+| **Open Anyway** is gone | Try to open the app again, then look once more |
+| The level bars do not move | They need macOS 14.2 or later, and the permission to listen to what is playing |
+| The music card stays empty | See [What is different](#what-is-different): it relies on a private interface of macOS |
+| It covers menus or status icons | Choose **Below** for **Notch layout**, or **Short** for **Split bar** |
+| Nothing moves | **Reduce motion** is on in macOS. Set **Animations** to **On**, under **Island** |
+
+Something else? [Open an issue](https://github.com/COPPSARY/skylight/issues/new/choose).
+
+## Build it yourself
+
+You need Rust and the Xcode command line tools (`xcode-select --install`). Build the app, then move
+`dist/Skylight.app` to Applications and open it:
+
+```sh
+packaging/macos/package.sh
+```
+
+`package.sh universal` builds for both Apple silicon and Intel, after
+`rustup target add x86_64-apple-darwin aarch64-apple-darwin`. The app is signed for the Mac that
+built it. To give it to others, set `SIGN` to a Developer ID identity and have Apple notarize the
+result. More in [Building](building.md).
