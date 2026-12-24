@@ -479,17 +479,30 @@ impl App {
         if let Some(left) = todo.map(Todo::left).filter(|left| *left > 0) {
             parts.push(Part::Tasks(left));
         }
+        let mut sizes = vec![];
+        for part in &parts {
+            sizes.push(extras::wide(&self.ui, part)?);
+        }
         // Split round a camera, some go to its other side.
         let mut right = vec![];
         if self.split() {
-            let mut sizes = vec![];
-            for part in &parts {
-                sizes.push(extras::wide(&self.ui, part)?);
-            }
             right = parts.split_off(extras::halve(&sizes));
+        } else {
+            parts.truncate(extras::fit(&sizes, self.room()));
         }
         self.extras.set(&self.ui, parts)?;
         self.extras_right.set(&self.ui, right)
+    }
+
+    /// What music, AI and a bubble leave free on a bar that is not split.
+    fn room(&mut self) -> f32 {
+        let view = self.state.view();
+        let (music, ai) = self.parts(view);
+        let bubble = if let View::Bar { bubble, .. } = view { bubble } else { None };
+        // What opens is as wide as the bar, with the gear where a bubble is. The
+        // bar is in the middle, so what is at one end counts for both.
+        let ball = bubble.and_then(|k| self.views.get(k)).map_or(PILL, |a| a.ball());
+        CANVAS.0 - music - ai - (GAP + ball + GAP) * 2.0
     }
 
     /// Whether `x`, from the left end of the closed bar, is on the tasks count.

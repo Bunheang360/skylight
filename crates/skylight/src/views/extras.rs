@@ -60,6 +60,11 @@ pub fn halve(sizes: &[f32]) -> usize {
     (0..=sizes.len()).rev().min_by(|a, b| long(*a).total_cmp(&long(*b))).unwrap_or(0)
 }
 
+/// How many of the parts, from the first, fit in this much room.
+pub fn fit(sizes: &[f32], room: f32) -> usize {
+    (0..=sizes.len()).rev().find(|n| span(&sizes[..*n]) <= room).unwrap_or(0)
+}
+
 pub struct Extras {
     layer: Layer,
     parts: Vec<Part>,
@@ -179,6 +184,15 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_does_not_fit_is_left_out_from_the_end() {
+        let sizes = [18.0, 48.0, 56.0, 66.0, 28.0];
+        assert_eq!(fit(&sizes, span(&sizes)), 5);
+        assert_eq!(fit(&sizes, span(&sizes) - 1.0), 4);
+        assert_eq!(fit(&sizes, span(&sizes[..2])), 2);
+        assert_eq!((fit(&sizes, 10.0), fit(&sizes, -50.0), fit(&[], -50.0)), (0, 0, 0));
+    }
 
     #[test]
     fn round_a_camera_the_two_sides_come_out_as_even_as_they_can() {
