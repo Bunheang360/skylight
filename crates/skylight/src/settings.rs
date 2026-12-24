@@ -6,6 +6,7 @@ use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::sources::picture;
 use crate::theme::{from_hsv, rgb, to_hsv, Back, Corner, Kit, Theme, LIGHT, PRESETS};
+use crate::tree;
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
@@ -641,6 +642,9 @@ impl Settings {
                 if let Some((pixels, side)) = sample {
                     return ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 9.0);
                 }
+                if p.tree {
+                    return winter(c, (x, top));
+                }
                 for (i, wall) in WALL.iter().enumerate() {
                     let w = TILE.0 / 3.2;
                     c.disc((x + i as f32 * TILE.0 / 4.0, top + if i % 2 == 0 { 14.0 } else { 46.0 }), w, &c.color(*wall, 0.75)?);
@@ -663,12 +667,8 @@ impl Settings {
                     c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.white(0.5)?);
                 }
             }
-            if p.snow {
-                c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.color(rgb(p.line), 0.8)?);
-                for (i, side) in [1.0, 1.6, 1.2, 1.8, 1.1, 1.5, 1.0].into_iter().enumerate() {
-                    let at = (body.0 + 12.0 + i as f32 * (body.2 - 24.0) / 6.0, body.1 + 6.0 + (i * 5 % 8) as f32 * 2.1);
-                    c.disc(at, side, &c.white(0.9)?);
-                }
+            if p.tree {
+                snowed_in(c, (x, top), body, rgb(p.line))?;
             }
             if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
@@ -681,6 +681,55 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// What is behind the sample of the Christmas theme: hills at night.
+fn winter(c: &Canvas, (x, top): (f32, f32)) -> Result<()> {
+    let middle = (x + TILE.0 / 2.0, top + 34.0);
+    c.card((x + 1.0, top + 1.0, TILE.0 - 2.0, TILE.1 - 26.0), 9.0, &c.color((0.09, 0.15, 0.33), 1.0)?);
+    tinted(c, &icons::HILL_BACK, middle, TILE.0, (0.45, 0.57, 0.8), 1.0)?;
+    for (across, down, side) in [(8.0, 22.0, 1.0), (30.0, 14.5, 0.8), (52.0, 16.0, 1.1), (74.0, 14.0, 0.8), (91.0, 24.0, 1.1), (6.0, 38.0, 0.8), (92.0, 41.0, 0.9)] {
+        c.disc((x + across, top + down), side, &c.white(0.85)?);
+    }
+    // A string of lights in two bows.
+    let half = TILE.0 / 2.0;
+    let string = |i: usize| {
+        let bow = (i % 12) as f32 / 12.0;
+        (x + i as f32 / 12.0 * half, top + 2.5 + 20.0 * bow * (1.0 - bow))
+    };
+    let wire = c.color((0.05, 0.3, 0.17), 1.0)?;
+    for i in 0..24 {
+        c.line(string(i), string(i + 1), 1.0, &wire)?;
+    }
+    for (n, i) in [2, 4, 6, 8, 10, 14, 16, 18, 20, 22].into_iter().enumerate() {
+        let (at, ink) = (string(i), tree::INKS[n % tree::INKS.len()]);
+        c.disc((at.0, at.1 + 1.6), 3.4, &c.color(ink, 0.22)?);
+        c.disc((at.0, at.1 + 1.6), 1.7, &c.color(ink, 1.0)?);
+    }
+    Ok(())
+}
+
+/// Snow in that sample's island, and trees in front of it.
+fn snowed_in(c: &Canvas, (x, top): (f32, f32), body: (f32, f32, f32, f32), line: Rgb) -> Result<()> {
+    let snow = c.color((0.95, 0.97, 1.0), 1.0)?;
+    c.within((body.0, body.1 + body.3 - 5.0, body.2, 5.0), |c| {
+        c.pill(body, &snow);
+        Ok(())
+    })?;
+    c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.color(line, 1.0)?);
+    for (across, down, side) in [(15.0, 9.0, 1.1), (25.0, 16.0, 0.9), (34.0, 7.0, 1.3), (43.0, 14.0, 1.0), (52.0, 8.0, 0.9), (60.0, 15.0, 1.2)] {
+        c.disc((body.0 + across, body.1 + down), side, &c.white(0.9)?);
+    }
+    tinted(c, &icons::HILL, (x + TILE.0 / 2.0, top + 34.0), TILE.0, (0.95, 0.97, 1.0), 1.0)?;
+    tree::plant(c, (x + TILE.0 - 30.0, top + 63.0), 18.0, false)?;
+    tree::plant(c, (x + TILE.0 - 16.0, top + 62.0), 26.0, false)?;
+    let (ground, size) = ((x + 19.0, top + 63.0), 37.0);
+    tree::plant(c, ground, size, true)?;
+    for (i, at) in [(12.6, 7.0), (10.2, 9.3), (14.6, 13.6), (9.2, 13.2), (7.2, 18.4), (12.0, 17.6), (16.6, 18.4)].into_iter().enumerate() {
+        let on = (ground.0 + (at.0 - 12.0) * size / 24.0, ground.1 + (at.1 - 24.0) * size / 24.0);
+        c.disc(on, 1.2, &c.color(tree::INKS[(i + 1) % tree::INKS.len()], 1.0)?);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,7 +2,8 @@
 
 use crate::island::pull::Bend;
 use crate::render::{blur, path};
-use crate::snow::{Snow, DEEP};
+use crate::snow::Snow;
+use crate::tree::Tree;
 use crate::theme::{rgb, Back, Corner, Theme};
 use crate::ui::Ui;
 use crate::views::parts::color;
@@ -99,9 +100,8 @@ struct Paint {
     camera: Option<f32>,
     black: Vec<SpriteVisual>,
     lines: Vec<ShapeVisual>,
-    /// And the size and state it falls for.
     snow: Option<Snow>,
-    falls: Option<((f32, f32), bool)>,
+    tree: Option<Tree>,
 }
 
 /// Size of a corner. In a low body it is half the height.
@@ -223,11 +223,20 @@ impl Shape {
     }
 
     /// Springs back from a pull. `speed` is what it had, in DIPs a second.
-    pub fn relax(&self, ui: &Ui, speed: f32) -> Result<()> {
+    pub fn relax(&mut self, ui: &Ui, speed: f32) -> Result<()> {
+        // A gentle push only stirs up the snow.
+        if speed.abs() > 60.0 {
+            self.jolt(ui, speed / 900.0, 0.35 + speed.abs() / 1500.0)?;
+        }
         ui.spring_on(&self.root, "Offset.X", 0.0, speed * ui.scale)?;
         ui.spring(&self.place, "wide", 0.0)?;
         ui.spring(&self.place, "tall", 0.0)?;
         ui.ease(&self.haze.Properties()?, blur::AMOUNT, 0.0, 240)
+    }
+
+    /// Shakes the snow, if there is any.
+    fn jolt(&mut self, ui: &Ui, push: f32, force: f32) -> Result<()> {
+        self.snow().map_or(Ok(()), |s| s.shake(ui, push, force))
     }
 
     /// Leans to the side, for a pointer that only hovers.
@@ -236,10 +245,12 @@ impl Shape {
     }
 
     /// Brings the next view in from the right, or from the left with -1.
-    pub fn enter(&self, ui: &Ui, way: f32) -> Result<()> {
+    pub fn enter(&mut self, ui: &Ui, way: f32) -> Result<()> {
         if !ui.motion {
             return Ok(());
         }
+        // The snow goes along with the cards.
+        self.jolt(ui, -way, 1.0)?;
         self.content.StopAnimation(&"Offset.X".into())?;
         self.content.SetOffset(Vector3 { x: way * 54.0 * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
         ui.spring(&self.content, "Offset.X", 0.0)
@@ -302,11 +313,12 @@ impl Shape {
         };
         // The brush stays the same when its picture changes.
         let same = self.paint.as_ref().is_some_and(|p| {
-            (p.back, p.notch, p.corner, p.camera, p.snow.is_some()) == (back, notch, self.corner, self.camera, theme.snow)
+            (p.back, p.notch, p.corner, p.camera, p.snow.is_some(), p.tree.is_some())
+                == (back, notch, self.corner, self.camera, theme.snow, theme.tree)
         });
         if !same {
             self.skin.Children()?.RemoveAll()?;
-            let paint = self.build(ui, back, notch, theme.snow, under)?;
+            let paint = self.build(ui, back, notch, theme, under)?;
             paint.seal(ui, self.sealed, None)?;
             self.paint = Some(paint);
             self.fall(ui)?;
@@ -317,16 +329,17 @@ impl Shape {
         }
     }
 
-    /// Starts the snow over when the island opens, closes or changes its size.
+    /// Tells the snow and the trees what they are in.
     fn fall(&mut self, ui: &Ui) -> Result<()> {
-        let now = (self.rest, !self.sealed);
-        match &mut self.paint {
-            Some(Paint { snow: Some(snow), falls, .. }) if *falls != Some(now) => {
-                *falls = Some(now);
-                snow.fall(ui, now.0, now.1)
-            }
-            _ => Ok(()),
+        let (size, open) = (self.rest, !self.sealed);
+        if let Some(tree) = self.paint.as_mut().and_then(|p| p.tree.as_mut()) {
+            tree.fit(ui, open)?;
         }
+        self.snow().map_or(Ok(()), |s| s.fit(ui, size, open))
+    }
+
+    fn snow(&mut self) -> Option<&mut Snow> {
+        self.paint.as_mut().and_then(|p| p.snow.as_mut())
     }
 
     /// Changes the style of the corners, for the views as well.
@@ -440,7 +453,7 @@ impl Shape {
         Ok(())
     }
 
-    fn build(&self, ui: &Ui, back: Back, notch: bool, snow: bool, under: Under) -> Result<Paint> {
+    fn build(&self, ui: &Ui, back: Back, notch: bool, theme: &Theme, under: Under) -> Result<Paint> {
         let c = &ui.c;
         let behind = match under {
             Under::Nothing => None,
@@ -454,7 +467,8 @@ impl Shape {
             wire: [stop(0.0)?, stop(1.0)?], strokes: vec![], curves: vec![],
             edge: [stop(0.0)?, stop(1.0)?],
             camera: self.camera, black: vec![], lines: vec![],
-            snow: if snow { Some(Snow::new(ui)?) } else { None }, falls: None,
+            snow: if theme.snow { Some(Snow::new(ui)?) } else { None },
+            tree: if theme.tree { Some(Tree::new(ui)?) } else { None },
         };
         let put = self.skin.Children()?;
         let fill = c.CreateContainerVisual()?;
@@ -604,10 +618,14 @@ impl Shape {
         }
         put.InsertAtTop(&light)?;
         paint.shine.push(light);
+        if let Some(tree) = paint.tree.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &tree.top, "Offset", "Vector3(p.x, 0, 0)")?;
+            self.follow(ui, &tree.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
+            put.InsertAtTop(&tree.root)?;
+        }
         if let Some(snow) = paint.snow.as_ref().filter(|_| part == Part::Body) {
             self.follow(ui, &snow.sky, "Offset", "Vector3(p.x, 0, 0)")?;
-            let (half, deep) = (Snow::half() * ui.scale, DEEP * ui.scale);
-            self.follow(ui, &snow.ground, "Offset", &format!("Vector3(p.x - {half}, b.Size.Y - p.up - {deep}, 0)"))?;
+            self.follow(ui, &snow.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
             put.InsertAtTop(&snow.root)?;
         }
 
