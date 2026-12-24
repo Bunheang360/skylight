@@ -1,8 +1,10 @@
-//! What is on screen behind the island, for glass. It never leaves memory. The island itself must be left out of screenshots while
-//! this runs, or it would see itself.
+//! What is on screen behind the island, for glass. It never leaves memory.
+
+mod below;
 
 use super::{post, Event};
-use std::sync::{Arc, Condvar, Mutex};
+use below::Below;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
@@ -21,6 +23,14 @@ pub struct Shot {
     pub size: (u32, u32),
     /// Pixels on screen it stands for.
     pub real: (u32, u32),
+}
+
+/// Whether the island has to be left out of screenshots while glass is on.
+/// Older versions of Windows can only copy the screen as a whole, where the
+/// island would see itself.
+pub fn hides() -> bool {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    !*CAN.get_or_init(below::possible)
 }
 
 #[derive(Clone)]
@@ -46,7 +56,7 @@ impl Behind {
     fn run(&self) {
         let (lock, wake) = &*self.0;
         let (mut last, mut changed) = (None, Instant::now());
-        let mut area = None;
+        let (mut area, mut below) = (None, None);
         loop {
             let mut want = lock.lock().unwrap();
             if *want == area {
@@ -55,7 +65,17 @@ impl Behind {
             }
             area = *want;
             drop(want);
-            let shot = area.and_then(grab);
+            let shot = match area {
+                Some(area) if hides() => grab(area),
+                Some(area) => match look(&mut below, area) {
+                    None => continue,
+                    shot => shot,
+                },
+                None => {
+                    below = None;
+                    None
+                }
+            };
             if let Some(new) = shot.as_ref().filter(|_| shot != last) {
                 changed = Instant::now();
                 post(Event::Behind(Box::new(new.clone())));
@@ -63,6 +83,23 @@ impl Behind {
             last = shot;
         }
     }
+}
+
+/// Puts part of the screen together from the windows there. None if nothing
+/// changed, or after trouble. Then it starts anew, as with a graphics driver that was replaced.
+fn look(below: &mut Option<Below>, area: RECT) -> Option<Shot> {
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    if below.is_none() {
+        *below = Below::new().ok();
+    }
+    let seen = below.as_mut()?.look(area);
+    if seen.is_err() {
+        *below = None;
+    }
+    Some(shrink(&seen.ok()??, w as usize, h as usize))
 }
 
 /// Copies part of the screen.

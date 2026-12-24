@@ -77,6 +77,10 @@ pub enum Event {
     Memory(Vec<memory::App>),
     /// A picture for the background was chosen, or why that failed.
     Picture(std::result::Result<Box<picture::Picture>, String>),
+    /// The user's icon for the bar was read, as a square and its side.
+    Icon(Option<(Vec<u8>, u32)>),
+    /// One was chosen, and where its copy is, or why that failed.
+    IconChosen(std::result::Result<String, String>),
     /// The screen behind the island changed.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),

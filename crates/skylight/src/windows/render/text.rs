@@ -8,6 +8,8 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 
 const FAMILY: &str = "Islet UI";
+/// Emoji are drawn in colour, as on the other systems.
+const COLOUR: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 
 pub struct Text {
     factory: IDWriteFactory6,
@@ -141,7 +143,7 @@ impl Text {
         brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
         let layout = self.wrapped(text, s, w, h)?;
-        unsafe { dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+        unsafe { dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | COLOUR) };
         Ok(())
     }
 
@@ -166,7 +168,7 @@ impl Text {
         let area = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
         unsafe {
             dc.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            dc.DrawTextLayout(Vector2 { x, y: y - from }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            dc.DrawTextLayout(Vector2 { x, y: y - from }, &layout, brush, COLOUR);
             dc.PopAxisAlignedClip();
         }
         Ok(())
@@ -192,7 +194,7 @@ impl Text {
     ) -> Result<()> {
         let layout = self.layout(text, s, w, h)?;
         unsafe {
-            dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | COLOUR);
         }
         Ok(())
     }

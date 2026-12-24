@@ -74,6 +74,63 @@ pub fn choose(slot: usize) {
     });
 }
 
+/// Pixels on a side of the icon on the bar.
+const ICON: u32 = 64;
+
+/// Reads the icon for the bar in the background and posts it.
+pub fn open_icon(path: String) {
+    std::thread::spawn(move || {
+        os::ready(false);
+        post(Event::Icon(load_icon(Path::new(&path))));
+    });
+}
+
+/// Lets the user choose an icon, keeps a copy and posts where it is.
+pub fn choose_icon() {
+    std::thread::spawn(move || {
+        os::ready(true);
+        let Ok(file) = ask() else { return };
+        let kept = match load_icon(&file) {
+            Some(_) => keep_in(&icons(), &file),
+            None => Err("This picture could not be opened".into()),
+        };
+        post(Event::IconChosen(kept));
+    });
+}
+
+/// Deletes the copy of an icon that is not used any more.
+pub fn forget_icon(path: &str) {
+    if Path::new(path).parent() == Some(&icons()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn icons() -> PathBuf {
+    Config::path().with_file_name("icon")
+}
+
+fn load_icon(path: &Path) -> Option<(Vec<u8>, u32)> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (mut pixels, mut size) = decode(&bytes, ICON).ok()?;
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1).max(1));
+    if long > short {
+        // Read larger, so that the short side still has enough to show.
+        (pixels, size) = decode(&bytes, (ICON * long / short).min(ICON * 16)).ok()?;
+    }
+    Some(crop(&pixels, size))
+}
+
+/// The square in the middle of a picture.
+fn crop(pixels: &[u8], (w, h): (u32, u32)) -> (Vec<u8>, u32) {
+    let side = w.min(h);
+    let (left, top) = ((w - side) / 2, (h - side) / 2);
+    let rows = pixels.chunks_exact((w * 4).max(4) as usize).skip(top as usize).take(side as usize);
+    (rows.flat_map(|row| &row[(left * 4) as usize..((left + side) * 4) as usize]).copied().collect(), side)
+}
+
 /// Where copies of pictures are, by slot. Files with the same name must not
 /// replace each other's.
 fn folder(slot: usize) -> PathBuf {
@@ -88,9 +145,12 @@ fn folder(slot: usize) -> PathBuf {
 
 /// Copies the file beside the settings, so moving the original changes nothing.
 fn keep(file: &Path, slot: usize) -> Result<String, String> {
+    keep_in(&folder(slot), file)
+}
+
+fn keep_in(folder: &Path, file: &Path) -> Result<String, String> {
     let copy = || -> std::io::Result<PathBuf> {
-        let folder = folder(slot);
-        std::fs::create_dir_all(&folder)?;
+        std::fs::create_dir_all(folder)?;
         let to = folder.join(file.file_name().unwrap_or_default());
         if to != file {
             std::fs::copy(file, &to)?;
@@ -128,9 +188,40 @@ fn square(pixels: &[u8], (w, h): (u32, u32), at: (u32, u32)) -> (Vec<u8>, u32) {
     ((y..y + side).flat_map(|y| &pixels[row(y)..row(y) + side as usize * 4]).copied().collect(), side)
 }
 
+/// A piece of sky to show the other themes on, so glass can be told from colour.
+pub fn sky() -> Option<(Vec<u8>, u32)> {
+    let (pixels, size) = decode(include_bytes!("../../assets/sky.jpg"), SIDE).ok()?;
+    Some(square(&pixels, size, (50, 50)))
+}
+
+/// Leaves only a box in the middle of a square piece, `tall` high and with
+/// corners of radius `round`, both in parts of its width.
+pub fn cut((mut pixels, side): (Vec<u8>, u32), tall: f32, round: f32) -> (Vec<u8>, u32) {
+    for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let from_middle = |v: usize| ((v as f32 + 0.5) / side as f32 - 0.5).abs();
+        let x = from_middle(i % side as usize) - 0.5 + round;
+        let y = from_middle(i / side as usize) - tall / 2.0 + round;
+        let out = x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - round;
+        let seen = (0.5 - out * side as f32).clamp(0.0, 1.0);
+        *p = p.map(|v| (v as f32 * seen) as u8);
+    }
+    (pixels, side)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sky_is_cut_to_a_box_with_round_corners() {
+        os::ready(false);
+        let (pixels, side) = cut(sky().unwrap(), 0.7, 0.1);
+        assert_eq!(pixels.len(), (side * side * 4) as usize);
+        let at = |v: f32| (v * side as f32) as usize;
+        let seen = |x: f32, y: f32| pixels[(at(y) * side as usize + at(x)) * 4 + 3];
+        assert_eq!([seen(0.5, 0.5), seen(0.01, 0.5), seen(0.5, 0.17), seen(0.5, 0.83)], [255; 4]);
+        assert_eq!([seen(0.5, 0.1), seen(0.5, 0.9), seen(0.01, 0.16), seen(0.99, 0.84)], [0; 4]);
+    }
 
     #[test]
     fn reads_the_app_icon_and_refuses_text() {
@@ -161,6 +252,13 @@ mod tests {
         assert_eq!(firsts(square(&wide, (4, 2), (0, 0))), (vec![0, 1, 4, 5], 2));
         assert_eq!(firsts(square(&wide, (4, 2), (100, 50))), (vec![2, 3, 6, 7], 2));
         assert_eq!(firsts(square(&wide, (2, 4), (0, 50))), (vec![2, 3, 4, 5], 2));
+    }
+
+    #[test]
+    fn an_icon_is_the_square_in_the_middle() {
+        let wide = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
+        assert_eq!(crop(&wide, (3, 1)), (vec![2, 2, 2, 2], 1));
+        assert_eq!(crop(&wide, (1, 3)), (vec![2, 2, 2, 2], 1));
     }
 
     #[test]

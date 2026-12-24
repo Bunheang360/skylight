@@ -15,11 +15,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 
-#[cfg_attr(windows, path = "../windows/views/clock.rs")]
-#[cfg_attr(target_os = "macos", path = "../mac/views/clock.rs")]
-#[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
-mod clock;
-use clock::moment;
+use super::clock::moment;
 
 const PAD: f32 = 22.0;
 const ROW: f32 = 84.0;

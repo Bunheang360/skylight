@@ -146,6 +146,8 @@ pub struct Config {
     pub wide: bool,
     /// Look up synced lyrics online (sends title and artist).
     pub lyrics: bool,
+    /// The full lyrics open beside the player instead of over it.
+    pub lyrics_beside: bool,
     /// Show the text of AI replies, not only that they are finished.
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
@@ -175,6 +177,17 @@ pub struct Config {
     pub quiet_break: bool,
     /// The focus timer's card is on the island.
     pub focus_card: bool,
+    /// The to-do card is on the island.
+    pub todo_card: bool,
+    /// An emoji, or the path of a picture, shown on the bar. Empty for none.
+    pub bar_icon: String,
+    /// AI usage and work in progress on the closed island.
+    pub bar_ai: bool,
+    pub bar_date: bool,
+    pub bar_clock: bool,
+    pub bar_battery: bool,
+    /// Tasks left, while the to-do card is on.
+    pub bar_tasks: bool,
     /// Keyboard shortcuts on or off, and what they are: open, next player,
     /// play or pause.
     pub shortcuts: bool,
@@ -220,7 +233,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
@@ -451,6 +464,7 @@ impl Config {
                 "theme_line_colour" => c.theme.line = unhex(value).unwrap_or(c.theme.line),
                 "theme_line_width" => c.theme.pen = number(c.theme.pen),
                 "theme_snow" => c.theme.snow = on,
+                "theme_tree" => c.theme.tree = on,
                 "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
                 "notch" => c.notch = on,
                 "notch_split" => c.notch_split = on,
@@ -487,6 +501,7 @@ impl Config {
                 "hide_when_idle" => c.hide_when_idle = on,
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
+                "lyrics_beside" => c.lyrics_beside = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
                 "connect_ai_tool" => c.hooked = on,
@@ -502,6 +517,13 @@ impl Config {
                 "break_minutes" => c.rest = value.parse().unwrap_or(5).clamp(1, 600),
                 "pause_music_on_break" => c.quiet_break = on,
                 "focus_on_island" => c.focus_card = on,
+                "todo_on_island" => c.todo_card = on,
+                "bar_icon" => c.bar_icon = value.into(),
+                "bar_ai" => c.bar_ai = on,
+                "bar_date" => c.bar_date = on,
+                "bar_clock" => c.bar_clock = on,
+                "bar_battery" => c.bar_battery = on,
+                "bar_tasks" => c.bar_tasks = on,
                 "shortcuts" => c.shortcuts = on,
                 "key_open" => c.keys[0] = value.into(),
                 "key_next_player" => c.keys[1] = value.into(),
@@ -550,8 +572,9 @@ impl Config {
              theme_shine = {}\n\
              theme_line_colour = {}\n\
              theme_line_width = {}\n\
-             # Snow inside the island, with any theme.\n\
+             # Snow, and Christmas trees with lights, inside the island with any theme.\n\
              theme_snow = {}\n\
+             theme_tree = {}\n\
              # Size of the corners, and their style: round, cut or slash.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
@@ -590,7 +613,7 @@ impl Config {
                 Back::Glass => "glass",
                 Back::Picture => "picture",
             },
-            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), t.round, corner_name(t.corner),
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), t.round, corner_name(t.corner),
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
@@ -620,6 +643,8 @@ impl Config {
              wide = {}\n\
              # Sends song title and artist to an online lyrics service.\n\
              lyrics = {}\n\
+             # The full lyrics beside the player, or over it.\n\
+             lyrics_beside = {}\n\
              # Show the text of AI replies. It is never saved.\n\
              replies = {}\n\
              # Leave the island out of screenshots and screen sharing.\n\
@@ -647,6 +672,15 @@ impl Config {
              pause_music_on_break = {}\n\
              # The focus timer's card on the island, to start it from.\n\
              focus_on_island = {}\n\
+             # The to-do card on the island. Its tasks are in todo.txt, beside this file.\n\
+             todo_on_island = {}\n\
+             # On the wide bar, left of the music. The icon is an emoji or the path of a picture.\n\
+             bar_icon = {}\n\
+             bar_ai = {}\n\
+             bar_date = {}\n\
+             bar_clock = {}\n\
+             bar_battery = {}\n\
+             bar_tasks = {}\n\
              # Such as Ctrl+Alt+I or Win+Shift+F5. Leave empty for none.\n\
              shortcuts = {}\n\
              key_open = {}\n\
@@ -663,6 +697,7 @@ impl Config {
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
+            yes(self.lyrics_beside),
             yes(self.replies),
             yes(self.private),
             yes(self.startup),
@@ -671,7 +706,7 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -1035,10 +1070,11 @@ fn values(text: &str) -> std::collections::HashMap<&str, &str> {
 
 fn valid_value(key: &str, value: &str) -> bool {
     const BOOLS: &[&str] = &[
-        "theme_snow", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
-        "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics",
+        "theme_snow", "theme_tree", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
+        "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
-        "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island", "shortcuts",
+        "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
+        "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
     ];
     if BOOLS.contains(&key) { return matches!(value, "yes" | "true" | "on" | "1" | "no" | "false" | "off" | "0"); }
     match key {
@@ -1099,7 +1135,7 @@ mod tests {
     fn survives_a_round_trip() {
         let c = Config {
             theme: Theme {
-                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, corner: Corner::Slash, round: 8,
+                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, corner: Corner::Slash, round: 8,
                 kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
                 pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
                 spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],
@@ -1122,6 +1158,7 @@ mod tests {
             hide_when_idle: true,
             wide: false,
             lyrics: false,
+            lyrics_beside: true,
             replies: false,
             private: true,
             calls: false,
@@ -1137,6 +1174,13 @@ mod tests {
             rest: 10,
             quiet_break: true,
             focus_card: false,
+            todo_card: true,
+            bar_icon: "\u{1f338}".into(),
+            bar_ai: false,
+            bar_date: true,
+            bar_clock: true,
+            bar_battery: true,
+            bar_tasks: true,
             shortcuts: false,
             keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into()],
             font: Some("Some Font".into()),

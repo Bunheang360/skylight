@@ -348,7 +348,7 @@ fn message(v: &Value, now: i64) -> Option<Update> {
 /// and finds the one that is the tool from the home folder `tool`.
 fn lineage(mut pids: Vec<u32>, tool: &str) -> (Vec<u32>, Option<u32>) {
     let name = |p: &u32| called(*p).map(|e| stem(&e)).unwrap_or_default();
-    pids.retain(|p| !["explorer", "systemd", "gnome-shell"].contains(&name(p).as_str()));
+    pids.retain(|p| !["explorer", "systemd", "gnome-shell", "plasmashell", "kwin_wayland"].contains(&name(p).as_str()));
     let tool = tool.rsplit('/').next().unwrap_or(tool).trim_start_matches('.');
     // One comes in several editions, whose names begin the same.
     let owner = pids.iter().copied().find(|p| {

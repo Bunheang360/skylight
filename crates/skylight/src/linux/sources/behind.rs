@@ -22,6 +22,11 @@ pub struct Shot {
     pub real: (u32, u32),
 }
 
+/// The desktop leaves the island out of what it shows it.
+pub fn hides() -> bool {
+    false
+}
+
 #[derive(Clone)]
 pub struct Behind(Arc<(Mutex<Option<RECT>>, Condvar)>);
 

@@ -14,7 +14,7 @@ const HEAD: f32 = 50.0;
 const ROW: f32 = 42.0;
 const FOOT: f32 = 14.0;
 /// More rows than this scroll.
-const SHOWN: usize = 8;
+const SHOWN: usize = 9;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
@@ -27,6 +27,8 @@ pub enum Page {
     /// Only in the window, like the ones below it.
     Island,
     Focus,
+    Todo,
+    Bar,
     Keys,
     Music,
     Ai,
@@ -62,6 +64,7 @@ pub enum Slide {
 /// Settings with a few values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
+    BarIcon,
     Style,
     Corner,
     Animations,
@@ -98,11 +101,25 @@ pub enum Pick {
     Devices,
     Page(Page),
     Focus,
+    Todo,
+    BarClock,
+    BarDate,
+    BarAi,
+    BarBattery,
+    BarTasks,
+    /// Take the icon for the bar from the clipboard, choose a picture for it,
+    /// or do without.
+    PasteIcon,
+    IconPicture,
+    NoIcon,
     Hush,
     Wide,
     Snow,
+    Tree,
     Idle,
     Lyrics,
+    /// The full lyrics beside the player, or over it.
+    LyricsBeside,
     /// Show or leave out this AI tool.
     Tool(usize),
     /// Ask here before each command of the third tool.
@@ -124,6 +141,9 @@ pub enum Pick {
     /// Show a step to an app of one's own there, or no longer.
     Guide(Step),
     Unguide,
+    /// Show messages of the chat app, and go where it is told to notify.
+    Messages,
+    ChatSettings,
     /// Take the ID of that app from the clipboard, or do without it.
     PasteApp,
     RemoveApp,
@@ -133,6 +153,8 @@ pub enum Pick {
     Site,
     AppPage,
     Start,
+    /// Opens the page where people can sponsor the project.
+    Sponsor,
     Quit,
     /// Where the system lets an app notify without a pop-up.
     #[cfg_attr(not(windows), allow(dead_code))]

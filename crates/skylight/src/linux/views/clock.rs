@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 fn twelve_hours() -> bool {
     static TWELVE: OnceLock<bool> = OnceLock::new();
     *TWELVE.get_or_init(|| {
+        if crate::kde::session() {
+            return crate::kde::twelve_hours();
+        }
         let asked = std::process::Command::new("gsettings")
             .args(["get", "org.gnome.desktop.interface", "clock-format"])
             .output();
@@ -24,6 +27,16 @@ fn format(at: i64, shape: &str) -> String {
         let len = libc::strftime(text.as_mut_ptr().cast(), text.len(), shape.as_ptr(), &local);
         String::from_utf8_lossy(&text[..len]).trim().into()
     }
+}
+
+/// The local date, to tell one day from the next.
+pub(super) fn day(at: i64) -> String {
+    format(at, "%Y-%m-%d")
+}
+
+/// The weekday and the day of the month.
+pub(super) fn date(at: i64) -> String {
+    format(at, "%a %-d")
 }
 
 /// Local clock time, with the weekday when it is not soon.

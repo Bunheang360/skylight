@@ -11,6 +11,8 @@
   - [Messages from a chat app](#messages-from-a-chat-app)
 - [Memory](#memory)
 - [Focus timer](#focus-timer)
+- [To-do](#to-do)
+- [Your own things on the bar](#your-own-things-on-the-bar)
 - [Builds and tests](#builds-and-tests)
 - [Shortcuts](#shortcuts)
 - [Settings](#settings)
@@ -42,8 +44,10 @@ Open the island and click the gear beside it. Everything you change shows on the
 - **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
   **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
   brings the first one back. Your own corners return when you choose another theme.
-- **Christmas:** a red theme with snow. Under **Snow** you can let it snow in any other theme too, until you
-  choose another one. It falls while the island is open, and lies still while it is closed.
+- **Christmas:** a red snow globe with a string of lights along the top and Christmas trees in the snow. The snow
+  lies in a pile until you open the island, swipe to another card or pull it. Then it swirls up, falls and piles up
+  again. More falls while the island is open, and the pile grows up to a limit. Under **Christmas** you can have the
+  snow, or the tree and lights, in any other theme too, until you choose another one.
 - **Corners:** round, cut straight across, or **Slash**, which cuts two opposite ones. The size goes
   from square to 42 pixels.
 - **Outline:** its strength, width and colour. The light from above takes the same colour.
@@ -53,8 +57,8 @@ Open the island and click the gear beside it. Everything you change shows on the
   several if you choose so. If animations are switched
   off in Windows, turn them on here for the island only.
 
-Glass blurs what is behind the island. To see that without seeing itself, the island is
-left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#the-gnome-extension)
+Glass blurs what is behind the island. It never sees itself, so it can be in
+screenshots and screen sharing with every theme. [Linux](linux.md#the-gnome-extension)
 and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).
@@ -74,8 +78,9 @@ player, however many tabs are playing.
 ## Lyrics
 
 When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
-the two lines at the bottom, for the whole song. On a Mac's split card the words go beside
-the player, in place of the AI tools until you close them. Scroll to read ahead and it
+the two lines at the bottom, for the whole song. It opens over the player, or next to it with
+**Lyrics beside the player** on, under Music in settings. On a Mac's split card the words always go
+beside the player, in place of the AI tools until you close them. Scroll to read ahead and it
 returns to the song by itself. Click a line to jump there.
 
 ## Alerts
@@ -92,12 +97,15 @@ settings. The system may still show its own banner as well.
 ### Messages from a chat app
 
 Of a supported chat app the island shows the photo, the name and "Sent a message", never the text.
+"Calls" in settings says whether it is connected. On Windows, **Set up** there opens a guide with
+moving drawings of the steps below.
+
 It reads what the app hands to Windows, so notifications have to stay on, without their pop-up:
 
 1. In the chat app's notification settings, turn on **Desktop notifications** and
    **Use Windows notifications**.
 2. Turn the app on under "Alerts" in settings.
-3. Click **Hide the pop-up** below it. In the Windows settings that open, click the app, turn off
+3. Click **Hide the … pop-up** below it. In the Windows settings that open, click the app, turn off
    **Show notification banners** and leave **Show notifications in notification center** on.
 
 On Linux there is no photo, and the desktop decides whether it shows a pop-up. macOS does not allow it.
@@ -114,6 +122,29 @@ Its card is on the island to start it from: open the island, swipe to it and pre
 25 minutes of work, then a 5 minute break, and round again. **Add to island** (or **Add to
 notch**) under Focus timer in settings takes the card off or puts it back, as does **Show focus
 timer** in the right-click menu. Settings can change both lengths, and pause your music during breaks.
+
+## To-do
+
+A list of what needs doing today. It is off at first: turn on **Show to-do list** in the right-click
+menu, or **Add to island** (or **Add to notch**) under To-do in settings. Then open the island and
+swipe to it.
+
+Click the field, type a task and press Enter. Esc leaves the field. Click the circle when a task is
+done, and it is removed. The cross removes it too. Five tasks show at once, and the rest scroll.
+
+The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
+Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.
+
+## Your own things on the bar
+
+Under **Bar** in settings you can put the time, the date, the battery, the number of tasks left and an
+icon of your own left of the music. Click the number of tasks to open the list.
+Switch off **AI tools** there to keep usage off the bar. You can still open the island and swipe to it. For the icon, pick an emoji, or copy your own emoji or emoticon and click
+**Paste emoji or emoticon**, or choose a picture such as a PNG, which is cut to a square. Your own things are all off at first and need the wide bar.
+If the bar gets too long, as can happen with music and several AI tools on it, the last of them are left out until there is room.
+
+On a bar split round a Mac's camera they are shared between the two outer ends, as evenly as they can be, and both sides grow to hold them.
+If there is no room, as can happen with long sides and several AI tools, they are not shown.
 
 ## Builds and tests
 
@@ -145,9 +176,11 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Appearance** | Themes, colours, glass, corners, outline, background picture |
 | **Island** | Island or notch, wide bar, auto hide, animations, swiping, memory use |
 | **Alerts** | Charging, low battery, Bluetooth, and which apps may show notifications |
-| **Music** | Synced lyrics, pausing during focus breaks |
+| **Music** | Synced lyrics, and where they open, pausing during focus breaks |
 | **AI tools** | Which tools are connected, usage, replies |
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
+| **To-do** | Its card |
+| **Bar** | Time, date, battery, tasks left and your own icon |
 | **Shortcuts** | On or off, and which keys |
-| **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |
+| **General** | Opening at sign-in, screenshots (not on Linux), font, version, support, quit |
