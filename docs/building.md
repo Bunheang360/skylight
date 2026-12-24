@@ -64,3 +64,6 @@ For a release, GitHub does all three:
 2. Push a tag with the same number, such as `v1.2.3`. The [Downloads](../.github/workflows/downloads.yml)
    workflow builds the files and puts them in a draft release, with their checksums.
 3. Write what is new, try the files, and publish the draft.
+
+Publishing also updates the [website](https://coppsary.github.io/skylight.website/) a few minutes later. Its home page shows
+the first sentence of up to four points under **New**, so put what matters most first.
