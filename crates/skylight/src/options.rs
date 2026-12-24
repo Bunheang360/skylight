@@ -152,9 +152,27 @@ impl App {
         switch("Show focus timer", self.config.focus_card, Pick::Focus)
     }
 
+    /// The first page of the quick menu.
+    fn first_rows(&self) -> Vec<Row> {
+        let more = |label, page| Row::new(label, End::More, Pick::Page(page));
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut rows = vec![
+            self.timing(),
+            more("Themes", Page::Look),
+            more("Music", Page::Music),
+            more("AI tools", Page::Ai),
+            more("Notifications", Page::Notices),
+            more("Calls", Page::Talk),
+            Row::new("All settings", End::More, Pick::Window),
+            Row::new("Quit", End::Nothing, Pick::Quit),
+        ];
+        #[cfg(windows)]
+        rows.splice(0..0, self.update_row());
+        rows
+    }
+
     /// The quick menu on the island. Everything else is in the window.
     pub(super) fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
-        let more = |label, page| Row::new(label, End::More, Pick::Page(page));
         let (title, rows) = match page {
             Page::Look => {
                 let now = self.config.theme.preset();
@@ -169,16 +187,7 @@ impl App {
             Page::Ai => ("AI tools", self.rows(page, trouble)),
             Page::Notices => ("Notifications", self.rows(page, trouble)),
             Page::Talk => ("Calls", self.rows(page, trouble)),
-            _ => ("Quick settings", vec![
-                self.timing(),
-                more("Themes", Page::Look),
-                more("Music", Page::Music),
-                more("AI tools", Page::Ai),
-                more("Notifications", Page::Notices),
-                more("Calls", Page::Talk),
-                Row::new("All settings", End::More, Pick::Window),
-                Row::new("Quit", End::Nothing, Pick::Quit),
-            ]),
+            _ => ("Quick settings", self.first_rows()),
         };
         if let Some(menu) = &mut self.views.menu {
             menu.fill(&self.ui, page, title, rows)?;
@@ -318,8 +327,16 @@ impl App {
                     at: FONTS.iter().position(|f| f.1 == c.font.as_deref()), what: Which::Font,
                 });
                 items.push(Item::Head(""));
-                let version = End::Word(env!("CARGO_PKG_VERSION"));
-                items.push(Item::Row(Row { label: "Version".into(), note: String::new(), end: version, pick: None }));
+                #[cfg(windows)]
+                {
+                    items.push(Item::Row(self.version_row()));
+                    items.push(on("Check for updates", c.updates, Pick::Updates, "Asks GitHub once a day. Installs nothing without your click"));
+                }
+                #[cfg(not(windows))]
+                {
+                    let version = End::Word(env!("CARGO_PKG_VERSION"));
+                    items.push(Item::Row(Row { label: "Version".into(), note: String::new(), end: version, pick: None }));
+                }
                 items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
             Page::Talk => {
@@ -659,6 +676,12 @@ impl App {
                 c.startup = !autostart::enabled();
                 autostart::set(c.startup);
             }
+            #[cfg(windows)]
+            Pick::Update => self.update_now()?,
+            #[cfg(windows)]
+            Pick::Later => self.leave_update()?,
+            #[cfg(windows)]
+            Pick::Updates => c.updates ^= true,
             Pick::Quit => os::quit(),
         }
         self.follow(&before)?;

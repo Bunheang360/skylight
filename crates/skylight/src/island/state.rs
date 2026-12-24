@@ -16,6 +16,9 @@ pub enum Kind {
     Focus,
     /// Memory in use.
     Memory,
+    /// A newer version of this app.
+    #[cfg(windows)]
+    Update,
     /// Settings.
     Menu,
 }

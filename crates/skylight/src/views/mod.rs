@@ -17,6 +17,9 @@ pub mod run;
 pub mod status;
 pub mod tick;
 pub mod touch;
+#[cfg(windows)]
+#[path = "../windows/views/update.rs"]
+pub mod update;
 pub mod voice;
 
 use crate::ui::{Layer, Ui};

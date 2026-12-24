@@ -69,6 +69,8 @@ const SHEET: f32 = 520.0;
 /// Clicks this soon were meant for something else.
 const SETTLE: Duration = Duration::from_millis(500);
 const NEWS_X: f32 = PAD + 56.0;
+/// Room for the line with what the user wrote.
+const SAID: f32 = 21.0;
 
 type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
@@ -83,6 +85,8 @@ struct Session {
     pids: Vec<u32>,
     owner: Option<u32>,
     reply: Option<String>,
+    /// What the user wrote here to begin this turn. Kept in memory only.
+    said: Option<String>,
     /// Start of the current turn, and the last event.
     began: i64,
     at: i64,
@@ -131,6 +135,7 @@ pub struct News {
     pub pids: Vec<u32>,
     session: String,
     reply: Option<String>,
+    said: Option<String>,
 }
 
 /// Everything known, without any drawing.
@@ -141,7 +146,7 @@ struct Model {
 
 impl Model {
     fn apply(&mut self, tool: usize, update: Update, now: i64) -> Option<News> {
-        let a = match update {
+        let mut a = match update {
             Update::Limits(l) => {
                 self.tools[tool].limits = Some(l);
                 return None;
@@ -159,9 +164,15 @@ impl Model {
             Some((Phase::Working | Phase::Waiting, began)) => began,
             _ => now,
         };
+        // A turn that begins by itself was begun in the tool.
+        let elsewhere = a.phase == Phase::Working && !matches!(before, Some((Phase::Working | Phase::Waiting, _)));
+        let said = at.and_then(|i| sessions[i].said.take()).filter(|_| !elsewhere);
+        if said.is_some() {
+            a.reply = a.reply.map(unquote).filter(|r| !r.is_empty());
+        }
         let new = Session {
             id: a.session.clone(), phase: a.phase, folder: a.folder.clone(), pids: a.pids.clone(),
-            owner: a.owner, reply: a.reply.clone(), began, at: now,
+            owner: a.owner, reply: a.reply.clone(), said: said.clone(), began, at: now,
         };
         match at {
             Some(i) => sessions[i] = new,
@@ -175,7 +186,7 @@ impl Model {
         };
         tell.then_some(News {
             tool, waiting: a.phase == Phase::Waiting, folder: a.folder, pids: a.pids,
-            session: a.session, reply: a.reply,
+            session: a.session, reply: a.reply, said,
         })
     }
 
@@ -608,12 +619,16 @@ impl Ai {
         }
         let (id, program) = (s.id.clone(), if tool == LOGGED { ai::program(&s.pids) } else { None });
         let text = self.draft.take();
+        let said = quote(&text);
         match (program, self.desks.iter().position(|(d, _)| d.from == tool && d.session == id)) {
             (Some(program), _) => ai::queue(program, id.clone(), text),
             (None, Some(i)) => self.desks.remove(i).0.send(&text),
             (None, None) => return Ok(()),
         }
         self.resume(tool, &id);
+        if let Some(s) = self.model.tools[tool].sessions.iter_mut().find(|s| s.id == id) {
+            s.said = Some(said);
+        }
         self.typing = false;
         self.reading = None;
         self.draw(ui)
@@ -631,6 +646,7 @@ impl Ai {
     pub fn unsent(&mut self, ui: &Ui, id: String, text: String) -> Result<bool> {
         let Some(s) = self.model.tools[LOGGED].sessions.iter_mut().find(|s| s.id == id) else { return Ok(false) };
         s.phase = Phase::Idle;
+        s.said = None;
         self.read(ui, LOGGED, id)?;
         self.draft.text = text;
         self.failed = true;
@@ -717,7 +733,7 @@ impl Ai {
         self.news = None;
         self.desks.clear();
         for s in self.model.tools.iter_mut().flat_map(|t| &mut t.sessions) {
-            s.reply = None;
+            (s.reply, s.said) = (None, None);
         }
     }
 
@@ -730,6 +746,11 @@ impl Ai {
 
     fn page(&self) -> f32 {
         self.long.clamp(20.0, PAGE)
+    }
+
+    /// Top of the open reply, below what the user wrote.
+    fn text_top(&self) -> f32 {
+        HEAD + if self.open_reply().is_some_and(|(_, s, ..)| s.said.is_some()) { SAID + 3.0 } else { 0.0 }
     }
 
     /// Top of the session list.
@@ -847,7 +868,13 @@ impl Ai {
             c.disc((PAD + 5.0, y), 3.5, &c.color(tint, alpha)?);
             let (x, mid) = (PAD + 20.0, w - PAD - 150.0);
             let name = if s.folder.is_empty() { label(tool) } else { s.folder.clone() };
-            c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0, mid - x, 22.0), &c.white(0.95)?)?;
+            // While it works on what was written here, that is below.
+            let said = s.said.as_ref().filter(|_| matches!(s.phase, Phase::Working | Phase::Waiting));
+            let up = if said.is_some() { 8.0 } else { 0.0 };
+            c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0 - up, mid - x, 22.0), &c.white(0.95)?)?;
+            if let Some(said) = said {
+                c.text.draw(c.dc, said, style(12.0, 500.0, Align::Left), (x, y + 1.0, mid - x, 18.0), &c.white(0.55)?)?;
+            }
             c.text.draw(c.dc, &what, style(12.5, 500.0, Align::Right), (mid, y - 11.0, 126.0, 22.0), &c.color(tint, alpha)?)?;
             let mark = if s.reply.is_some() { &icons::MORE } else { &icons::GO };
             tinted(c, mark, (w - PAD - 8.0, y), 16.0, WHITE, 0.45)?;
@@ -862,11 +889,14 @@ impl Ai {
         tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
         let title = if self.failed { "That did not arrive. Try again".into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, w - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
-        let h = self.page();
-        c.text.page(c.dc, reply, BODY, (PAD, HEAD, w - PAD * 2.0, h), from, &c.white(0.85)?)?;
-        thumb(c, HEAD, h, self.long, from, w)?;
+        if let Some(said) = &s.said {
+            c.text.draw(c.dc, said, style(13.0, 500.0, Align::Left), (PAD, HEAD - 3.0, w - PAD * 2.0, SAID), &c.white(0.5)?)?;
+        }
+        let (h, top) = (self.page(), self.text_top());
+        c.text.page(c.dc, reply, BODY, (PAD, top, w - PAD * 2.0, h), from, &c.white(0.85)?)?;
+        thumb(c, top, h, self.long, from, w)?;
         if self.hears(tool, s) {
-            draft::draw(c, &self.draft, self.typing, "Reply", !self.draft.empty(), (PAD, HEAD + h + 12.0, w - PAD * 2.0))?;
+            draft::draw(c, &self.draft, self.typing, "Reply", !self.draft.empty(), (PAD, top + h + 12.0, w - PAD * 2.0))?;
         }
         Ok(())
     }
@@ -956,12 +986,13 @@ impl Activity for Ai {
         match form {
             Form::Expanded if !self.asks.is_empty() => (w, self.asks[0].height()),
             Form::Expanded if self.news.as_ref().is_some_and(|n| n.reply.is_some()) => {
-                (w, 62.0 + self.preview as f32 * 19.0)
+                let said = self.news.as_ref().is_some_and(|n| n.said.is_some());
+                (w, 62.0 + self.preview as f32 * 19.0 + if said { SAID } else { 0.0 })
             }
             Form::Expanded if self.news.is_some() => (w, 84.0),
             Form::Expanded if self.reading.is_some() => {
                 let field = self.open_reply().is_some_and(|(tool, s, ..)| self.hears(tool, s));
-                (w, HEAD + self.page() + 20.0 + if field { FIELD + 8.0 } else { 0.0 })
+                (w, self.text_top() + self.page() + 20.0 + if field { FIELD + 8.0 } else { 0.0 })
             }
             Form::Expanded => {
                 let list = self.model.list().len() as f32 * LIST;
@@ -1079,7 +1110,7 @@ impl Activity for Ai {
                 self.draw(ui)?;
                 return Ok(true);
             }
-            if y > HEAD + self.page() + 6.0 && self.hears(tool, s) {
+            if y > self.text_top() + self.page() + 6.0 && self.hears(tool, s) {
                 if draft::on_button(x, (PAD, w - PAD * 2.0)) && !self.draft.empty() {
                     self.send(ui)?;
                 } else {
@@ -1140,6 +1171,22 @@ impl Activity for Ai {
     }
 }
 
+/// What the user wrote, as one line.
+fn quote(text: &str) -> String {
+    let line: Vec<&str> = text.split_whitespace().collect();
+    // More than this never fits.
+    format!("{YOU}{}", line.join(" ").chars().take(200).collect::<String>())
+}
+
+const YOU: &str = "You: ";
+
+/// A reply without its first line, if that only repeats what the user wrote, as
+/// the hook asks for. The island shows that by itself.
+fn unquote(reply: String) -> String {
+    let (first, rest) = reply.split_once('\n').unwrap_or((&reply, ""));
+    if first.starts_with(YOU) { rest.trim_start().into() } else { reply }
+}
+
 /// Height of the sign beside a piece of news.
 fn news_y(news: &News) -> f32 {
     if news.reply.is_some() { 38.0 } else { 42.0 }
@@ -1156,7 +1203,12 @@ fn draw_news(c: &Canvas, news: &News, lines: u32, width: f32) -> Result<()> {
     if let Some(reply) = &news.reply {
         let title = format!("{} \u{b7} {}", label(news.tool), news.folder);
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 16.0, w, 24.0), &c.white(1.0)?)?;
-        return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, 41.0, w, lines as f32 * 19.0), &c.white(0.7)?);
+        let mut top = 41.0;
+        if let Some(said) = &news.said {
+            c.text.draw(c.dc, said, style(13.0, 500.0, Align::Left), (x, 39.0, w, SAID), &c.white(0.5)?)?;
+            top += SAID;
+        }
+        return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, top, w, lines as f32 * 19.0), &c.white(0.7)?);
     }
     let title = format!("{} {title}", label(news.tool));
     c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
@@ -1374,6 +1426,32 @@ mod tests {
         m.apply(0, act("a", Phase::Working), 34);
         assert_eq!(m.session(0, "a").unwrap().reply, None);
         assert_eq!(m.apply(1, act("b", Phase::Idle), 35), None);
+    }
+
+    #[test]
+    fn what_was_written_here_stays_for_that_turn() {
+        let mut m = Model::default();
+        m.apply(0, act("a", Phase::Done), 0);
+        let said = |m: &Model| m.session(0, "a").unwrap().said.clone();
+        // As `send` leaves it.
+        let s = &mut m.tools[0].sessions[0];
+        (s.phase, s.said) = (Phase::Working, Some(quote(" fix\n it  please ")));
+        m.apply(0, act("a", Phase::Working), 1);
+        assert_eq!(said(&m).as_deref(), Some("You: fix it please"));
+        let done = match act("a", Phase::Done) {
+            Update::Activity(a) => Update::Activity(ai::Activity { reply: Some("You: fix it please\n\nDone.".into()), ..a }),
+            u => u,
+        };
+        let news = m.apply(0, done, 2).unwrap();
+        assert_eq!((news.said.as_deref(), news.reply.as_deref()), (Some("You: fix it please"), Some("Done.")));
+        // The next turn was begun in the tool, whose prompts are not known here.
+        m.apply(0, act("a", Phase::Working), 3);
+        assert_eq!(said(&m), None);
+        let own = match act("a", Phase::Done) {
+            Update::Activity(a) => Update::Activity(ai::Activity { reply: Some("You: a script".into()), ..a }),
+            u => u,
+        };
+        assert_eq!(m.apply(0, own, 4).unwrap().reply.as_deref(), Some("You: a script"));
     }
 
     #[test]

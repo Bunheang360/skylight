@@ -20,6 +20,10 @@ reply appears. Hover to read it all.
 - **Permission:** allow or deny a command, or approve a plan. The whole text is shown, and the
   island never allows anything without your click.
 - **Replies:** open a finished session, click "Reply", write, and press Enter. Esc stops writing.
+  The island then shows what you wrote, with "You:" in front, while the tool works and above its answer.
+
+The hooked tool's terminal cannot show a message that came from outside. It says "Reply from Skylight"
+instead, and the tool is asked to begin its answer by quoting what you wrote.
 
 You can always answer in the tool itself instead. Some tools show their own prompt only after the
 island lets go, which it does when you switch to that window, close the island, or wait a while.

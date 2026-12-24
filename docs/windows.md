@@ -34,7 +34,14 @@ To check a download, compare what `Get-FileHash SkylightSetup.exe` prints with
 
 ## Update
 
-Install the newer version the same way. Your settings stay.
+From version 0.8.3 on, the island tells you when there is a newer one. Click **Update**: it downloads
+the setup, checks it against the checksum of the release, installs it and opens again. Your settings
+stay. **Later** puts it off until the next day. Nothing is installed without your click.
+
+You can also start it yourself, or turn the daily look off, under **General** in the settings.
+
+Versions before 0.8.3 cannot do this. Install the newer version once the same way as the first time,
+which also works for any later version. Your settings stay.
 
 Skylight was called Dynamic Islet before. Installing it replaces that version and keeps your
 settings. The command for builds and tests is now `sky`.
@@ -64,6 +71,7 @@ Either way, what it added to other tools' settings goes too.
 |---|---|
 | The setup says Skylight is still open | Right-click the island, choose **Quit**, and try again |
 | The island is gone | It hides over app windows. Rest the pointer on the middle of the top edge, or press Ctrl+Alt+I. **Auto hide** is under **Island** in the settings |
+| An update was not installed | The version you had is kept. Click **Open page**, download the setup and open it |
 | `sky` is not found | Open a new terminal. In the setup, its box has to be ticked |
 | Nothing moves | Animations are switched off in Windows. Set **Animations** to **On**, under **Island** |
 | It is missing from screenshots | Glass themes leave it out, or it would see itself. Otherwise see **Hide from screenshots and sharing**, under **General** |

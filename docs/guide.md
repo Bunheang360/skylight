@@ -141,4 +141,4 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
 | **Shortcuts** | On or off, and which keys |
-| **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |
+| **General** | Opening at sign-in, screenshots (not on Linux), font, version, updates (on Windows), quit |

@@ -18,6 +18,9 @@ const OURS: &str = "skylight";
 /// reply, in seconds. The island gives up a little earlier.
 const ASKS: u32 = 300;
 const REPLIES: u32 = 3600;
+/// What the terminal says when a reply comes in, in place of "Stop hook feedback".
+/// Versions that do not know the setting ignore it.
+const REPLIED: &str = "Reply from Skylight";
 
 fn settings(tool: usize) -> PathBuf {
     home().join(match tool {
@@ -176,7 +179,7 @@ fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, commands: bool) -> 
             // Only this one makes the tool wait for an answer.
             "PermissionRequest" => json!({ "type": "command", "command": exe, "args": ["ask"], "timeout": ASKS }),
             // Stays in the background, and wakes the session with a reply.
-            "Stop" => json!({ "type": "command", "command": exe, "args": ["reply"], "asyncRewake": true, "timeout": REPLIES }),
+            "Stop" => json!({ "type": "command", "command": exe, "args": ["reply"], "asyncRewake": true, "rewakeSummary": REPLIED, "timeout": REPLIES }),
             _ => json!({ "type": "command", "command": exe, "args": ["event"], "async": true }),
         };
         push(event, json!({ "hooks": [entry] }))?;
@@ -277,6 +280,7 @@ mod tests {
         }
         assert_eq!(all["hooks"].as_object().unwrap().len(), EVENTS.len());
         assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(all["hooks"]["Stop"][0]["hooks"][0]["rewakeSummary"], REPLIED);
         remove(&mut all);
         assert!(all.is_empty());
     }

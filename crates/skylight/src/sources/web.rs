@@ -9,6 +9,8 @@ mod sys;
 use sys::ask;
 #[cfg(target_os = "linux")]
 pub use sys::request;
+#[cfg(windows)]
+pub use sys::{fetch, moved};
 
 pub fn encode(s: &str) -> String {
     s.bytes()

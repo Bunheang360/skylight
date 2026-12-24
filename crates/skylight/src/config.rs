@@ -70,6 +70,8 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
+    /// Look for newer versions of this app. Only on Windows so far.
+    pub updates: bool,
     /// Connect to the AI tool that needs it when the island opens.
     pub hooked: bool,
     /// Follow the AI tool that keeps logs.
@@ -140,7 +142,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
@@ -226,6 +228,7 @@ impl Config {
                 "lyrics" => c.lyrics = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
+                "look_for_updates" => c.updates = on,
                 "connect_ai_tool" => c.hooked = on,
                 "logged_ai_tool" => c.logged = on,
                 "third_ai_tool" => c.agent = on,
@@ -369,7 +372,7 @@ impl Config {
              # App names whose notifications may appear, separated by commas.\n\
              notify = {}\n\
              # ID of your own Discord app, or empty for the built-in one.\n\
-             discord_app = {}\n",
+             discord_app = {}\n{}",
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
@@ -387,6 +390,11 @@ impl Config {
             self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
             self.discord_app,
+            if cfg!(windows) {
+                format!("# Look for a newer version once a day. It is only installed after a click.\nlook_for_updates = {}\n", yes(self.updates))
+            } else {
+                String::new()
+            },
         )
     }
 }
@@ -418,6 +426,8 @@ mod tests {
             lyrics: false,
             replies: false,
             private: true,
+            // Elsewhere the file does not have it.
+            updates: !cfg!(windows),
             calls: false,
             numbers: false,
             hooked: false,

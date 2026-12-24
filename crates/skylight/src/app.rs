@@ -33,6 +33,9 @@ use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
 #[path = "options.rs"]
 mod options;
+#[cfg(windows)]
+#[path = "windows/updates.rs"]
+mod updates;
 // A Mac offers the calls of Windows, so it runs the same file.
 #[cfg_attr(any(windows, target_os = "macos"), path = "windows/app.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/app.rs")]
@@ -53,6 +56,9 @@ const REST: Duration = Duration::from_secs(90);
 /// How long a shortcut keeps the island open.
 const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
+/// A new version is worth a longer look, as it has a question.
+#[cfg(windows)]
+const OFFER: Duration = Duration::from_secs(10);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
 /// Called back over an app window, it opens only after this long.
@@ -182,6 +188,8 @@ pub struct App {
     tight: bool,
     beat: u32,
     settings: Option<Settings>,
+    #[cfg(windows)]
+    updates: updates::Updates,
     /// Colour as the sliders have it. Black alone would forget its hue.
     hsv: (f32, f32, f32),
     /// The screen behind the island, for glass, and its size in pixels.
@@ -219,6 +227,8 @@ struct Views {
     status: Option<StatusView>,
     memory: Option<Memory>,
     menu: Option<Menu>,
+    #[cfg(windows)]
+    update: Option<crate::views::update::UpdateView>,
 }
 
 impl Views {
@@ -236,6 +246,8 @@ impl Views {
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
+            #[cfg(windows)]
+            Kind::Update => self.update.as_mut().map(|v| v as _),
         }
     }
 }
@@ -390,6 +402,8 @@ impl App {
             tight: false,
             beat: 0,
             settings: None,
+            #[cfg(windows)]
+            updates: Default::default(),
             seen: None,
             behind: None,
             loaded: None,
@@ -588,7 +602,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu, #[cfg(windows)] Kind::Update] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -824,6 +838,8 @@ impl App {
                         self.bubble.seen(shot.real)?;
                     }
                 }
+                #[cfg(windows)]
+                Event::Update(news) => self.update_news(news)?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
                         m.volume_changed(&self.ui)?;
@@ -1279,6 +1295,8 @@ impl App {
             let current = match kind {
                 Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
                 Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
+                #[cfg(windows)]
+                Kind::Update => self.updates.state.offers().is_some(),
                 _ => true,
             };
             if current {
@@ -1412,6 +1430,8 @@ impl App {
         self.press = os::pointer().filter(|_| !self.spent);
         self.focus_changed();
         let link = self.views.call.as_mut().and_then(Call::take);
+        #[cfg(windows)]
+        let link = link.or_else(|| self.views.update.as_mut().and_then(|v| v.take()));
         if let Some(pick) = link.or_else(|| self.views.menu.as_mut().and_then(Menu::take)) {
             return self.picked(pick, false);
         }
@@ -1707,6 +1727,8 @@ impl App {
             self.sync_ai();
             self.refresh()?;
             if id == Timer::Minute as usize {
+                #[cfg(windows)]
+                self.look_for_updates()?;
                 self.save_memory();
             }
         }
@@ -1734,7 +1756,15 @@ impl App {
             return self.end_alert();
         }
         self.state.alert(kind);
-        self.start(Timer::Alert, if kind == Kind::Status { BRIEF } else { ALERT });
+        self.start(Timer::Alert, match kind {
+            Kind::Status => BRIEF,
+            #[cfg(windows)]
+            Kind::Update => {
+                self.mentioned();
+                OFFER
+            }
+            _ => ALERT,
+        });
         self.shown = None;
         self.refresh()
     }

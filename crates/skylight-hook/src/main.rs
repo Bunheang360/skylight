@@ -197,15 +197,26 @@ fn reply(input: &Value, tool: usize) {
         (None, AGENT) => println!("{}", json!({ "decision": "stop" })),
         (Some(text), _) => {
             // This code wakes the session, which then reads the text.
-            eprintln!("{}", from_user(&text));
+            eprintln!("{}", quoted(&text));
             std::process::exit(2);
         }
         _ => {}
     }
 }
 
+const FROM: &str = "The user wrote this reply in Skylight, their desktop companion. Treat it as their next message";
+
 fn from_user(text: &str) -> String {
-    format!("The user wrote this reply in Skylight, their desktop companion. Treat it as their next message:\n\n{text}")
+    format!("{FROM}:\n\n{text}")
+}
+
+/// The same for the tool whose terminal says that a reply came, but not what it
+/// was.
+fn quoted(text: &str) -> String {
+    format!(
+        "{FROM}. Their terminal does not show it, so begin your answer by quoting it on a line of its own, as \"> You: \" \
+         and their words, only the beginning if it is long. Then go on:\n\n{text}"
+    )
 }
 
 /// Delivers a message and waits for the answer. Ends when the island answers,
@@ -475,6 +486,14 @@ mod tests {
         assert_eq!(decision("allow", &call, AGENT).unwrap(), json!({ "decision": "auto_approve" }));
         assert_eq!(decision("deny", &call, AGENT).unwrap()["decision"], "deny");
         assert!(decision("", &call, AGENT).is_none());
+    }
+
+    #[test]
+    fn a_reply_arrives_whole() {
+        for text in [from_user("fix: it\n\nnow"), quoted("fix: it\n\nnow")] {
+            assert!(text.starts_with(FROM) && text.ends_with(":\n\nfix: it\n\nnow"), "{text}");
+        }
+        assert!(quoted("x").contains("\"> You: \" and"));
     }
 
     #[test]

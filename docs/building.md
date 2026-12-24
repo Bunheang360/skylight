@@ -64,3 +64,7 @@ For a release, GitHub does all three:
 2. Push a tag with the same number, such as `v1.2.3`. The [Downloads](../.github/workflows/downloads.yml)
    workflow builds the files and puts them in a draft release, with their checksums.
 3. Write what is new, try the files, and publish the draft.
+
+Publishing is what tells the islands on Windows. Within a day they offer the release that GitHub calls
+the latest, so a pre-release reaches nobody. They need `SkylightSetup.exe` and `SHA256SUMS.txt` in it,
+under those names, and a tag such as `v1.2.3`.
