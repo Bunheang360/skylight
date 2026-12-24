@@ -350,7 +350,7 @@ impl Config {
             let (text, merged_external) = match &snapshot {
                 Some(latest) => {
                     let merged = merge_changes(&before_text, &own_text, latest);
-                    let had_external = Config::update(latest).is_some_and(|disk| disk != *before);
+                    let had_external = Config::update(latest, before).is_some_and(|disk| disk != *before);
                     (merged, had_external)
                 }
                 None => (own_text.clone(), false),
@@ -385,7 +385,7 @@ impl Config {
                 let _ = fs::remove_file(&temporary);
                 return Err(error);
             }
-            return Ok(if merged_external { Self::update(&text) } else { None });
+            return Ok(if merged_external { Self::update(&text, self) } else { None });
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,
@@ -415,10 +415,11 @@ impl Config {
         Ok(())
     }
 
-    /// Parses a file that changed while the app runs. A line that is missing
-    /// means the default, like it does at the next start. A malformed line
-    /// rejects the whole update instead of applying a partial prefix.
-    pub fn update(text: &str) -> Option<Self> {
+    /// Parses a file as an update to the live settings. A line that is missing
+    /// keeps its current value, as the file may be half written, or from an
+    /// older version. A malformed line rejects the whole update instead of
+    /// applying a partial prefix.
+    pub fn update(text: &str, current: &Self) -> Option<Self> {
         let text = strip_bom(text);
         let mut has_setting = false;
         for line in text.lines() {
@@ -430,12 +431,15 @@ impl Config {
             has_setting = true;
         }
         if !has_setting { return None; }
-        Some(Self::parse(text))
+        Some(Self::parse_over(text, current.clone()))
+    }
+
+    fn parse(text: &str) -> Self {
+        Self::parse_over(text, Self::default())
     }
 
     /// Leaves out lines that make no sense.
-    fn parse(text: &str) -> Self {
-        let mut c = Self::default();
+    fn parse_over(text: &str, mut c: Self) -> Self {
         for line in strip_bom(text).lines().filter(|l| !l.trim_start().starts_with('#')) {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
@@ -1155,7 +1159,7 @@ fn merge_changes(before: &str, own: &str, latest: &str) -> String {
         }).collect();
         if let Some(&last) = matches.last() {
             lines[last] = line.to_owned();
-            // Remove earlier duplicates for this changed key so parse's
+            // Remove earlier duplicates for this changed key so parse_over's
             // last-wins rule always reflects the new value cleanly.
             for &earlier in matches[..matches.len() - 1].iter().rev() {
                 lines.remove(earlier);
@@ -1276,20 +1280,33 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_line_means_the_same_live_as_at_the_next_start() {
-        let file = Config { notch: true, wide: false, ..Config::default() }.text().replace("wide = no\n", "");
-        let live = Config::update(&file).unwrap();
-        assert!(live.wide);
-        assert!(live.notch);
-        assert_eq!(live, Config::parse(&file));
+    fn a_file_cut_off_after_any_line_resets_nothing() {
+        let current = Config {
+            wide: false, notch: true, focus: 40, discord_app: "123456789012345678".into(), ..Config::default()
+        };
+        let text = current.text();
+        for (end, _) in text.match_indices('\n') {
+            if let Some(live) = Config::update(&text[..=end], &current) {
+                assert_eq!(live, current, "{}", &text[..=end]);
+            }
+        }
+    }
+
+    #[test]
+    fn external_settings_update_the_live_config_without_resetting_omitted_keys() {
+        let current = Config { notch: true, wide: false, ..Config::default() };
+        let updated = Config::update("wide = yes\n", &current).unwrap();
+        assert!(updated.wide);
+        assert!(updated.notch);
     }
 
     #[test]
     fn malformed_and_partial_lines_reject_the_whole_update() {
-        assert!(Config::update("notch = no\nwide").is_none());
-        assert!(Config::update("notch = no\nthis line is half-written").is_none());
-        assert!(Config::update("notch = perhaps\n").is_none());
-        assert!(Config::update("").is_none());
+        let current = Config::default();
+        assert!(Config::update("notch = no\nwide", &current).is_none());
+        assert!(Config::update("notch = no\nthis line is half-written", &current).is_none());
+        assert!(Config::update("notch = perhaps\n", &current).is_none());
+        assert!(Config::update("", &current).is_none());
     }
 
     #[test]
@@ -1353,14 +1370,15 @@ mod tests {
 
     #[test]
     fn update_handles_blank_lines_bom_crlf_tabs_and_rejects_empty_keys() {
+        let current = Config::default();
         let text = "\u{feff}# header = ignored\r\n\r\nwide = no\r\n\r\ntheme_picture_place = 120\t25\t75\r\nfuture_key = 42\r\n\r\n";
-        let updated = Config::update(text).unwrap();
+        let updated = Config::update(text, &current).unwrap();
         assert!(!updated.wide);
         assert_eq!(updated.theme.spots[0], Spot { zoom: 120, across: 25, down: 75 });
-        assert!(Config::update("# only = a comment\n\n").is_none());
-        assert!(Config::update("= value\n").is_none());
-        assert!(Config::update("   = value\n").is_none());
-        assert!(Config::update("wide = no\n\n= oops\n").is_none());
+        assert!(Config::update("# only = a comment\n\n", &current).is_none());
+        assert!(Config::update("= value\n", &current).is_none());
+        assert!(Config::update("   = value\n", &current).is_none());
+        assert!(Config::update("wide = no\n\n= oops\n", &current).is_none());
     }
 
     #[test]
@@ -1486,7 +1504,7 @@ mod tests {
         t2.join().unwrap();
 
         let final_text = fs::read_to_string(&target).unwrap();
-        let final_cfg = Config::update(&final_text).unwrap();
+        let final_cfg = Config::update(&final_text, &base).unwrap();
         // Both threads finish on i = 14: notch = true, wide = false.
         assert!(final_cfg.notch);
         assert!(!final_cfg.wide);
@@ -1650,7 +1668,7 @@ mod tests {
         fs::rename(&external_tmp, &target).unwrap();
 
         let received = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let parsed = Config::update(&received).unwrap();
+        let parsed = Config::update(&received, &second).unwrap();
         assert!(parsed.theme.snow);
         assert!(parsed.notch);
         assert!(!parsed.wide);
@@ -1658,13 +1676,13 @@ mod tests {
         // An external in-place edit must also be delivered.
         fs::write(&target, external_text.replace("theme_snow = yes", "theme_snow = no")).unwrap();
         let received2 = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let parsed2 = Config::update(&received2).unwrap();
+        let parsed2 = Config::update(&received2, &parsed).unwrap();
         assert!(!parsed2.theme.snow);
 
         // Malformed write must leave active settings untouched.
         fs::write(&target, "theme_snow = yes\nunfinished").unwrap();
         let broken = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(Config::update(&broken).is_none());
+        assert!(Config::update(&broken, &parsed2).is_none());
 
         // Invalid UTF-8 bytes must be ignored without stopping the watcher, and a
         // subsequent valid edit must still be delivered.
@@ -1672,7 +1690,7 @@ mod tests {
         assert!(seen_rx.recv_timeout(SETTLE + Duration::from_millis(200)).is_err());
         fs::write(&target, external_text.replace("theme_snow = no", "theme_snow = yes")).unwrap();
         let recovered = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(Config::update(&recovered).unwrap().theme.snow);
+        assert!(Config::update(&recovered, &parsed2).unwrap().theme.snow);
 
         drop(watch);
         fs::remove_dir_all(&dir).unwrap();
@@ -1720,7 +1738,7 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         fs::write(&real, Config { wide: false, ..Config::default() }.text()).unwrap();
         let text = seen.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(!Config::update(&text).unwrap().wide);
+        assert!(!Config::update(&text, &Config::default()).unwrap().wide);
         drop(watch);
         fs::remove_dir_all(&base).unwrap();
     }

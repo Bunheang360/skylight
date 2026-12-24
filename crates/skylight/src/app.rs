@@ -284,7 +284,7 @@ pub fn run() -> Result<()> {
         // Reconcile once after installing the watcher so edits made between
         // Config::load() and watcher registration are not missed.
         if let Ok(text) = std::fs::read_to_string(Config::path()) {
-            if let Some(config) = Config::update(&text) {
+            if let Some(config) = Config::update(&text, &a.config) {
                 if a.sync_config(config).unwrap_or(false) {
                     a.saved_config = a.config.clone();
                 }
@@ -987,7 +987,7 @@ impl App {
                         if Config::is_own_save(latest_gen, &fresh) { continue; }
                         fresh
                     };
-                    if let Some(config) = Config::update(&text) {
+                    if let Some(config) = Config::update(&text, &self.config) {
                         let changed = if self.save_trouble.is_some() {
                             // Pending local edits failed to save earlier; retry merging
                             // them into the newly valid file instead of reverting them.
