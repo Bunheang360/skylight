@@ -177,6 +177,15 @@ fn tall(tasks: usize) -> f32 {
     field(tasks) + FIELD + FOOT
 }
 
+/// Where the task at `at` is once the one at `went` has gone, unless it is that one.
+fn moved_up(at: usize, went: Option<usize>) -> Option<usize> {
+    match went {
+        Some(w) if w == at => None,
+        Some(w) if w < at => Some(at - 1),
+        _ => Some(at),
+    }
+}
+
 /// Where the cross is on a card this wide.
 fn cross_x(width: f32) -> f32 {
     width - PAD - 10.0
@@ -394,7 +403,9 @@ impl Todo {
     }
 
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
-        if let Some(at) = self.going {
+        // What was on screen when it was pressed, before a task goes.
+        let (count, from, went) = (self.list.tasks.len(), self.from, self.going);
+        if let Some(at) = went {
             // Its tick pressed again keeps the task. Anything else is done
             // after the task has gone.
             let row = at as f32 - (self.from / ROW).round();
@@ -414,7 +425,6 @@ impl Todo {
                 return Ok(true);
             }
         }
-        let count = self.list.tasks.len();
         let top = field(count);
         if (top..top + FIELD).contains(&y) && (PAD..self.wide_card - PAD).contains(&x) {
             if draft::on_button(x, (PAD, self.wide_card - PAD * 2.0)) && !self.draft.empty() {
@@ -429,10 +439,12 @@ impl Todo {
         if row < 0.0 || row >= rows(count) as f32 {
             return Ok(false);
         }
-        let at = (self.from / ROW).round() as usize + row as usize;
+        let at = (from / ROW).round() as usize + row as usize;
         if at >= count {
             return Ok(false);
         }
+        // The task that went has nothing left to press.
+        let Some(at) = moved_up(at, went) else { return Ok(true) };
         let (repeat, cross) = (repeat_x(self.wide_card), cross_x(self.wide_card));
         let Some(button) = [CHECK_X, repeat, cross].into_iter().find(|b| (x - b).abs() <= NEAR) else {
             return Ok(false);
@@ -530,6 +542,15 @@ mod tests {
         l.tasks.clear();
         l.restore(5, task.clone());
         assert_eq!(l.tasks, [task]);
+    }
+
+    #[test]
+    fn a_press_stays_on_its_task_when_one_above_goes() {
+        let mut l = list();
+        let pressed = l.tasks[2].clone();
+        l.remove(0);
+        assert_eq!(moved_up(2, Some(0)).map(|at| &l.tasks[at]), Some(&pressed));
+        assert_eq!((moved_up(0, Some(1)), moved_up(1, Some(1)), moved_up(1, None)), (Some(0), None, Some(1)));
     }
 
     fn list() -> List {
