@@ -312,6 +312,28 @@ fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, commands: bool) -> 
     Ok(())
 }
 
+fn prune_hook_groups(list: &mut Vec<Value>, ours: &impl Fn(&Value) -> bool) -> bool {
+    let mut removed_any = false;
+    list.retain_mut(|group| {
+        let Some(hooks) = group
+            .as_object_mut()
+            .and_then(|g| g.get_mut("hooks"))
+            .and_then(Value::as_array_mut)
+        else {
+            // Preserve malformed or unknown group structures untouched.
+            return true;
+        };
+        let before = hooks.len();
+        hooks.retain(|h| !ours(h));
+        if hooks.len() != before {
+            removed_any = true;
+        }
+        // Drop the group only if filtering emptied its hooks array.
+        !hooks.is_empty() || before == 0
+    });
+    removed_any
+}
+
 fn remove(all: &mut Map<String, Value>) {
     let ours = |v: &Value| is_our_command_entry(v, true);
     if let Some(obj) = all.get_mut(OURS).and_then(Value::as_object_mut) {
@@ -330,12 +352,7 @@ fn remove(all: &mut Map<String, Value>) {
         }
         if let Some(list) = obj.get_mut("PreToolUse").and_then(Value::as_array_mut) {
             let before = list.len();
-            list.retain(|group| {
-                !group["hooks"]
-                    .as_array()
-                    .is_some_and(|h| !h.is_empty() && h.iter().all(ours))
-            });
-            if list.len() != before {
+            if prune_hook_groups(list, &ours) {
                 had_ours = true;
             }
             if list.is_empty() && before > 0 {
@@ -351,7 +368,7 @@ fn remove(all: &mut Map<String, Value>) {
         hooks.retain(|_, list| {
             let Some(list) = list.as_array_mut() else { return true };
             let had = list.len();
-            list.retain(|group| !group["hooks"].as_array().is_some_and(|h| !h.is_empty() && h.iter().all(ours)));
+            prune_hook_groups(list, &ours);
             !list.is_empty() || had == 0
         });
         if hooks.is_empty() && before > 0 {
@@ -595,5 +612,95 @@ mod tests {
         assert_eq!(all[OURS]["custom_note"], "keep me");
         assert!(all[OURS].get("PreToolUse").is_none());
         assert!(all[OURS].get("Stop").is_none());
+    }
+
+    #[test]
+    fn remove_prunes_mixed_hook_groups_without_touching_user_hooks() {
+        // Tool 0/1: mixed group with matcher + metadata, plus legacy island-hook
+        // and malformed/empty group entries that must be preserved untouched.
+        let mut tool01 = object(json!({
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "^Bash$",
+                        "note": "keep-meta",
+                        "hooks": [
+                            { "type": "command", "command": "C:/x/skylight-hook.exe", "args": ["ask"] },
+                            { "type": "command", "command": "my-user-hook" }
+                        ]
+                    },
+                    {
+                        "matcher": "^Edit$",
+                        "hooks": [
+                            { "type": "command", "command": "/usr/local/bin/island-hook ask 1" },
+                            { "type": "command", "command": "my-other-hook" }
+                        ]
+                    },
+                    {
+                        "matcher": "^OnlyOurs$",
+                        "hooks": [
+                            { "type": "command", "command": "C:/x/skylight-hook.exe", "args": ["event"] }
+                        ]
+                    },
+                    { "matcher": "^Empty$", "hooks": [] },
+                    { "matcher": "^Malformed$", "hooks": "not-an-array" },
+                    "raw-string-entry"
+                ]
+            }
+        }));
+        assert!(has_skylight_entry(&serde_json::to_string(&tool01).unwrap(), 0, false));
+        assert!(has_skylight_entry(&serde_json::to_string(&tool01).unwrap(), 1, true));
+
+        remove(&mut tool01);
+        let text01 = serde_json::to_string(&tool01).unwrap();
+        assert!(!has_skylight_entry(&text01, 0, false));
+        assert!(!has_skylight_entry(&text01, 0, true));
+        assert!(!has_skylight_entry(&text01, 1, false));
+        assert!(!has_skylight_entry(&text01, 1, true));
+
+        let groups01 = tool01["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(groups01.len(), 5);
+        assert_eq!(groups01[0]["matcher"], "^Bash$");
+        assert_eq!(groups01[0]["note"], "keep-meta");
+        assert_eq!(groups01[0]["hooks"], json!([{ "type": "command", "command": "my-user-hook" }]));
+        assert_eq!(groups01[1]["matcher"], "^Edit$");
+        assert_eq!(groups01[1]["hooks"], json!([{ "type": "command", "command": "my-other-hook" }]));
+        assert_eq!(groups01[2], json!({ "matcher": "^Empty$", "hooks": [] }));
+        assert_eq!(groups01[3], json!({ "matcher": "^Malformed$", "hooks": "not-an-array" }));
+        assert_eq!(groups01[4], json!("raw-string-entry"));
+
+        // Tool 2: mixed PreToolUse group inside "skylight" object.
+        let mut tool2 = object(json!({
+            "skylight": {
+                "custom": "keep",
+                "PreToolUse": [
+                    {
+                        "matcher": "^(ask_question|run_command)$",
+                        "note": "keep-tool2-meta",
+                        "hooks": [
+                            { "type": "command", "command": "C:/x/skylight-hook.exe ask 2", "timeout": 300 },
+                            { "type": "command", "command": "my-tool2-hook" }
+                        ]
+                    },
+                    {
+                        "matcher": "^ask_question$",
+                        "hooks": [
+                            { "type": "command", "command": "/opt/island-hook ask 2", "timeout": 300 }
+                        ]
+                    }
+                ]
+            }
+        }));
+        assert!(has_skylight_entry(&serde_json::to_string(&tool2).unwrap(), 2, false));
+        remove(&mut tool2);
+        let text2 = serde_json::to_string(&tool2).unwrap();
+        assert!(!has_skylight_entry(&text2, 2, false));
+        assert!(!has_skylight_entry(&text2, 2, true));
+        assert_eq!(tool2[OURS]["custom"], "keep");
+        let groups2 = tool2[OURS]["PreToolUse"].as_array().unwrap();
+        assert_eq!(groups2.len(), 1);
+        assert_eq!(groups2[0]["matcher"], "^(ask_question|run_command)$");
+        assert_eq!(groups2[0]["note"], "keep-tool2-meta");
+        assert_eq!(groups2[0]["hooks"], json!([{ "type": "command", "command": "my-tool2-hook" }]));
     }
 }
