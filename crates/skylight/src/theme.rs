@@ -85,6 +85,8 @@ pub struct Theme {
     pub pen: u32,
     /// Snow inside, behind what is written there.
     pub snow: bool,
+    /// Christmas trees and a string of lights, likewise.
+    pub tree: bool,
     /// Corners of the open island, and their size in DIPs.
     pub corner: Corner,
     pub round: u32,
@@ -115,6 +117,7 @@ pub struct Preset {
     pub line: [u8; 3],
     pub kit: Option<Kit>,
     pub snow: bool,
+    pub tree: bool,
     blur: u32,
     vivid: u32,
     edge: u32,
@@ -134,7 +137,7 @@ impl Preset {
 const fn plain(
     name: &'static str, back: Back, tint: [u8; 3], cover: u32, blur: u32, vivid: u32, edge: u32, shine: u32,
 ) -> Preset {
-    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false }
+    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false, tree: false }
 }
 
 pub const PRESETS: [Preset; 14] = [
@@ -150,19 +153,19 @@ pub const PRESETS: [Preset; 14] = [
     plain("Picture", Back::Picture, [0, 0, 0], 38, 0, 100, 24, 0),
     Preset {
         name: "Edgerunners", back: Back::Picture, tint: [36, 13, 3], cover: 60, blur: 0, vivid: 125, edge: 100, shine: 0,
-        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false,
+        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false, tree: false,
     },
     Preset {
         name: "Spider-Man", back: Back::Picture, tint: [6, 3, 18], cover: 48, blur: 0, vivid: 120, edge: 100, shine: 0,
-        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false,
+        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false, tree: false,
     },
     Preset {
         name: "Hunter x Hunter", back: Back::Picture, tint: [4, 14, 5], cover: 54, blur: 0, vivid: 115, edge: 100, shine: 0,
-        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false,
+        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false, tree: false,
     },
     Preset {
         name: "Christmas", back: Back::Solid, tint: [98, 10, 22], cover: 100, blur: 0, vivid: 100, edge: 70, shine: 22,
-        line: [255, 205, 110], pen: 1, corners: None, kit: None, snow: true,
+        line: [255, 205, 110], pen: 1, corners: None, kit: None, snow: true, tree: true,
     },
 ];
 
@@ -171,7 +174,7 @@ impl Default for Theme {
         let p = &PRESETS[0];
         Self {
             back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
-            line: p.line, pen: p.pen, snow: p.snow, corner: Corner::Round, round: 42, kept: None, kit: None,
+            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, corner: Corner::Round, round: 42, kept: None, kit: None,
             pictures: Default::default(),
             spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot()],
         }
@@ -192,7 +195,7 @@ impl Theme {
         self.kept = kept;
         (self.back, self.tint, self.cover, self.blur, self.vivid) = (p.back, p.tint, p.cover, p.blur, p.vivid);
         (self.edge, self.shine, self.line, self.pen, self.kit) = (p.edge, p.shine, p.line, p.pen, p.kit);
-        self.snow = p.snow;
+        (self.snow, self.tree) = (p.snow, p.tree);
     }
 
     /// The preset this still is, if nothing was changed since. A kit stays
@@ -201,8 +204,8 @@ impl Theme {
         PRESETS.iter().position(|p| {
             p.kit == self.kit
                 && (p.kit.is_some()
-                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, p.line, p.pen, p.snow)
-                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen, self.snow))
+                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, p.line, p.pen, p.snow, p.tree)
+                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen, self.snow, self.tree))
         })
     }
 

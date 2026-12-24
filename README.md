@@ -27,7 +27,7 @@ when you point at it, and gets out of the way of your windows.
 - **Calls:** time, volume and mute while your microphone is in use, and who is talking.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
-- **Your look:** fourteen themes, among them Christmas with falling snow, and Edgerunners, Spider-Man and
+- **Your look:** fourteen themes, among them Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
   Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
   the colour and width of the outline, and your own picture, zoomed and placed as you like.
 - **Out of the way:** it can hide while an app window is where it sits, and comes back when that is gone.

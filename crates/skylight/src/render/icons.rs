@@ -67,6 +67,26 @@ pub const MIXER: Icon = Icon {
     fill: "M8.2 5.2 L8.2 7.8 L9 7.8 L9 5.2 Z M15 10.7 L15 13.3 L15.8 13.3 L15.8 10.7 Z M10.2 16.2 L10.2 18.8 L11 18.8 L11 16.2 Z",
     line: "M4 6.5 L20 6.5 M4 12 L20 12 M4 17.5 L20 17.5", pen: (2.6, 1.7),
 };
+/// A Christmas tree in three layers, from the lowest, and what is on it.
+pub const TREE_LOW: Icon = Icon {
+    fill: "M12 9 L20.2 19.8 C18.6 21.6 16.8 19.9 15.2 21 C13.6 22 10.4 22 8.8 21 C7.2 19.9 5.4 21.6 3.8 19.8 Z", line: "", pen: (0.8, 0.0),
+};
+pub const TREE_MIDDLE: Icon = Icon {
+    fill: "M12 5.4 L17.9 14.4 C16.6 16 15.2 14.6 14 15.5 C13 16.2 11 16.2 10 15.5 C8.8 14.6 7.4 16 6.1 14.4 Z", line: "", pen: (0.8, 0.0),
+};
+pub const TREE_TOP: Icon = Icon {
+    fill: "M12 2.4 L15.9 9.2 C14.8 10.6 13.9 9.5 13 10.1 C12.4 10.5 11.6 10.5 11 10.1 C10.1 9.5 9.2 10.6 8.1 9.2 Z", line: "", pen: (0.8, 0.0),
+};
+pub const TREE_GARLAND: Icon = Icon {
+    fill: "", pen: (0.0, 0.36),
+    line: "M10.2 6.6 C11.4 8 13.2 7.9 14.6 7.2 M8.3 11.4 C10.6 13.6 14 13.2 16.4 12.3 M6.1 17 C9.4 19.2 14.6 18.4 18.4 17.4",
+};
+pub const TREE_SNOW: Icon = Icon {
+    fill: "", pen: (0.0, 1.1),
+    line: "M12 2.6 L13.6 5.4 M12 2.6 L10.4 5.4 M8.1 9.2 C9.2 10.6 10.1 9.5 11 10.1 M13 10.1 C13.9 9.5 14.8 10.6 15.9 9.2 \
+           M6.1 14.4 C7.4 16 8.8 14.6 10 15.5 M14 15.5 C15.2 14.6 16.6 16 17.9 14.4 \
+           M3.8 19.8 C5.4 21.6 7.2 19.9 8.8 21 M15.2 21 C16.8 19.9 18.6 21.6 20.2 19.8",
+};
 const STAR_SHAPE: &str = "M12 4.4 L14.3 9.3 L19.6 10 L15.7 13.7 L16.7 19 L12 16.4 L7.3 19 L8.3 13.7 L4.4 10 L9.7 9.3 Z";
 pub const STAR: Icon = Icon { fill: STAR_SHAPE, line: "", pen: (1.6, 0.0) };
 pub const STAR_LINE: Icon = Icon { fill: "", line: STAR_SHAPE, pen: (0.0, 1.6) };

@@ -670,6 +670,13 @@ impl Settings {
                     c.disc(at, side, &c.white(0.9)?);
                 }
             }
+            if p.tree {
+                let middle = (body.0 + body.2 / 2.0, body.1 + body.3 / 2.0);
+                for (icon, ink) in crate::tree::LAYERS {
+                    tinted(c, icon, middle, body.3 - 3.0, ink, 1.0)?;
+                }
+                tinted(c, &icons::STAR, (middle.0, body.1 + 4.0), 8.0, rgb(p.line), 1.0)?;
+            }
             if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
             }
