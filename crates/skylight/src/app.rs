@@ -317,6 +317,11 @@ pub fn run() -> Result<()> {
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
         for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
+            // Switched off in the file while the island was closed.
+            if !on && connect::present(tool) {
+                a.let_go(tool);
+                continue;
+            }
             if should_renew_tool(on, connect::available(tool), connect::present(tool)) {
                 if tool == 2 {
                     let installed = connect::installed_commands(tool).unwrap_or(false);
@@ -1108,8 +1113,7 @@ impl App {
     }
 
     fn wanted(&self, tool: usize) -> bool {
-        let hook_connected = tool == 1 || connect::connected(tool);
-        tool_wanted(&self.config, tool, hook_connected)
+        tool_wanted(&self.config, tool)
     }
 
     fn desk(&mut self, desk: ai::Desk) -> Result<()> {
@@ -2118,12 +2122,13 @@ impl FavouriteSync {
 }
 
 /// Whether incoming events for `tool` should be accepted and allowed to create
-/// or update the AI view.
-fn tool_wanted(config: &Config, tool: usize, hook_connected: bool) -> bool {
+/// or update the AI view. Goes by the switches alone: the tool's settings file
+/// may be half written just now, and a hook can also be in a project's own file.
+fn tool_wanted(config: &Config, tool: usize) -> bool {
     match tool {
-        0 => config.hooked && hook_connected,
+        0 => config.hooked,
         1 => config.logged,
-        2 => config.agent && hook_connected,
+        2 => config.agent,
         _ => false,
     }
 }
@@ -2293,20 +2298,16 @@ mod tests {
     #[test]
     fn external_disable_stops_tool_zero_events_and_reconnect() {
         let enabled = Config { hooked: true, logged: true, agent: true, ..Config::default() };
-        assert!(tool_wanted(&enabled, 0, true));
-        assert!(tool_wanted(&enabled, 1, false));
-        assert!(tool_wanted(&enabled, 2, true));
+        assert!((0..3).all(|tool| tool_wanted(&enabled, tool)));
 
         // Disabling tool 0 in settings.txt blocks incoming events immediately,
-        // even if hook removal failed and hook_connected is still true.
+        // even if hook removal failed.
         let disabled = Config { hooked: false, logged: true, agent: true, ..Config::default() };
-        assert!(!tool_wanted(&disabled, 0, true));
-        assert!(!tool_wanted(&disabled, 0, false));
+        assert!(!tool_wanted(&disabled, 0));
         assert!(!should_renew_tool(disabled.hooked, true, true));
 
         // Once the hook is removed, even flipping hooked back to true in
         // settings.txt cannot reconnect tool 0 on startup.
-        assert!(!tool_wanted(&enabled, 0, false));
         assert!(!should_renew_tool(enabled.hooked, true, false));
     }
 

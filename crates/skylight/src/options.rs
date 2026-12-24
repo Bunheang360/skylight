@@ -121,6 +121,8 @@ impl App {
                     let note = match (found, on, heard) {
                         (false, ..) => if cfg!(target_os = "macos") { "Not found on this Mac" } else { "Not found on this PC" },
                         (_, false, _) => "Off",
+                        // Switched on in the file, which never adds a hook.
+                        (_, true, _) if i == 1 && !connect::connected(1) => "On. To answer it here, turn it off and on again",
                         // It runs nothing of others until the user agrees.
                         (_, true, _) if i == 1 => "On. To answer it here, type /hooks in it and trust Skylight",
                         (_, true, false) if i == 2 => "On. Appears after your next message",
@@ -948,7 +950,14 @@ impl App {
             return Ok(false);
         }
         self.config = config;
-        self.follow(&before)?;
+        // First, and whatever becomes of the rest: a tool that was switched off
+        // must not keep our hook because something could not be drawn.
+        let disconnects = external_ai_disconnects(&before, &self.config);
+        for tool in (0..disconnects.len()).filter(|t| disconnects[*t]) {
+            self.let_go(tool);
+        }
+        // This edit is not seen again, so a step that fails does not stop the others.
+        let mut done = self.follow(&before);
         self.shades = self.config.theme.shades();
         self.state.wide = self.config.wide;
         self.state.quiet = self.config.hide_when_idle && self.settings.is_none();
@@ -965,8 +974,8 @@ impl App {
             }
         }
         if !self.config.calls && before.calls {
-            self.voice(None)?;
-            self.call(None)?;
+            done = done.and(self.voice(None));
+            done = done.and(self.call(None));
         }
         if self.config.notify != before.notify {
             self.notices.allow(self.config.notify.clone());
@@ -977,31 +986,10 @@ impl App {
         if self.config.logged != before.logged {
             ai::follow(self.config.logged);
         }
-        let disconnects = external_ai_disconnects(&before, &self.config);
-        let mut disconnected_any = false;
-        for (i, off) in disconnects.into_iter().enumerate() {
-            if off {
-                if i == 0 || i == 2 {
-                    // External edits may revoke access by removing the hook,
-                    // even though they can never grant consent to install one.
-                    // Store errors per tool so a follow-up fill_settings(None, None)
-                    // refresh preserves every failure until resolved.
-                    match connect::set(i, false, false) {
-                        Ok(()) => self.disconnect_trouble[i] = None,
-                        Err(err) => {
-                            let message = disconnect_error_message(i, &err);
-                            eprintln!("skylight: {message}");
-                            self.disconnect_trouble[i] = Some(message);
-                        }
-                    }
-                }
-                if let Some(view) = self.views.ai.as_mut() {
-                    view.disconnect(&self.ui, i)?;
-                    disconnected_any = true;
-                }
+        if let Some(view) = self.views.ai.as_mut().filter(|_| disconnects.contains(&true)) {
+            for tool in (0..disconnects.len()).filter(|t| disconnects[*t]) {
+                done = done.and(view.disconnect(&self.ui, tool));
             }
-        }
-        if disconnected_any {
             self.sync_ai();
         }
         if self.config.startup != before.startup {
@@ -1011,7 +999,18 @@ impl App {
             let seq = self.fav_sync.begin_external();
             let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone(), seq));
         }
-        Ok(true)
+        done.map(|()| true)
+    }
+
+    /// Takes our hook out of a tool that was switched off in the file. An edit
+    /// there may do that, but never add one. What went wrong stays on the
+    /// tool's row until it is solved.
+    pub(super) fn let_go(&mut self, tool: usize) {
+        self.disconnect_trouble[tool] = connect::set(tool, false, false).err().map(|err| {
+            let message = disconnect_error_message(tool, &err);
+            eprintln!("skylight: {message}");
+            message
+        });
     }
 
     pub(super) fn save_config(&mut self) {
