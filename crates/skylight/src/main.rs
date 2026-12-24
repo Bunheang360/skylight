@@ -16,6 +16,8 @@ mod autostart;
 #[cfg_attr(target_os = "macos", path = "mac/boot.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/boot.rs")]
 mod boot;
+mod angel;
+mod angel_word;
 mod config;
 mod connect;
 mod guide;

@@ -381,6 +381,7 @@ impl App {
         // Before anything is drawn.
         crate::theme::set_paper(config.theme.paper() && windows.camera().is_none());
         crate::theme::set_cute(config.theme.ribbon);
+        crate::theme::set_angel(config.theme.angel);
         crate::theme::set_accent(config.theme.line);
         // The theme's rounded font, where the system has it.
         let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
@@ -876,7 +877,9 @@ impl App {
             _ => PILL,
         };
         let width = if open { wide } else { size.0 };
-        let reach = if out { width / 2.0 + GAP + long / 2.0 } else { 0.0 };
+        // The Angel theme's wings stick out, and what is beside stays clear.
+        let ears = if self.config.theme.angel { crate::angel::reach(open) } else { 0.0 };
+        let reach = if out { width / 2.0 + ears + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + shift + reach)?;
         // Smaller while hidden, so its outline never peeks out.
         // Beside the camera it is no taller than the camera's row.
@@ -890,7 +893,7 @@ impl App {
         self.follow_music();
 
         let from = left(wide) + shift;
-        let end = from + wide + if out { GAP + long } else { 0.0 };
+        let end = from + wide + if out { ears + GAP + long } else { 0.0 };
         self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.watch();
