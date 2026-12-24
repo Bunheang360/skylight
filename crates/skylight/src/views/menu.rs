@@ -14,7 +14,7 @@ const HEAD: f32 = 50.0;
 const ROW: f32 = 42.0;
 const FOOT: f32 = 14.0;
 /// More rows than this scroll.
-const SHOWN: usize = 8;
+const SHOWN: usize = 9;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
@@ -27,6 +27,7 @@ pub enum Page {
     /// Only in the window, like the ones below it.
     Island,
     Focus,
+    Todo,
     Keys,
     Music,
     Ai,
@@ -98,6 +99,7 @@ pub enum Pick {
     Devices,
     Page(Page),
     Focus,
+    Todo,
     Hush,
     Wide,
     Snow,

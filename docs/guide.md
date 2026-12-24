@@ -11,6 +11,7 @@
   - [Messages from a chat app](#messages-from-a-chat-app)
 - [Memory](#memory)
 - [Focus timer](#focus-timer)
+- [To-do](#to-do)
 - [Builds and tests](#builds-and-tests)
 - [Shortcuts](#shortcuts)
 - [Settings](#settings)
@@ -121,6 +122,18 @@ Its card is on the island to start it from: open the island, swipe to it and pre
 notch**) under Focus timer in settings takes the card off or puts it back, as does **Show focus
 timer** in the right-click menu. Settings can change both lengths, and pause your music during breaks.
 
+## To-do
+
+A list of what needs doing today. It is off at first: turn on **Show to-do list** in the right-click
+menu, or **Add to island** (or **Add to notch**) under To-do in settings. Then open the island and
+swipe to it.
+
+Click the field, type a task and press Enter. Esc leaves the field. Click the circle when a task is
+done, and it is removed. The cross removes it too. Five tasks show at once, and the rest scroll.
+
+The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
+Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.
+
 ## Builds and tests
 
 Put `sky` in front of a command:
@@ -155,5 +168,6 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **AI tools** | Which tools are connected, usage, replies |
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
+| **To-do** | Its card |
 | **Shortcuts** | On or off, and which keys |
 | **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |

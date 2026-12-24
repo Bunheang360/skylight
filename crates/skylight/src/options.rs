@@ -194,6 +194,10 @@ impl App {
         switch("Show focus timer", self.config.focus_card, Pick::Focus)
     }
 
+    fn listing(&self) -> Row {
+        switch("Show to-do list", self.config.todo_card, Pick::Todo)
+    }
+
     /// The quick menu on the island. Everything else is in the window.
     pub(super) fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
         let more = |label, page| Row::new(label, End::More, Pick::Page(page));
@@ -213,6 +217,7 @@ impl App {
             Page::Talk => ("Calls", self.rows(page, trouble)),
             _ => ("Quick settings", vec![
                 self.timing(),
+                self.listing(),
                 more("Themes", Page::Look),
                 more("Music", Page::Music),
                 more("AI tools", Page::Ai),
@@ -360,6 +365,11 @@ impl App {
                 items.push(slide("Work", " min", (1, 120), c.focus.min(120), Slide::Work));
                 items.push(slide("Break", " min", (1, 60), c.rest.min(60), Slide::Rest));
                 items.push(on("Pause music during breaks", c.quiet_break, Pick::Hush, ""));
+            }
+            Page::Todo => {
+                let add = if c.notch { "Add to notch" } else { "Add to island" };
+                let card = switch(add, c.todo_card, Pick::Todo);
+                items.push(Item::Row(card.note("Swipe sideways on the open card to find it, then type a task".into())));
             }
             Page::Keys => {
                 let note = if self.taken.is_empty() { String::new() } else { format!("{} in use elsewhere", self.taken.join(", ")) };
@@ -618,6 +628,7 @@ impl App {
             Pick::Power => c.power ^= true,
             Pick::Devices => c.devices ^= true,
             Pick::Focus => c.focus_card ^= true,
+            Pick::Todo => c.todo_card ^= true,
             Pick::Hush => c.quiet_break ^= true,
             Pick::Lyrics => c.lyrics ^= true,
             Pick::LyricsBeside => c.lyrics_beside ^= true,
@@ -817,6 +828,11 @@ impl App {
             }
             self.state.set_ready(Kind::Focus, now.focus_card);
             self.focus_changed();
+        }
+        if now.todo_card != before.todo_card {
+            self.state.set_ready(Kind::Todo, now.todo_card);
+            // Closes it, should it be open.
+            self.state.set_live(Kind::Todo, false);
         }
         if (now.focus, now.rest) != (before.focus, before.rest) {
             if let Some(view) = &mut self.views.focus {

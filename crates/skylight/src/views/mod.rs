@@ -3,6 +3,10 @@
 
 pub mod ai;
 pub mod call;
+#[cfg_attr(windows, path = "../windows/views/clock.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/views/clock.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
+mod clock;
 pub mod draft;
 pub mod focus;
 pub mod guide;
@@ -16,6 +20,7 @@ pub mod parts;
 pub mod run;
 pub mod status;
 pub mod tick;
+pub mod todo;
 pub mod touch;
 pub mod voice;
 

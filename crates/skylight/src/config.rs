@@ -97,6 +97,8 @@ pub struct Config {
     pub quiet_break: bool,
     /// The focus timer's card is on the island.
     pub focus_card: bool,
+    /// The to-do card is on the island.
+    pub todo_card: bool,
     /// Keyboard shortcuts on or off, and what they are: open, next player,
     /// play or pause.
     pub shortcuts: bool,
@@ -142,7 +144,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
@@ -280,6 +282,7 @@ impl Config {
                 "break_minutes" => c.rest = value.parse().unwrap_or(5).clamp(1, 600),
                 "pause_music_on_break" => c.quiet_break = on,
                 "focus_on_island" => c.focus_card = on,
+                "todo_on_island" => c.todo_card = on,
                 "shortcuts" => c.shortcuts = on,
                 "key_open" => c.keys[0] = value.into(),
                 "key_next_player" => c.keys[1] = value.into(),
@@ -429,6 +432,8 @@ impl Config {
              pause_music_on_break = {}\n\
              # The focus timer's card on the island, to start it from.\n\
              focus_on_island = {}\n\
+             # The to-do card on the island. Its tasks are in todo.txt, beside this file.\n\
+             todo_on_island = {}\n\
              # Such as Ctrl+Alt+I or Win+Shift+F5. Leave empty for none.\n\
              shortcuts = {}\n\
              key_open = {}\n\
@@ -454,7 +459,7 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -511,6 +516,7 @@ mod tests {
             rest: 10,
             quiet_break: true,
             focus_card: false,
+            todo_card: true,
             shortcuts: false,
             keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into()],
             font: Some("Some Font".into()),

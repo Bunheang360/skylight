@@ -29,6 +29,11 @@ fn format(at: i64, shape: &str) -> String {
     }
 }
 
+/// The local date, to tell one day from the next.
+pub(super) fn day(at: i64) -> String {
+    format(at, "%Y-%m-%d")
+}
+
 /// Local clock time, with the weekday when it is not soon.
 pub(super) fn moment(at: i64, now: i64) -> String {
     let time = format(at, if twelve_hours() { "%l:%M %p" } else { "%H:%M" });

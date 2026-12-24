@@ -64,7 +64,7 @@ const LINK: f32 = 68.0;
 const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
-const TABS: [Tab; 9] = [
+const TABS: [Tab; 10] = [
     (Page::Look, "Appearance", &icons::DROP, (0.35, 0.34, 0.84)),
     (Page::Island, "Island", &icons::ISLAND, (0.3, 0.3, 0.33)),
     (Page::Notices, "Alerts", &icons::BELL, (1.0, 0.27, 0.23)),
@@ -72,6 +72,7 @@ const TABS: [Tab; 9] = [
     (Page::Ai, "AI tools", &icons::PROMPT, (0.85, 0.47, 0.2)),
     (Page::Talk, "Calls", &icons::MIC, (0.19, 0.72, 0.35)),
     (Page::Focus, "Focus timer", &icons::TIMER, (1.0, 0.58, 0.0)),
+    (Page::Todo, "To-do", &icons::CHECK, (0.0, 0.6, 0.65)),
     (Page::Keys, "Shortcuts", &icons::KEYBOARD, (0.2, 0.55, 0.95)),
     (Page::General, "General", &icons::MIXER, (0.45, 0.45, 0.5)),
 ];

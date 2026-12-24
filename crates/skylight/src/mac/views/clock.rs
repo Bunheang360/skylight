@@ -5,6 +5,21 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
 
+/// The local date, to tell one day from the next.
+pub(super) fn day(at: i64) -> String {
+    unsafe {
+        let date: Retained<AnyObject> = msg_send![class!(NSDate), dateWithTimeIntervalSince1970: at as f64];
+        let format: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+        // Else the year follows the calendar the Mac is set to.
+        let fixed: Retained<AnyObject> =
+            msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*NSString::from_str("en_US_POSIX")];
+        let _: () = msg_send![&*format, setLocale: &*fixed];
+        let _: () = msg_send![&*format, setDateFormat: &*NSString::from_str("yyyy-MM-dd")];
+        let day: Retained<NSString> = msg_send![&*format, stringFromDate: &*date];
+        day.to_string()
+    }
+}
+
 /// Local clock time, with the weekday when it is not soon.
 pub(super) fn moment(at: i64, now: i64) -> String {
     unsafe {

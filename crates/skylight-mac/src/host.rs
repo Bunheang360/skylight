@@ -351,6 +351,7 @@ fn view_class() -> &'static AnyClass {
     class_of(&CLASS, c"SkylightView", class!(NSView), |b| unsafe {
         b.add_method(sel!(isFlipped), yes as extern "C-unwind" fn(_, _) -> _);
         b.add_method(sel!(acceptsFirstResponder), yes as extern "C-unwind" fn(_, _) -> _);
+        b.add_method(sel!(needsPanelToBecomeKey), no as extern "C-unwind" fn(_, _) -> _);
         b.add_method(
             sel!(acceptsFirstMouse:),
             first as extern "C-unwind" fn(_, _, _) -> _,
@@ -491,6 +492,9 @@ pub fn create(role: Role, proc: WNDPROC) -> HWND {
                 // clicks through.
                 let through = Bool::new(matches!(role, Role::Visual));
                 let _: () = msg_send![&*window, setIgnoresMouseEvents: through];
+                // A click leaves the keyboard with the app the user is in, as
+                // on Windows. Writing asks for it.
+                let _: () = msg_send![&*window, setBecomesKeyOnlyIfNeeded: Bool::YES];
             }
         }
         draw_in_srgb(&window);
@@ -659,6 +663,13 @@ pub fn focus(window: HWND) {
         unsafe {
             let app = app();
             let _: () = msg_send![&*app, deactivate];
+            // A panel holds the keyboard without the app being in front, and
+            // only leaving the screen for a moment lets go of it.
+            let key: Option<Object> = msg_send![&*app, keyWindow];
+            if let Some(key) = key.filter(|k| owner(k).is_some_and(|(_, titled)| !titled)) {
+                let _: () = msg_send![&*key, orderOut: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![&*key, orderFrontRegardless];
+            }
         }
         return;
     };

@@ -1,0 +1,456 @@
+//! To-do: what needs doing today. A task done once goes as soon as it is
+//! ticked, a daily one stays ticked until the next day.
+
+use super::clock::day;
+use super::draft::{self, Draft, Key, FIELD};
+use super::parts::{icon, tinted};
+use super::touch::Ripple;
+use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::config::Config;
+use crate::render::icons;
+use crate::render::text::{style, Align};
+use crate::shape::Shape;
+use crate::sources::ai::now;
+use crate::ui::{Canvas, Layer, Ui};
+use std::{fs, io, path::{Path, PathBuf}};
+use windows::core::Result;
+
+const PAD: f32 = 22.0;
+const HEAD: f32 = 42.0;
+const ROW: f32 = 32.0;
+/// Rows shown at once. The rest scroll.
+const ROWS: usize = 5;
+const GAP: f32 = 8.0;
+const FOOT: f32 = 16.0;
+const COMPACT: f32 = 204.0;
+const CHECK_X: f32 = PAD + 10.0;
+const TEXT_X: f32 = PAD + 30.0;
+const CROSS_X: f32 = W - PAD - 10.0;
+const REPEAT_X: f32 = CROSS_X - 34.0;
+/// Half the room around a button that still counts.
+const NEAR: f32 = 16.0;
+const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
+const BLUE: (f32, f32, f32) = (0.39, 0.7, 1.0);
+/// Longest task, in characters.
+const MOST: usize = 200;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Task {
+    text: String,
+    done: bool,
+    daily: bool,
+}
+
+/// The tasks without any drawing.
+#[derive(Debug, Default, PartialEq)]
+struct List {
+    /// The day the ticks belong to.
+    day: String,
+    tasks: Vec<Task>,
+}
+
+impl List {
+    fn parse(file: &str) -> Self {
+        let mut list = Self::default();
+        for line in file.lines() {
+            if let Some(day) = line.strip_prefix("day = ") {
+                list.day = day.trim().into();
+                continue;
+            }
+            let done = line.starts_with("[x] ");
+            let Some(rest) = line.strip_prefix("[ ] ").or(line.strip_prefix("[x] ")) else { continue };
+            let Some((kind @ ("once" | "daily"), text)) = rest.split_once(' ') else { continue };
+            let text = text.trim();
+            if !text.is_empty() {
+                list.tasks.push(Task { text: text.into(), done, daily: kind == "daily" });
+            }
+        }
+        list
+    }
+
+    fn write(&self) -> String {
+        let mut out = format!("day = {}\n", self.day);
+        for t in &self.tasks {
+            let mark = if t.done { 'x' } else { ' ' };
+            let kind = if t.daily { "daily" } else { "once " };
+            out += &format!("[{mark}] {kind} {}\n", t.text);
+        }
+        out
+    }
+
+    /// Takes a new task, on one line. False when there is nothing in it.
+    fn add(&mut self, text: &str) -> bool {
+        let text: String = text.replace('\n', " ").trim().chars().take(MOST).collect();
+        if text.is_empty() {
+            return false;
+        }
+        self.tasks.push(Task { text, done: false, daily: false });
+        true
+    }
+
+    /// A daily task is ticked or unticked. Any other is finished with, and goes.
+    fn tick(&mut self, at: usize) {
+        match self.tasks.get_mut(at) {
+            Some(t) if t.daily => t.done ^= true,
+            Some(_) => self.remove(at),
+            None => {}
+        }
+    }
+
+    fn repeat(&mut self, at: usize) {
+        if let Some(t) = self.tasks.get_mut(at) {
+            t.daily ^= true;
+        }
+    }
+
+    fn remove(&mut self, at: usize) {
+        if at < self.tasks.len() {
+            self.tasks.remove(at);
+        }
+    }
+
+    /// Starts `today`, if it is not the day of the ticks. True when it did.
+    fn roll(&mut self, today: &str) -> bool {
+        if today.is_empty() || self.day == today {
+            return false;
+        }
+        // Without a day there is no telling when the ticks were made.
+        if !self.day.is_empty() {
+            self.tasks.retain(|t| t.daily || !t.done);
+            self.tasks.iter_mut().for_each(|t| t.done = false);
+        }
+        self.day = today.into();
+        true
+    }
+
+    fn left(&self) -> usize {
+        self.tasks.iter().filter(|t| !t.done).count()
+    }
+}
+
+/// Where the list is kept. None when a file is there that cannot be read, so
+/// it is never written over.
+fn load(path: PathBuf) -> (List, Option<PathBuf>) {
+    match fs::read(&path) {
+        Ok(bytes) => (List::parse(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}')), Some(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (List::default(), Some(path)),
+        Err(_) => (List::default(), None),
+    }
+}
+
+fn save(path: &Path, list: &List) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("txt.new");
+    fs::write(&new, list.write())?;
+    fs::rename(new, path)
+}
+
+/// How far down the list can be scrolled.
+fn end(tasks: usize) -> f32 {
+    tasks.saturating_sub(ROWS) as f32 * ROW
+}
+
+fn rows(tasks: usize) -> usize {
+    // An empty list still says that it is.
+    tasks.clamp(1, ROWS)
+}
+
+/// Top of the text field.
+fn field(tasks: usize) -> f32 {
+    HEAD + rows(tasks) as f32 * ROW + GAP
+}
+
+fn tall(tasks: usize) -> f32 {
+    field(tasks) + FIELD + FOOT
+}
+
+pub struct Todo {
+    list: List,
+    path: Option<PathBuf>,
+    draft: Draft,
+    typing: bool,
+    /// How far the list is scrolled.
+    from: f32,
+    form: Form,
+    card: Layer,
+    /// The card is only ever opened, so this stays empty.
+    bubble: Layer,
+    ripple: Ripple,
+}
+
+impl Todo {
+    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
+        let (list, path) = load(Config::path().with_file_name("todo.txt"));
+        let mut me = Self {
+            list,
+            path,
+            draft: Draft::default(),
+            typing: false,
+            from: 0.0,
+            form: Form::Hidden,
+            card: ui.layer((W, tall(0)), |_| Ok(()))?,
+            bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
+            ripple: Ripple::new(ui, &main.content)?,
+        };
+        me.card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
+        main.content.Children()?.InsertAtTop(&me.card.visual)?;
+        bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
+        me.roll(ui)?;
+        Ok(me)
+    }
+
+    fn save(&self) {
+        if let Some(path) = &self.path {
+            // It is still on the island, and the next change tries again.
+            let _ = save(path, &self.list);
+        }
+    }
+
+    /// Looks whether a new day has begun. True when the card changed.
+    pub fn roll(&mut self, ui: &Ui) -> Result<bool> {
+        if !self.list.roll(&day(now())) {
+            return Ok(false);
+        }
+        // Nothing to keep for someone who never added a task.
+        if !self.list.tasks.is_empty() {
+            self.save();
+        }
+        self.from = self.from.min(end(self.list.tasks.len()));
+        self.draw(ui)?;
+        Ok(true)
+    }
+
+    pub fn typing(&self) -> bool {
+        self.typing
+    }
+
+    pub fn stop_typing(&mut self, ui: &Ui) -> Result<()> {
+        self.typing = false;
+        self.draw(ui)
+    }
+
+    /// Takes a typed key. True when the clipboard is wanted.
+    pub fn key(&mut self, ui: &Ui, unit: u16) -> Result<bool> {
+        if !self.typing {
+            return Ok(false);
+        }
+        match self.draft.key(unit) {
+            Key::Paste => return Ok(true),
+            Key::Changed => self.draw(ui)?,
+            Key::Send => self.add(ui)?,
+            Key::Leave => self.stop_typing(ui)?,
+            Key::Nothing => {}
+        }
+        Ok(false)
+    }
+
+    pub fn paste(&mut self, ui: &Ui, text: &str) -> Result<()> {
+        if self.typing && self.draft.put(text) == Key::Changed {
+            self.draw(ui)?;
+        }
+        Ok(())
+    }
+
+    /// Adds what was written, and shows it at the end of the list.
+    fn add(&mut self, ui: &Ui) -> Result<()> {
+        if self.list.add(&self.draft.take()) {
+            self.from = end(self.list.tasks.len());
+            self.save();
+        }
+        self.draw(ui)
+    }
+
+    fn draw(&mut self, ui: &Ui) -> Result<()> {
+        if self.form != Form::Expanded {
+            return Ok(());
+        }
+        let count = self.list.tasks.len();
+        self.card.resize(ui, (W, tall(count)))?;
+        let (list, draft, typing) = (&self.list, &self.draft, self.typing);
+        let first = (self.from / ROW).round() as usize;
+        self.card.redraw(ui, |c| {
+            c.text.draw(c.dc, "To-do", style(14.0, 650.0, Align::Left), (PAD, 14.0, 160.0, 20.0), &c.white(0.95)?)?;
+            let note = match list.left() {
+                0 if count > 0 => "All done".into(),
+                0 => String::new(),
+                n => format!("{n} left"),
+            };
+            c.text.draw(c.dc, &note, style(12.5, 560.0, Align::Right), (W - PAD - 120.0, 14.0, 120.0, 20.0), &c.white(0.55)?)?;
+            for (i, task) in list.tasks.iter().skip(first).take(ROWS).enumerate() {
+                draw_task(c, task, HEAD + (i as f32 + 0.5) * ROW)?;
+            }
+            if count == 0 {
+                let area = (PAD, HEAD, W - PAD * 2.0, ROW);
+                c.text.draw(c.dc, "Nothing for today", style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
+            }
+            draft::draw(c, draft, typing, "Add a task", !draft.empty(), (PAD, field(count), W - PAD * 2.0))
+        })
+    }
+
+    fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
+        let count = self.list.tasks.len();
+        let top = field(count);
+        if (top..top + FIELD).contains(&y) && (PAD..W - PAD).contains(&x) {
+            if draft::on_button(x, (PAD, W - PAD * 2.0)) && !self.draft.empty() {
+                self.add(ui)?;
+            } else {
+                self.typing = true;
+                self.draw(ui)?;
+            }
+            return Ok(true);
+        }
+        let row = ((y - HEAD) / ROW).floor();
+        if row < 0.0 || row >= rows(count) as f32 {
+            return Ok(false);
+        }
+        let at = (self.from / ROW).round() as usize + row as usize;
+        if at >= count {
+            return Ok(false);
+        }
+        let Some(button) = [CHECK_X, REPEAT_X, CROSS_X].into_iter().find(|b| (x - b).abs() <= NEAR) else {
+            return Ok(false);
+        };
+        self.ripple.press(ui, (left(W) + button, HEAD + (row + 0.5) * ROW), NEAR)?;
+        if button == CHECK_X {
+            self.list.tick(at);
+        } else if button == REPEAT_X {
+            self.list.repeat(at);
+        } else {
+            self.list.remove(at);
+        }
+        // There may be less to scroll now.
+        self.from = self.from.min(end(self.list.tasks.len()));
+        self.save();
+        self.draw(ui)?;
+        Ok(true)
+    }
+}
+
+fn draw_task(c: &Canvas, task: &Task, y: f32) -> Result<()> {
+    if task.done {
+        c.disc((CHECK_X, y), 9.0, &c.color(GREEN, 1.0)?);
+        icon(c, &icons::CHECK, (CHECK_X, y), 14.0, 1.0)?;
+    } else {
+        c.arc((CHECK_X, y), 8.2, 1.6, 1.0, &c.white(0.45)?)?;
+    }
+    let area = (TEXT_X, y - 10.0, REPEAT_X - NEAR - TEXT_X, 20.0);
+    let ink = c.white(if task.done { 0.4 } else { 0.95 })?;
+    c.text.draw(c.dc, &task.text, style(13.5, 520.0, Align::Left), area, &ink)?;
+    let (tint, alpha) = if task.daily { (BLUE, 1.0) } else { ((1.0, 1.0, 1.0), 0.25) };
+    tinted(c, &icons::REPEAT, (REPEAT_X, y), 17.0, tint, alpha)?;
+    icon(c, &icons::CROSS, (CROSS_X, y), 15.0, 0.4)
+}
+
+impl Activity for Todo {
+    fn size(&self, form: Form) -> (f32, f32) {
+        if form == Form::Expanded { (W, tall(self.list.tasks.len())) } else { (COMPACT, PILL) }
+    }
+
+    fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
+        self.form = form;
+        self.typing &= form == Form::Expanded;
+        self.draw(ui)?;
+        self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn bubble(&self) -> &Layer {
+        &self.bubble
+    }
+
+    fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
+        // Everywhere but on a button it can be dragged.
+        if what == Pointer::Down { self.pressed(ui, x, y) } else { Ok(false) }
+    }
+
+    fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
+        let to = (self.from + by).clamp(0.0, end(self.list.tasks.len()));
+        if to == self.from {
+            return Ok(false);
+        }
+        self.from = to;
+        self.draw(ui)?;
+        Ok(true)
+    }
+
+    fn open(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list() -> List {
+        List::parse("day = 2026-12-23\n[ ] once  Send the report\n[x] once  Call the bank\n[x] daily Stretch\n")
+    }
+
+    fn texts(l: &List) -> Vec<(&str, bool, bool)> {
+        l.tasks.iter().map(|t| (t.text.as_str(), t.done, t.daily)).collect()
+    }
+
+    #[test]
+    fn the_file_reads_back_as_written() {
+        let mut l = list();
+        assert_eq!(texts(&l), [("Send the report", false, false), ("Call the bank", true, false), ("Stretch", true, true)]);
+        assert!(l.add("  two\nlines [x] daily  "));
+        assert_eq!(List::parse(&l.write()), l);
+        let junk = "hello\n[ ] \n[ ] weekly thing\n[ ] once \n[y] once no\n";
+        assert_eq!(List::parse(junk), List::default());
+    }
+
+    #[test]
+    fn a_new_day_clears_what_was_done_and_brings_back_daily_tasks() {
+        let mut l = list();
+        assert!(!l.roll("2026-12-23"));
+        assert_eq!(l.left(), 1);
+        assert!(l.roll("2026-12-24"));
+        assert_eq!(texts(&l), [("Send the report", false, false), ("Stretch", false, true)]);
+        // Ticks of an unknown day are left alone, and so is an unknown today.
+        let mut l = List::parse("[x] once  Call the bank");
+        assert!(l.roll("2026-12-24") && !l.roll(""));
+        assert_eq!(texts(&l), [("Call the bank", true, false)]);
+    }
+
+    #[test]
+    fn buttons_change_only_their_task() {
+        let mut l = list();
+        l.repeat(0);
+        l.tick(0);
+        l.remove(1);
+        l.remove(9);
+        l.tick(9);
+        assert_eq!(texts(&l), [("Send the report", true, true), ("Stretch", true, true)]);
+        // Unticked again, as it is daily.
+        l.tick(1);
+        assert_eq!(texts(&l)[1], ("Stretch", false, true));
+        assert!(!l.add("   "));
+        assert!(l.add(&"x".repeat(MOST * 2)));
+        assert_eq!(l.tasks[2].text.len(), MOST);
+    }
+
+    #[test]
+    fn ticking_a_task_done_once_removes_it() {
+        let mut l = list();
+        l.tick(0);
+        assert_eq!(texts(&l), [("Call the bank", true, false), ("Stretch", true, true)]);
+    }
+
+    #[test]
+    fn the_card_grows_with_the_list_up_to_a_limit() {
+        assert_eq!(tall(0), tall(1));
+        assert!(tall(2) > tall(1));
+        assert_eq!(tall(ROWS), tall(ROWS + 7));
+        assert_eq!((end(ROWS), end(ROWS + 2)), (0.0, ROW * 2.0));
+    }
+
+    #[test]
+    fn saving_makes_the_folder_and_loading_finds_it() {
+        let dir = std::env::temp_dir().join(format!("skylight-todo-{}", std::process::id()));
+        let file = dir.join("todo.txt");
+        assert_eq!(load(file.clone()), (List::default(), Some(file.clone())));
+        save(&file, &list()).unwrap();
+        assert_eq!(load(file.clone()).0, list());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
