@@ -1265,6 +1265,8 @@ impl App {
             Some(view) => view.replace(&self.ui, notice)?,
             None => self.views.notice = Some(Notice::new(&self.ui, &self.main, notice)?),
         }
+        // It may be the first of the chat app, which then is connected.
+        self.fill_settings(Some(Page::Talk), None)?;
         self.alert(Kind::Notice)
     }
 

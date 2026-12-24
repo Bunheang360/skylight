@@ -74,7 +74,7 @@ Either way, what it added to other tools' settings goes too.
 | An update was not installed | The version you had is kept. Click **Open page**, download the setup and open it |
 | `sky` is not found | Open a new terminal. In the setup, its box has to be ticked |
 | Nothing moves | Animations are switched off in Windows. Set **Animations** to **On**, under **Island** |
-| It is missing from screenshots | Glass themes leave it out, or it would see itself. Otherwise see **Hide from screenshots and sharing**, under **General** |
+| It is missing from screenshots | Turn off **Hide from screenshots and sharing**, under **General** |
 | A shortcut does nothing | Another app may use it. **Shortcuts** in the settings says so, and changes it |
 | Messages of a chat app do not show | See [Messages from a chat app](guide.md#messages-from-a-chat-app) |
 

@@ -126,6 +126,9 @@ pub enum Pick {
     /// Show a step to an app of one's own there, or no longer.
     Guide(Step),
     Unguide,
+    /// Show messages of the chat app, and go where it is told to notify.
+    Messages,
+    ChatSettings,
     /// Take the ID of that app from the clipboard, or do without it.
     PasteApp,
     RemoveApp,

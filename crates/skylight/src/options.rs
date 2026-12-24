@@ -15,6 +15,9 @@ use crate::config::discord_id;
 
 use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
 
+/// What is said of a chat app, whether that is good, and the button beside it.
+type Doing = (&'static str, Option<bool>, guide::Button);
+
 const CORNERS: [Corner; 3] = [Corner::Round, Corner::Cut, Corner::Slash];
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
@@ -36,15 +39,18 @@ fn app_page(id: &str) -> String {
     format!("{}/{id}/oauth2", sources::voice::DEVELOPERS)
 }
 
-/// The Calls page: the switch and the chat app, or one step of the guide.
-fn talk_items(calls: bool, own: bool, stage: &Stage, step: Option<Step>, gone: bool, warn: Option<String>) -> Vec<Item> {
-    if let Some(step) = step.filter(|_| *stage != Stage::On) {
+/// The Calls page: the switch and the chat apps, or one step of a guide.
+/// `messages` is how the app for those is doing, if the system lets it.
+fn talk_items(
+    calls: bool, own: bool, stage: &Stage, step: Option<Step>, gone: bool, warn: Option<String>, messages: Option<Doing>,
+) -> Vec<Item> {
+    if let Some(step) = step.filter(|s| s.messages() || *stage != Stage::On) {
         return vec![Item::Guide(Box::new(guide::shown(step, gone, stage, warn)))];
     }
     let chat = sources::voice::name();
     let (note, button) = stage.say();
     let note = match stage {
-        Stage::Offer => "See who is talking, and mute yourself from the island".into(),
+        Stage::Offer => "Not connected. Needs its desktop app, not the browser".into(),
         Stage::On => "Connected. The island shows who is talking".into(),
         _ => note,
     };
@@ -62,6 +68,14 @@ fn talk_items(calls: bool, own: bool, stage: &Stage, step: Option<Step>, gone: b
     if own {
         let remove = Row::new(&format!("Your own {chat} app"), End::Word("Remove"), Pick::RemoveApp);
         items.push(Item::Row(remove.note("Goes back to the one that comes with Skylight".into())));
+    }
+    if *stage != Stage::On {
+        let how = Row::new(&format!("{chat} does not let you in?"), End::More, Pick::Guide(Step::Make));
+        items.push(Item::Row(how.note("Four steps show how. Free, once, and takes a few minutes".into())));
+    }
+    if let Some((note, good, button)) = messages {
+        items.push(Item::Head("Who wrote to you"));
+        items.push(Item::Link { label: notices::CHAT.into(), note: note.into(), good, button });
     }
     items
 }
@@ -141,12 +155,31 @@ impl App {
                 rows
             }
             // In the window it looks different.
-            Page::Talk => vec![
-                switch("Show calls", c.calls, Pick::Calls),
-                Row::new(&sources::voice::name(), End::More, Pick::Chat).note(self.stage().say().0),
-            ],
+            Page::Talk => {
+                let stage = self.stage();
+                let note = if stage == Stage::Offer { "Not connected".into() } else { stage.say().0 };
+                let mut rows = vec![
+                    switch("Show calls", c.calls, Pick::Calls),
+                    Row::new(&sources::voice::name(), End::More, Pick::Chat).note(note),
+                ];
+                rows.extend(self.messages().map(|m| {
+                    let note = m.0.split('.').next().unwrap_or_default();
+                    Row::new(notices::CHAT, End::More, Pick::Chat).note(note.into())
+                }));
+                rows
+            }
             _ => vec![],
         }
+    }
+
+    /// How the app for messages is doing. None on a Mac, which lets no app
+    /// read the notifications of others.
+    fn messages(&self) -> Option<Doing> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        let on = self.config.notify.iter().find(|a| notices::chat(a)).cloned();
+        Some(guide::messages(on, self.notices.heard()))
     }
 
     fn timing(&self) -> Row {
@@ -341,7 +374,7 @@ impl App {
                 items.push(on(STARTUP, autostart::enabled(), Pick::Start, ""));
                 // Linux has no way to keep a window out of screenshots.
                 #[cfg(any(windows, target_os = "macos"))]
-                let glass = match (cfg!(windows), t.back == Back::Glass) {
+                let glass = match (cfg!(windows), t.back == Back::Glass && behind::hides()) {
                     (true, true) => "Glass always does this, or it would see itself",
                     (true, false) => "",
                     // A Mac decides itself what recorders may see.
@@ -367,7 +400,7 @@ impl App {
                 items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
             Page::Talk => {
-                return talk_items(c.calls, !c.discord_app.is_empty(), &self.stage(), self.step, self.gone, trouble);
+                return talk_items(c.calls, !c.discord_app.is_empty(), &self.stage(), self.step, self.gone, trouble, self.messages());
             }
             _ => items.extend(self.rows(page, trouble).into_iter().map(Item::Row)),
         }
@@ -407,9 +440,11 @@ impl App {
         let asked = (on || trouble.is_some()) && std::mem::take(&mut self.waiting);
         self.trouble = trouble;
         let page = self.settings.as_ref().map(|s| s.page);
-        if on {
+        // Someone in the middle of the other guide stays there.
+        let busy = self.step.is_some_and(Step::messages);
+        if on && !busy {
             self.step = None;
-        } else if let Some(step) = self.trouble.as_ref().and_then(Trouble::step).filter(|_| page == Some(Page::Talk)) {
+        } else if let Some(step) = self.trouble.as_ref().and_then(Trouble::step).filter(|_| page == Some(Page::Talk) && !busy) {
             self.go(Some(step));
         }
         self.follow_link()?;
@@ -679,7 +714,7 @@ impl App {
             Pick::Guide(step) => {
                 self.go(Some(step));
                 // What went wrong was with a step that is behind now.
-                if window && self.trouble.as_ref().and_then(Trouble::step).is_some_and(|s| s != step) {
+                if window && !step.messages() && self.trouble.as_ref().and_then(Trouble::step).is_some_and(|s| s != step) {
                     self.trouble = None;
                 }
                 if !window {
@@ -687,6 +722,19 @@ impl App {
                 }
             }
             Pick::Unguide => self.go(None),
+            Pick::Messages => {
+                if !c.notify.iter().any(|a| notices::chat(a)) {
+                    c.notify.push(notices::CHAT.into());
+                }
+                self.notices.allow(c.notify.clone());
+                if self.step == Some(Step::Turn) {
+                    self.go(Some(Step::Popup));
+                }
+            }
+            Pick::ChatSettings => {
+                self.gone = true;
+                launch::web("tg://settings/notifications");
+            }
             Pick::PasteApp => {
                 let copied = window::clipboard(self.windows.input);
                 match copied.and_then(|text| discord_id(&text)) {
@@ -714,6 +762,9 @@ impl App {
             Pick::Popups => {
                 #[cfg(windows)]
                 launch::settings(launch::Place::Notifications);
+                if self.step == Some(Step::Popup) {
+                    self.go(Some(Step::Banner));
+                }
             }
             Pick::Start => {
                 c.startup = !autostart::enabled();
@@ -793,9 +844,8 @@ impl App {
     pub(super) fn dress(&mut self) -> Result<()> {
         let theme = self.config.theme.clone();
         let glass = theme.back == Back::Glass;
-        // Glass looks at the screen, where it must not see itself.
-        // A Mac does not photograph the screen for glass.
-        self.windows.private(self.config.private || (glass && !cfg!(target_os = "macos")));
+        // Glass must not see itself where it looks at the whole screen.
+        self.windows.private(self.config.private || (glass && behind::hides()));
         if glass && self.behind.is_none() {
             self.behind = Some(behind::Behind::start());
         }
@@ -888,14 +938,18 @@ mod tests {
     #[test]
     fn the_calls_page_asks_for_one_thing_at_a_time() {
         let links = |items: &[Item]| items.iter().filter(|i| matches!(i, Item::Link { .. })).count();
-        let page = talk_items(true, false, &Stage::Offer, None, false, None);
-        assert_eq!((page.len(), links(&page)), (4, 1));
+        let page = talk_items(true, false, &Stage::Offer, None, false, None, None);
+        assert_eq!((page.len(), links(&page)), (5, 1));
+        let both = || Some(guide::messages(None, false));
+        assert_eq!(links(&talk_items(true, false, &Stage::Offer, None, false, None, both())), 2);
         // A step has the page to itself.
         let trouble = Stage::Trouble(sources::voice::Trouble::NotLetIn);
-        assert!(matches!(&talk_items(true, false, &trouble, Some(Step::Make), false, None)[..], [Item::Guide(_)]));
+        assert!(matches!(&talk_items(true, false, &trouble, Some(Step::Make), false, None, both())[..], [Item::Guide(_)]));
         // Once connected there is nothing left to guide to.
-        let on = talk_items(true, true, &Stage::On, Some(Step::Approve), true, None);
+        let on = talk_items(true, true, &Stage::On, Some(Step::Approve), true, None, None);
         assert!(links(&on) == 1 && matches!(&on[4], Item::Row(r) if r.pick == Some(Pick::RemoveApp)));
+        // That says nothing about the guide to messages.
+        assert!(matches!(&talk_items(true, false, &Stage::On, Some(Step::Turn), false, None, both())[..], [Item::Guide(_)]));
     }
 
     #[test]

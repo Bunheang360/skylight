@@ -68,3 +68,6 @@ For a release, GitHub does all three:
 Publishing is what tells the islands on Windows and Linux. Within a day they offer the release that GitHub calls
 the latest, so a pre-release reaches nobody. They need `SkylightSetup.exe`,
 `skylight-linux-x86_64.tar.gz` and `SHA256SUMS.txt` in it, under those names, and a tag such as `v1.2.3`.
+
+Publishing also updates the [website](https://coppsary.github.io/skylight.website/) a few minutes later. Its home page shows
+the first sentence of up to four points under **New**, so put what matters most first.
