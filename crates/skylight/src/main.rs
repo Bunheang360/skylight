@@ -31,12 +31,17 @@ mod launch;
 mod render;
 mod settings;
 mod shape;
+mod snow;
+mod tree;
 mod sources;
 mod theme;
 #[cfg_attr(windows, path = "windows/thrift.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/thrift.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/thrift.rs")]
 mod thrift;
+#[cfg(target_os = "linux")]
+#[path = "linux/desk.rs"]
+mod desk;
 #[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;

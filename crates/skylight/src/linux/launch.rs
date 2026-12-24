@@ -1,9 +1,11 @@
-//! Brings the app behind an activity to the front. The desktop lets only
-//! windows of X programs be seen and raised from here; players and installed
-//! apps are asked to show themselves.
+//! Brings the app behind an activity to the front. The desktop does it for any
+//! window where it can be asked to. Elsewhere only windows of X programs can be
+//! seen and raised from here; players and installed apps are asked to show
+//! themselves.
 
+use crate::desk;
 use crate::sources::apps::{entries, entry, exe, stem};
-use crate::sources::media;
+use crate::sources::{calls, media};
 use crate::window::{meets, Atoms, RECT};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -62,8 +64,11 @@ fn over(x: &X, window: Window, area: &RECT, desk: Option<u32>) -> Option<bool> {
 }
 
 /// True while the window of an app covers part of `area`, whichever is in
-/// front. Only windows of X programs can be seen from here.
+/// front.
 pub fn covered(area: &RECT) -> bool {
+    if let Some(told) = desk::covered(area) {
+        return told;
+    }
     let Some(x) = x() else { return false };
     let desk = numbers(x, x.root, x.atoms._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL).first().copied();
     managed(x).into_iter().any(|w| over(x, w, area, desk) == Some(true))
@@ -135,11 +140,15 @@ pub fn focus(id: &str) {
     let id = id.to_string();
     // Asking other programs can take a while.
     std::thread::spawn(move || {
-        if media::raise(&id) {
-            return;
-        }
         let path = id.starts_with('/').then_some(id.as_str());
         let name = path.map_or_else(|| id.clone(), stem);
+        // A player may only be able to say that it is ready, not come forward.
+        let pids = media::pid(&id).map_or_else(|| {
+            calls::running().into_iter().filter(|r| stem(&r.1) == name.to_lowercase()).map(|r| r.0).collect()
+        }, |pid| vec![pid]);
+        if desk::raise(&pids) || media::raise(&id) {
+            return;
+        }
         if let Some(x) = x() {
             let found = managed(x).into_iter().find(|w| {
                 owner(x, *w).and_then(exe).is_some_and(|e| stem(&e) == name.to_lowercase())
@@ -160,6 +169,9 @@ pub fn focus(id: &str) {
 
 /// Brings up the first window owned by one of `pids`, in order.
 pub fn focus_process(pids: &[u32]) {
+    if desk::raise(pids) {
+        return;
+    }
     let Some(x) = x() else { return };
     let windows = managed(x);
     let found = pids.iter().find_map(|p| windows.iter().find(|w| owner(x, **w) == Some(*p)));
@@ -170,5 +182,8 @@ pub fn focus_process(pids: &[u32]) {
 
 /// True when the window in front belongs to one of `pids`.
 pub fn in_front(pids: &[u32]) -> bool {
+    if let Some(told) = desk::in_front(pids) {
+        return told;
+    }
     x().and_then(|x| owner(x, front()?)).is_some_and(|p| pids.contains(&p))
 }

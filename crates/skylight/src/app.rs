@@ -190,16 +190,16 @@ pub struct App {
     settings: Option<Settings>,
     #[cfg(windows)]
     updates: updates::Updates,
-    /// Colour as the sliders have it. Black alone would forget its hue.
-    hsv: (f32, f32, f32),
+    /// Colours of the theme as the sliders have them. Black alone would forget
+    /// its hue.
+    shades: [(f32, f32, f32); 2],
     /// The screen behind the island, for glass, and its size in pixels.
     screen: CompositionSurfaceBrush,
     seen: Option<(u32, u32)>,
     behind: Option<behind::Behind>,
-    /// The user's picture, and the file it came from.
+    /// The background picture, what it is, and its height for a width of 1.
     picture: CompositionSurfaceBrush,
-    loaded: Option<String>,
-    choosing: bool,
+    loaded: Option<(crate::theme::Art, f32)>,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
     /// Line between the two sides of a card, and how long it was drawn.
@@ -378,7 +378,7 @@ impl App {
             gone: false,
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
-            hsv: crate::theme::to_hsv(config.theme.tint),
+            shades: config.theme.shades(),
             ui, windows, main, bubble, screen, picture,
             views: Views::default(),
             state,
@@ -407,7 +407,6 @@ impl App {
             seen: None,
             behind: None,
             loaded: None,
-            choosing: false,
             rested: 0.0,
             drawn: (0.0, 0.0, 0.0),
             area: (0.0, 0.0, 0.0),

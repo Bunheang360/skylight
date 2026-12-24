@@ -29,8 +29,8 @@
 
 The island hides while an app window is where it sits, such as a maximized browser, and
 clicks go to the app. To call it back, rest the pointer on the middle of the top edge for a moment, or
-press Ctrl+Alt+I. On Linux it can only do this
-[for some apps](linux.md#what-is-different), and on a Mac it is off at first. Under Island in the settings you can turn this off, keep it hidden
+press Ctrl+Alt+I. On Linux this needs
+[its GNOME extension](linux.md#the-gnome-extension), and on a Mac it is off at first. Under Island in the settings you can turn this off, keep it hidden
 always, use only the shortcut, or silence alerts while it is hidden.
 
 ## Look
@@ -38,19 +38,30 @@ always, use only the shortcut, or silence alerts while it is hidden.
 Open the island and click the gear beside it. Everything you change shows on the island at once.
 
 - **Themes:** plain colours, three kinds of glass, or your own picture. Each has its own
-  colour, blur, tint, outline, light and corners to adjust.
+  colour, blur, tint, outline and light to adjust.
+- **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
+  **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
+  brings the first one back. Your own corners return when you choose another theme.
+- **Christmas:** a red snow globe with a string of lights along the top and Christmas trees in the snow. The snow
+  lies in a pile until you open the island, swipe to another card or pull it. Then it swirls up, falls and piles up
+  again. More falls while the island is open, and the pile grows up to a limit. Under **Christmas** you can have the
+  snow, or the tree and lights, in any other theme too, until you choose another one.
+- **Corners:** round, cut straight across, or **Slash**, which cuts two opposite ones. The size goes
+  from square to 42 pixels.
+- **Outline:** its strength, width and colour. The light from above takes the same colour.
+- **Picture:** zoom in, and choose which part of it shows.
 - **Style:** a floating island, or a notch joined to the edge of the screen.
 - **Movement:** it stretches when you pull it and springs back. One swipe moves one card, or
   several if you choose so. If animations are switched
   off in Windows, turn them on here for the island only.
 
 Glass blurs what is behind the island. To see that without seeing itself, the island is
-left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#what-is-different)
+left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#the-gnome-extension)
 and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).
 
-![The settings window with ten themes and colour sliders](images/settings.png)
+![The settings window with fourteen themes and colour sliders](images/settings.png)
 
 ## Players and sound
 
@@ -133,7 +144,7 @@ Click the gear beside the open island, or open Skylight again from your apps.
 
 | Page | What is there |
 |---|---|
-| **Appearance** | Themes, colours, glass, edges, background picture |
+| **Appearance** | Themes, colours, glass, corners, outline, background picture |
 | **Island** | Island or notch, wide bar, auto hide, animations, swiping, memory use |
 | **Alerts** | Charging, low battery, Bluetooth, and which apps may show notifications |
 | **Music** | Synced lyrics, pausing during focus breaks |

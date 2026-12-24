@@ -143,6 +143,9 @@ enum Prop {
     Rotation,
     Opacity,
     CornerRadius,
+    /// Ends of a line.
+    Start,
+    End,
     TrimEnd,
     Thickness,
     Color,
@@ -163,6 +166,8 @@ impl Prop {
             "RotationAngleInDegrees" => Self::Rotation,
             "Opacity" => Self::Opacity,
             "CornerRadius" => Self::CornerRadius,
+            "Start" => Self::Start,
+            "End" => Self::End,
             "TrimEnd" => Self::TrimEnd,
             "StrokeThickness" => Self::Thickness,
             "Color" => Self::Color,
@@ -214,6 +219,8 @@ impl Data {
             Prop::Rotation => one(self.rotation),
             Prop::Opacity => one(self.opacity),
             Prop::CornerRadius => two(self.radius),
+            Prop::Start => two(self.from),
+            Prop::End => two(self.to),
             Prop::TrimEnd => one(self.trim),
             Prop::Thickness => one(self.thickness),
             Prop::Color => self.color,
@@ -237,6 +244,8 @@ impl Data {
             Prop::Rotation => self.rotation = v[0],
             Prop::Opacity => self.opacity = v[0],
             Prop::CornerRadius => self.radius = [v[0], v[1]],
+            Prop::Start => self.from = [v[0], v[1]],
+            Prop::End => self.to = [v[0], v[1]],
             Prop::TrimEnd => self.trim = v[0],
             Prop::Thickness => self.thickness = v[0],
             Prop::Color => self.color = v,
@@ -978,6 +987,13 @@ pub mod api {
     impl CompositionGeometry {
         pub fn SetTrimEnd(&self, v: f32) -> Result<()> {
             self.0.edit(|d| d.trim = v)
+        }
+    }
+
+    impl CompositionClip {
+        /// Turns the outline about the origin. Its offset comes after that.
+        pub fn SetRotationAngleInDegrees(&self, v: f32) -> Result<()> {
+            self.0.edit(|d| d.rotation = v)
         }
     }
 

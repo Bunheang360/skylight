@@ -1,7 +1,8 @@
 //! Pictures through the `image` crate, and the file dialog of the desktop.
 
-use super::{Picture, SIDE};
+use super::Pixels;
 use image::{DynamicImage, ImageDecoder, ImageReader};
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::process::Command;
 use windows::core::{Error, Result};
@@ -21,13 +22,14 @@ pub(super) fn ask() -> Result<PathBuf> {
     if done.status.success() && !path.is_empty() { Ok(path.into()) } else { Err(Error::new("nothing was chosen")) }
 }
 
-pub(super) fn load(path: &str) -> Result<Picture> {
-    let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+/// No side of the result is longer than `side`.
+pub(super) fn decode(bytes: &[u8], side: u32) -> Result<Pixels> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
     // Phones save photos lying on their side, with a note to turn them.
     let turn = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
-    if image.width().max(image.height()) > SIDE {
-        image = image.resize(SIDE, SIDE, image::imageops::FilterType::Triangle);
+    if image.width().max(image.height()) > side {
+        image = image.resize(side, side, image::imageops::FilterType::Triangle);
     }
     image.apply_orientation(turn);
     let image = image.into_rgba8();
@@ -38,5 +40,5 @@ pub(super) fn load(path: &str) -> Result<Picture> {
         let part = |v: u16| (v * a / 255) as u8;
         *p = [part(b), part(g), part(r), a as u8];
     }
-    Ok(Picture { path: path.into(), pixels, size })
+    Ok((pixels, size))
 }

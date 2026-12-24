@@ -185,8 +185,25 @@ impl Windows {
             screen: Cell::default(),
         };
         me.place()?;
+        me.settle();
         me.show(true);
         Ok(me)
+    }
+
+    /// Waits until the desktop looks after windows. The first X program after
+    /// signing in is a little early, and what it opens then is never shown.
+    fn settle(&self) {
+        let start = std::time::Instant::now();
+        let ready = || {
+            let root = self.x.conn.get_window_attributes(self.x.root).ok()?.reply().ok()?;
+            let list = self.x.conn.get_property(false, self.x.root, self.x.atoms._NET_CLIENT_LIST, AtomEnum::ANY, 0, 0);
+            let listed = list.ok()?.reply().ok()?.type_ != x11rb::NONE;
+            Some(listed && root.all_event_masks.contains(EventMask::SUBSTRUCTURE_REDIRECT))
+        };
+        // There may be nobody to do so.
+        while ready() == Some(false) && start.elapsed() < std::time::Duration::from_secs(1) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Time between two pictures on the display.
@@ -240,8 +257,13 @@ impl Windows {
 
     /// True while an app window covers part of `area`.
     pub fn covered(&self, area: RECT) -> bool {
+        crate::launch::covered(&self.whole(area))
+    }
+
+    /// The same area, from the corner of all displays together.
+    pub fn whole(&self, area: RECT) -> RECT {
         let (x, y, ..) = self.screen.get();
-        crate::launch::covered(&RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y })
+        RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y }
     }
 
     fn origin(&self) -> i32 {

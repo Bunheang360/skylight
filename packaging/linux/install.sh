@@ -4,13 +4,16 @@
 # When it opens, the island connects to your AI tools by adding entries to
 # their settings files. Its settings can undo that.
 # Opens at sign-in, unless that was turned off in the island or with --no-startup.
+# On GNOME it also adds a small extension, which tells the island where windows
+# are and what is behind it. --no-extension leaves that out.
 set -eu
-startup=yes launch=yes
+startup=yes launch=yes extension=yes
 for a in "$@"; do
     case $a in
         --no-startup) startup=no ;;
         --no-launch) launch=no ;;
-        *) echo "Usage: install.sh [--no-startup] [--no-launch]" >&2; exit 2 ;;
+        --no-extension) extension=no ;;
+        *) echo "Usage: install.sh [--no-startup] [--no-launch] [--no-extension]" >&2; exit 2 ;;
     esac
 done
 here=$(cd "$(dirname "$0")" && pwd)
@@ -55,6 +58,23 @@ if [ $startup = yes ]; then
 else
     rm -f "$autostart"
 fi
+# The desktop reads new extensions when the user signs in.
+id=skylight@coppsary.github.io
+source=$here/extension
+release=$(gnome-shell --version 2>/dev/null | sed -n 's/^GNOME Shell \([0-9]*\).*/\1/p')
+again=no
+if [ $extension = yes ] && [ "${release:-0}" -ge 45 ] && [ -d "$source" ] && command -v gsettings >/dev/null; then
+    place=$data/gnome-shell/extensions/$id
+    diff -rq "$source" "$place" >/dev/null 2>&1 || again=yes
+    mkdir -p "$place"
+    cp "$source/metadata.json" "$source/extension.js" "$place/"
+    list=$(gsettings get org.gnome.shell enabled-extensions)
+    case $list in
+        *"'$id'"*) ;;
+        *"'"*) gsettings set org.gnome.shell enabled-extensions "${list%]}, '$id']"; again=yes ;;
+        *) gsettings set org.gnome.shell enabled-extensions "['$id']"; again=yes ;;
+    esac
+fi
 if [ $launch = yes ]; then
     # On its own, so closing this terminal does not close the island.
     systemd-run --user --quiet --collect --slice=app.slice -p KillMode=process "$to/skylight" 2>/dev/null ||
@@ -63,3 +83,4 @@ fi
 echo "It connects to your AI tools through their settings files. Turn that off under AI tools."
 echo "Installed to $to. The sky command is in ~/.local/bin."
 [ $startup = no ] || echo "It opens when you sign in. Turn that off in its settings, under General."
+[ $again = no ] || echo "Sign out and in once. Until then it cannot see all windows, and glass is not blurred."

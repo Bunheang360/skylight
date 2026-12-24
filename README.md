@@ -12,9 +12,7 @@
 
 [Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing)
 
-<img src="docs/images/bar.png" alt="The closed bar with a song" width="252"><br><br>
-
-<img src="docs/images/player.png" alt="The open island with a song, its controls and the volume" width="520">
+<img src="docs/images/desktop.jpg" alt="A desktop with the open island at the top, showing a song, its controls and the volume" width="820">
 
 </div>
 
@@ -29,7 +27,14 @@ when you point at it, and gets out of the way of your windows.
 - **Calls:** time, volume and mute while your microphone is in use, and who is talking.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
-- **Your look:** ten themes, a floating island or a notch, and your own background picture.
+- **Your look:** fourteen themes, among them Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
+  Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
+  the colour and width of the outline, and your own picture, zoomed and placed as you like.
+- **Out of the way:** it can hide while an app window is where it sits, and comes back when that is gone.
+
+| Edgerunners | Spider-Man | Hunter x Hunter |
+|:---:|:---:|:---:|
+| <img src="docs/images/theme-edgerunners.png" alt="The open island in the Edgerunners theme, yellow with cut corners" width="260"> | <img src="docs/images/theme-spider.png" alt="The open island in the Spider-Man theme, red with two cut corners" width="260"> | <img src="docs/images/theme-hunter.png" alt="The open island in the Hunter x Hunter theme, green with cut corners" width="260"> |
 
 It is written in Rust and small: about 5 MB of memory at rest on Windows, and 10 to 20 MB while you use it.
 macOS and Linux need [a little](docs/macos.md#what-is-different) [more](docs/linux.md#what-is-different).
@@ -71,6 +76,9 @@ tar -xzf skylight-linux-x86_64.tar.gz
 ./skylight-linux-x86_64/install.sh
 ```
 
+On GNOME 45 or newer it also adds [a small extension](docs/linux.md#the-gnome-extension), so the island can hide
+over any window, blur what is behind its glass, and bring your player to the front. Sign out and in once to load it.
+
 [Full Linux guide](docs/linux.md): what it needs, what is different, updating, removing, problems
 
 > [!NOTE]
@@ -91,7 +99,7 @@ tar -xzf skylight-linux-x86_64.tar.gz
 The [user guide](docs/guide.md) has the rest.
 
 <div align="center">
-<img src="docs/images/settings.png" alt="The settings window with ten themes and colour sliders" width="640">
+<img src="docs/images/settings.png" alt="The settings window with fourteen themes and colour sliders" width="640">
 </div>
 
 ## Documentation
@@ -100,7 +108,7 @@ The [user guide](docs/guide.md) has the rest.
 |---|---|
 | [Windows](docs/windows.md) | Install, update, remove, files, problems |
 | [macOS](docs/macos.md) | The same, and permissions, notch and differences |
-| [Linux](docs/linux.md) | The same, and what it needs and differences |
+| [Linux](docs/linux.md) | The same, and what it needs, its GNOME extension and differences |
 
 | Using it | |
 |---|---|
@@ -131,7 +139,8 @@ While the second step of its setup guide is open, coming back to the settings wi
 clipboard once for an app ID, which is a long number. Anything else is ignored and never kept.
 
 **Glass.** The island looks at the part of the screen behind it. That picture is blurred, kept
-in memory only, and replaced many times a second. On Linux and macOS it does not look at the screen.
+in memory only, and replaced many times a second. On Linux its GNOME extension hands it that
+picture, and gives it to no other program. On macOS it does not look at the screen.
 
 **Chat messages.** The text of a chat message is dropped as its notification is read, and is neither shown nor saved.
 The photo of who wrote comes from a file of the chat app on this PC, which the list of
@@ -172,6 +181,9 @@ security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 [MIT](LICENSE). The fonts, Inter and Noto Sans Khmer, are under the SIL Open Font License, whose text is
 beside them in `crates/skylight/assets`.
+
+The pictures of the Edgerunners, Spider-Man and Hunter x Hunter themes, in `crates/skylight/assets/themes` and
+shown in `docs/images`, are not under the MIT License. They belong to their owners.
 
 Names and marks of other products belong to their owners. Skylight is not made or endorsed by them.
 
