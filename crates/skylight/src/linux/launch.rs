@@ -63,6 +63,12 @@ fn over(x: &X, window: Window, area: &RECT, desk: Option<u32>) -> Option<bool> {
     Some(meets(&whole, area))
 }
 
+/// Width of all the displays together, in pixels.
+pub fn width() -> Option<i32> {
+    let x = x()?;
+    Some(x.conn.get_geometry(x.root).ok()?.reply().ok()?.width.into())
+}
+
 /// True while the window of an app covers part of `area`, whichever is in
 /// front.
 pub fn covered(area: &RECT) -> bool {
@@ -118,6 +124,23 @@ pub fn settings(place: Place) {
             let child = Command::new(program).args(page).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
             child.and_then(|mut c| c.wait()).is_ok()
         };
+        if crate::kde::session() {
+            // The names of the pages in Plasma 6, then in Plasma 5.
+            let pages: &[&str] = match place {
+                Place::Power => &["kcm_powerdevilprofilesconfig", "powerdevilprofilesconfig"],
+                Place::Bluetooth => &["kcm_bluetooth"],
+                Place::Tasks => {
+                    let _ = start("plasma-systemmonitor", None) || start("ksysguard", None);
+                    return;
+                }
+            };
+            let known = Command::new("kcmshell6").arg("--list").output()
+                .or_else(|_| Command::new("kcmshell5").arg("--list").output());
+            let known = known.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            let found = pages.iter().find(|p| known.split_whitespace().any(|k| k == **p));
+            start("systemsettings", Some(found.unwrap_or(&pages[0])));
+            return;
+        }
         let _ = match place {
             Place::Power => start("gnome-control-center", Some("power")),
             Place::Bluetooth => start("gnome-control-center", Some("bluetooth")),
@@ -159,8 +182,11 @@ pub fn focus(id: &str) {
         }
         // Starting an app that runs already brings it up.
         if let Some(app) = entry(entries(), &name, path) {
-            let child = Command::new("gtk-launch").arg(&app.id).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-            if let Ok(mut child) = child {
+            let start = |program: &str, how: &[&str]| {
+                Command::new(program).args(how).arg(&app.id).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            };
+            // Plasma can be without GTK.
+            if let Ok(mut child) = start("gtk-launch", &[]).or_else(|_| start("kstart", &["--application"])) {
                 let _ = child.wait();
             }
         }

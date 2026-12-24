@@ -1,7 +1,9 @@
 //! Keyboard shortcuts that work in every app. Wayland lets no program listen
 //! for keys, so these are added to the desktop's own custom shortcuts, each
-//! starting this program with `--key`.
+//! starting this program with `--key`. KDE Plasma instead tells the running
+//! island itself, see `kde`.
 
+use crate::kde;
 use std::process::{Command, Stdio};
 
 const LIST: &str = "org.gnome.settings-daemon.plugins.media-keys";
@@ -62,6 +64,9 @@ fn variant(text: &str) -> String {
 /// Adds `keys` as shortcuts 1, 2, 3… and returns those that could not be,
 /// which usually means something else has them.
 pub fn set(_: u32, keys: &[String]) -> Vec<String> {
+    if kde::session() {
+        return kde::set_keys(keys);
+    }
     let wanted = keys.iter().enumerate().filter(|(_, t)| !t.is_empty());
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else {
         return wanted.map(|(_, t)| t.clone()).collect();
@@ -99,6 +104,9 @@ pub fn set(_: u32, keys: &[String]) -> Vec<String> {
 }
 
 pub fn clear(_: u32, count: usize) {
+    if kde::session() {
+        return kde::clear_keys(count);
+    }
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else { return };
     let mine: Vec<String> = (1..=count).map(ours).collect();
     let mut all = paths(&list);

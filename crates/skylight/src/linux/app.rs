@@ -150,12 +150,19 @@ pub(super) fn touchpad_flipped() -> bool {
     if let Some((_, flipped)) = KNOWN.get().filter(|k| k.0.elapsed() < FRESH) {
         return flipped;
     }
-    let flipped = asked("org.gnome.desktop.peripherals.touchpad", "natural-scroll").as_deref() != Some("false");
+    let flipped = if crate::kde::session() {
+        crate::kde::natural_scroll()
+    } else {
+        asked("org.gnome.desktop.peripherals.touchpad", "natural-scroll").as_deref() != Some("false")
+    };
     KNOWN.set(Some((Instant::now(), flipped)));
     flipped
 }
 
 pub(super) fn animations_on() -> bool {
+    if crate::kde::session() {
+        return crate::kde::animations_on();
+    }
     asked("org.gnome.desktop.interface", "enable-animations").as_deref() != Some("false")
 }
 
@@ -735,5 +742,6 @@ pub(super) fn listen() -> Result<()> {
             sleep(x.conn.stream().as_raw_fd(), news, time);
         }
     }
+    crate::desk::stop();
     Ok(())
 }
