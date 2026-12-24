@@ -267,6 +267,8 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn run() -> Result<()> {
+    // Nobody has chosen anything yet, so the tools that are found get connected.
+    let first = !Config::path().exists();
     APP.set(Some(App::new()?));
     with(|a| {
         match Config::watch() {
@@ -316,13 +318,14 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
+        let mut connected = true;
         for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
             // Switched off in the file while the island was closed.
             if !on && connect::present(tool) {
                 a.let_go(tool);
                 continue;
             }
-            if should_renew_tool(on, connect::available(tool), connect::present(tool)) {
+            if should_renew_tool(on, connect::available(tool), first || connect::present(tool)) {
                 if tool == 2 {
                     let installed = connect::installed_commands(tool).unwrap_or(false);
                     a.config.commands = installed;
@@ -330,8 +333,13 @@ pub fn run() -> Result<()> {
                 }
                 // If this fails, the switch in settings stays off and says why
                 // when clicked.
-                let _ = connect::renew(tool, a.config.commands);
+                connected &= connect::renew(tool, a.config.commands).is_ok();
             }
+        }
+        // From here on only the switches connect a tool. One that could not be
+        // connected gets another try at the next start.
+        if first && connected {
+            a.save_config();
         }
         ai::follow(a.config.logged);
         // Starting up leaves a lot behind.
@@ -2134,9 +2142,9 @@ fn tool_wanted(config: &Config, tool: usize) -> bool {
 }
 
 /// Only renew AI-tool hooks on startup when the user previously authorized the
-/// integration (its hook entry is already present in the tool's settings file).
-/// Externally flipping a flag in `settings.txt` must never grant consent across
-/// restarts.
+/// integration (its hook entry is already present in the tool's settings file),
+/// or at the very first start, before there is a `settings.txt`. Externally
+/// flipping a flag in there must never grant consent across restarts.
 fn should_renew_tool(configured: bool, available: bool, already_authorized: bool) -> bool {
     configured && available && already_authorized
 }

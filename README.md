@@ -86,7 +86,7 @@ over any window, blur what is behind its glass, and bring your player to the fro
 [Full Linux guide](docs/linux.md): what it needs, what is different, updating, removing, problems
 
 > [!NOTE]
-> When it opens, Skylight connects to the AI tools it finds by adding a few entries to their settings,
+> When it first opens, Skylight connects to the AI tools it finds by adding a few entries to their settings,
 > after saving a copy. [What it adds, and how to turn it off](docs/ai-tools.md#connecting).
 
 ## First steps
