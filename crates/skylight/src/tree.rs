@@ -28,10 +28,10 @@ const FAINT: f32 = 0.8;
 /// Trees: middle, size, and whether it is decorated. The first are behind.
 const TREES: [(f32, f32, bool); 3] = [(25.0, 30.0, false), (95.0, 34.0, false), (60.0, 54.0, true)];
 
-const INKS: [Ink; 5] = [(1.0, 0.8, 0.3), (0.35, 0.9, 0.45), (1.0, 0.35, 0.3), (0.4, 0.75, 1.0), (1.0, 0.95, 0.85)];
+pub const INKS: [Ink; 5] = [(1.0, 0.8, 0.3), (0.35, 0.9, 0.45), (1.0, 0.35, 0.3), (0.4, 0.75, 1.0), (1.0, 0.95, 0.85)];
 const GOLD: Ink = (1.0, 0.82, 0.32);
 /// The three layers of a tree from the lowest, which is the darkest.
-pub const LAYERS: [(&Icon, Ink); 3] = [
+const LAYERS: [(&Icon, Ink); 3] = [
     (&icons::TREE_LOW, (0.05, 0.33, 0.19)), (&icons::TREE_MIDDLE, (0.07, 0.41, 0.23)), (&icons::TREE_TOP, (0.1, 0.5, 0.28)),
 ];
 /// Lights on the tree, on the grid of its icons.
@@ -84,17 +84,17 @@ fn bauble(c: &Canvas, at: Point, ink: Ink, lit: bool) -> Result<()> {
     Ok(())
 }
 
-fn tree(c: &Canvas, tree: (f32, f32, bool)) -> Result<()> {
-    let (x, size, dressed) = tree;
+/// Draws a tree that stands here.
+pub fn plant(c: &Canvas, (x, ground): Point, size: f32, dressed: bool) -> Result<()> {
     let unit = size / 24.0;
-    let middle = (x, WOOD.1 - size / 2.0);
-    c.card((x - 1.4 * unit, WOOD.1 - 4.0 * unit, 2.8 * unit, 4.0 * unit), 0.0, &c.color((0.3, 0.17, 0.1), 1.0)?);
+    let middle = (x, ground - size / 2.0);
+    c.card((x - 1.4 * unit, ground - 4.0 * unit, 2.8 * unit, 4.0 * unit), 0.0, &c.color((0.3, 0.17, 0.1), 1.0)?);
     for (icon, ink) in LAYERS {
         tinted(c, icon, middle, size, ink, 1.0)?;
     }
     if dressed {
         tinted(c, &icons::TREE_GARLAND, middle, size, GOLD, 0.9)?;
-        tinted(c, &icons::STAR, on(tree, (12.0, 2.3)), size * 0.27, GOLD, 1.0)
+        tinted(c, &icons::STAR, (x, ground - 21.7 * unit), size * 0.27, GOLD, 1.0)
     } else {
         tinted(c, &icons::TREE_SNOW, middle, size, (0.95, 0.97, 1.0), 0.9)
     }
@@ -140,7 +140,7 @@ impl Tree {
             lights().try_for_each(|(at, ink)| bulb(c, at, ink, false))
         })?;
         let trees = picture(WOOD, &|c| {
-            TREES.into_iter().try_for_each(|t| tree(c, t))?;
+            TREES.into_iter().try_for_each(|(x, size, dressed)| plant(c, (x, WOOD.1), size, dressed))?;
             ON_TREE.iter().enumerate().try_for_each(|(i, at)| bauble(c, on(TREES[2], *at), INKS[i % INKS.len()], false))
         })?;
         let mut lit = [vec![], vec![]];

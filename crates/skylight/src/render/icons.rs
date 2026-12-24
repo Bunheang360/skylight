@@ -87,6 +87,15 @@ pub const TREE_SNOW: Icon = Icon {
            M6.1 14.4 C7.4 16 8.8 14.6 10 15.5 M14 15.5 C15.2 14.6 16.6 16 17.9 14.4 \
            M3.8 19.8 C5.4 21.6 7.2 19.9 8.8 21 M15.2 21 C16.8 19.9 18.6 21.6 20.2 19.8",
 };
+/// Snowy hills in the lower part of a theme's sample, behind and in front.
+pub const HILL_BACK: Icon = Icon {
+    fill: "M0.3 14.6 C3.5 12.4 6.5 13 9.5 14.8 C13.5 13 19 11.8 23.7 14 L23.7 17.9 C23.7 19.2 22.7 20.1 21.5 20.1 L2.5 20.1 C1.3 20.1 0.3 19.2 0.3 17.9 Z",
+    line: "", pen: (0.0, 0.0),
+};
+pub const HILL: Icon = Icon {
+    fill: "M0.3 17.2 C4 15.8 8 17 12 17.9 C16 17.6 20 15.8 23.7 16.8 L23.7 17.9 C23.7 19.2 22.7 20.1 21.5 20.1 L2.5 20.1 C1.3 20.1 0.3 19.2 0.3 17.9 Z",
+    line: "", pen: (0.0, 0.0),
+};
 const STAR_SHAPE: &str = "M12 4.4 L14.3 9.3 L19.6 10 L15.7 13.7 L16.7 19 L12 16.4 L7.3 19 L8.3 13.7 L4.4 10 L9.7 9.3 Z";
 pub const STAR: Icon = Icon { fill: STAR_SHAPE, line: "", pen: (1.6, 0.0) };
 pub const STAR_LINE: Icon = Icon { fill: "", line: STAR_SHAPE, pen: (0.0, 1.6) };
