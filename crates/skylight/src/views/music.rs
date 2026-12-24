@@ -217,6 +217,9 @@ pub struct Music {
     col: Column,
     /// The other side of a card with two, where the full lyrics go.
     beside: Option<Column>,
+    /// The words beside the player were closed, so they stay away until the
+    /// card is opened again.
+    shut: bool,
     /// Where the lines were last put, and their width.
     placed: Option<((f32, f32), f32)>,
 }
@@ -270,6 +273,7 @@ impl Music {
             grab: None,
             col: Column::card(),
             beside: None,
+            shut: false,
             placed: None,
         };
         let put = main.content.Children()?;
@@ -366,6 +370,16 @@ impl Music {
     /// Words over the player, which makes a tall view of it.
     fn towers(&self) -> bool {
         self.sings() && self.beside.is_none()
+    }
+
+    /// Opens the words with the card, for when they go beside the player.
+    pub fn lead(&mut self, ui: &Ui) -> Result<()> {
+        if self.page == Page::Controls && !self.shut && self.has_lyrics() {
+            self.unroll(ui)?;
+            self.turned = Instant::now();
+            self.page = Page::Lyrics;
+        }
+        Ok(())
     }
 
     pub fn set_beside(&mut self, ui: &Ui, beside: Option<Column>) -> Result<()> {
@@ -556,6 +570,7 @@ impl Music {
     /// Opens or closes the tall view.
     fn sing(&mut self, ui: &Ui) -> Result<()> {
         pop(ui, &self.quote.visual.cast()?, 0.8)?;
+        self.shut = self.page == Page::Lyrics;
         if self.page == Page::Lyrics {
             self.waiting = None;
             return self.turn(ui, Page::Controls);
@@ -900,6 +915,7 @@ impl Activity for Music {
             }
         }
         let open = form == Form::Expanded;
+        self.shut &= open;
         let (sung, tower) = (open && self.sings(), open && self.towers());
         // The player as usual, also with the words beside it.
         let normal = open && (self.page == Page::Controls || sung && !tower);

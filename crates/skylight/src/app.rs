@@ -578,6 +578,9 @@ impl App {
         let View::Expanded(kind) = view else { return Ok(None) };
         let camera = self.camera.filter(|_| self.split() && matches!(kind, Kind::Music | Kind::Ai));
         let beside = self.config.lyrics_beside && !self.split();
+        if let Some(music) = self.views.music.as_mut().filter(|_| beside && kind == Kind::Music) {
+            music.lead(&self.ui)?;
+        }
         let sings = kind == Kind::Music && self.views.music.as_ref().is_some_and(Music::sings);
         let card = camera.map(|c| {
             let reach = self.reach(c.width);
