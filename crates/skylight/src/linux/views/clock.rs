@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 fn twelve_hours() -> bool {
     static TWELVE: OnceLock<bool> = OnceLock::new();
     *TWELVE.get_or_init(|| {
+        if crate::kde::session() {
+            return crate::kde::twelve_hours();
+        }
         let asked = std::process::Command::new("gsettings")
             .args(["get", "org.gnome.desktop.interface", "clock-format"])
             .output();

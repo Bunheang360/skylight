@@ -43,6 +43,9 @@ mod thrift;
 #[path = "linux/desk.rs"]
 mod desk;
 #[cfg(target_os = "linux")]
+#[path = "linux/kde.rs"]
+mod kde;
+#[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;
 mod ui;

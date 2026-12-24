@@ -1,8 +1,9 @@
-//! What GNOME tells about windows and the screen, through the extension that
-//! is installed with the island. Wayland lets no program see these itself.
-//! Without the extension, on another desktop or until the user has signed in
-//! again, only the windows of X programs are known.
+//! What the desktop tells about windows and the screen, which Wayland lets no
+//! program see itself. GNOME tells through the extension that is installed with
+//! the island, KDE Plasma through a script the island loads into KWin. Without
+//! either, only the windows of X programs are known.
 
+use crate::kde;
 use crate::sources::{bus, post, Desktop, Event};
 use crate::window::{meets, RECT};
 use std::sync::{Mutex, OnceLock};
@@ -51,8 +52,16 @@ fn keep(told: Option<Vec<Told>>) {
     post(Event::Desktop(Desktop::Windows));
 }
 
+/// Plasma on Wayland. On X11 the windows can be asked for directly.
+fn kwin() -> bool {
+    kde::session() && std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland")
+}
+
 /// Follows the windows from now on.
 pub fn start() {
+    if kwin() {
+        return kde::watch(keep);
+    }
     let rules = [
         MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
@@ -113,13 +122,28 @@ pub fn in_front(pids: &[u32]) -> Option<bool> {
 
 /// Brings up a window of the first of `pids` that has one. False if none has.
 pub fn raise(pids: &[u32]) -> bool {
-    !pids.is_empty() && sees() && ask("Raise", &(pids,)) == Some(true)
+    if pids.is_empty() || !sees() {
+        return false;
+    }
+    if kwin() {
+        kde::raise(pids)
+    } else {
+        ask("Raise", &(pids,)) == Some(true)
+    }
+}
+
+/// Stops following, as the island leaves.
+pub fn stop() {
+    if kwin() {
+        kde::unwatch();
+    }
 }
 
 /// A small PNG of part of the screen, without the island.
 pub fn look(area: &RECT) -> Option<Vec<u8>> {
     let size = (area.right - area.left, area.bottom - area.top);
-    if sees() { ask("Look", &(area.left, area.top, size.0, size.1)) } else { None }
+    // KWin gives no picture that leaves the island out, so glass stays clear.
+    if sees() && !kwin() { ask("Look", &(area.left, area.top, size.0, size.1)) } else { None }
 }
 
 #[cfg(test)]
