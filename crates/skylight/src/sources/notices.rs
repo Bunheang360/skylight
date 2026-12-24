@@ -23,6 +23,9 @@ pub struct Notice {
     pub round: bool,
 }
 
+/// The chat app that is offered by name.
+pub const CHAT: &str = "Telegram";
+
 /// True for a chat app, by its id or name. What people write there is not
 /// shown, only who wrote.
 pub fn chat(app: &str) -> bool {
@@ -47,6 +50,9 @@ struct Shared {
     allowed: Vec<String>,
     /// Apps seen with a notification, to choose from.
     apps: Vec<String>,
+    /// The chat app notifies in a way that can be read here.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    heard: bool,
 }
 
 #[derive(Clone, Default)]
@@ -62,6 +68,11 @@ impl Notices {
     pub fn choices(&self) -> Vec<(String, bool)> {
         choices(&self.0 .0.lock().unwrap())
     }
+
+    /// True once the chat app has notified.
+    pub fn heard(&self) -> bool {
+        self.0 .0.lock().unwrap().heard
+    }
 }
 
 fn choices(s: &Shared) -> Vec<(String, bool)> {
@@ -71,8 +82,9 @@ fn choices(s: &Shared) -> Vec<(String, bool)> {
     all
 }
 
+/// The chat app counts as one, since its name depends on where it came from.
 fn picked(allowed: &[String], app: &str) -> bool {
-    allowed.iter().any(|a| a.to_lowercase() == app.to_lowercase())
+    allowed.iter().any(|a| a.to_lowercase() == app.to_lowercase() || (chat(a) && chat(app)))
 }
 
 #[cfg(test)]
@@ -94,9 +106,13 @@ mod tests {
 
     #[test]
     fn choices_are_sorted_and_not_doubled() {
-        let s = Shared { allowed: vec!["mail".into()], apps: vec!["Zed".into(), "Mail".into(), "Chat".into()] };
+        let s = Shared { allowed: vec!["mail".into()], apps: vec!["Zed".into(), "Mail".into(), "Chat".into()], ..Default::default() };
         let got = choices(&s);
         let want = [("Chat", false), ("mail", true), ("Zed", false)];
         assert_eq!(got, want.map(|(a, p)| (a.to_string(), p)));
+        // The one from the store has another name.
+        let s = Shared { allowed: vec!["Telegram Desktop".into()], apps: vec![CHAT.into()], ..Default::default() };
+        assert_eq!(choices(&s), [("Telegram Desktop".to_string(), true)]);
+        assert!(!picked(&["Mail".into()], CHAT));
     }
 }

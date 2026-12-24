@@ -601,7 +601,7 @@ impl Settings {
         let ink = if over(back) { 1.0 } else { 0.65 };
         icon(c, &icons::BACK, (X + 5.0, y + 9.0), 16.0, ink)?;
         c.text.draw(c.dc, "Back", style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
-        let (now, all) = (s.step.number(), Step::ALL.len());
+        let (now, all) = (s.step.number(), s.step.all().len());
         let text = format!("Step {now} of {all}");
         c.text.draw(c.dc, &text, style(13.0, 540.0, Align::Right), (X + W - 90.0, y - 2.0, 90.0, 22.0), &c.white(0.6)?)?;
         for i in 0..all {
@@ -694,7 +694,7 @@ mod tests {
     fn a_step_fits_without_scrolling() {
         use crate::guide::{shown, Stage};
         assert!(HEAD_Y + GUIDE + PAD <= SIZE.1);
-        for step in Step::ALL {
+        for step in Step::CALLS.into_iter().chain(Step::MESSAGES) {
             for gone in [false, true] {
                 let s = shown(step, gone, &Stage::Offer, Some("Something is wrong".into()));
                 for (area, _) in buttons(&Item::Guide(Box::new(s)), 0.0) {

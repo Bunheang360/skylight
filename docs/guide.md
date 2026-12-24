@@ -92,12 +92,15 @@ settings. The system may still show its own banner as well.
 ### Messages from a chat app
 
 Of a supported chat app the island shows the photo, the name and "Sent a message", never the text.
+"Calls" in settings says whether it is connected. On Windows, **Set up** there opens a guide with
+moving drawings of the steps below.
+
 It reads what the app hands to Windows, so notifications have to stay on, without their pop-up:
 
 1. In the chat app's notification settings, turn on **Desktop notifications** and
    **Use Windows notifications**.
 2. Turn the app on under "Alerts" in settings.
-3. Click **Hide the pop-up** below it. In the Windows settings that open, click the app, turn off
+3. Click **Hide the … pop-up** below it. In the Windows settings that open, click the app, turn off
    **Show notification banners** and leave **Show notifications in notification center** on.
 
 On Linux there is no photo, and the desktop decides whether it shows a pop-up. macOS does not allow it.
