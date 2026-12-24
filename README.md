@@ -10,7 +10,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Systems](https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-informational)
 
-[Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing)
+[Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing) · [Sponsor](https://github.com/sponsors/COPPSARY)
+
+<a href="https://www.producthunt.com/products/skylight-5?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-skylight-5"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1379889&theme=neutral" alt="Skylight on Product Hunt" width="250" height="54"></a>
 
 <img src="docs/images/desktop.jpg" alt="A desktop with the open island at the top, showing a song, its controls and the volume" width="820">
 
@@ -176,6 +178,11 @@ build, where things are, and how a release is made.
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) tells how.
 [Report a bug or share an idea](https://github.com/COPPSARY/skylight/issues/new/choose), but report
 security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
+## Support
+
+If Skylight is useful to you, you can [sponsor COPPSARY on GitHub](https://github.com/sponsors/COPPSARY),
+which helps us keep working on it. It is optional, and a star or a good bug report helps too.
 
 ## License
 

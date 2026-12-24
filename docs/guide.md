@@ -183,4 +183,4 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **To-do** | Its card |
 | **Bar** | Time, date, battery, tasks left and your own icon |
 | **Shortcuts** | On or off, and which keys |
-| **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |
+| **General** | Opening at sign-in, screenshots (not on Linux), font, version, support, quit |
