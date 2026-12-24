@@ -1,5 +1,5 @@
 //! What the user added to the closed bar, left of the music: an icon of their
-//! own, the time, the battery and how many tasks are left.
+//! own, the date and time, the battery and how many tasks are left.
 
 use super::parts::tinted;
 use super::PILL;
@@ -26,6 +26,7 @@ pub enum Part {
     Text(String),
     /// The user's picture, which the number tells apart from the one before.
     Picture(u64),
+    Date(String),
     Time(String),
     Battery { level: u8, plugged: bool },
     Tasks(usize),
@@ -38,13 +39,15 @@ pub struct Extras {
     picture: Option<(Vec<u8>, u32)>,
     pictures: u64,
     width: f32,
+    /// From where to where the tasks count is, to be clicked.
+    tasks: Option<(f32, f32)>,
 }
 
 impl Extras {
     pub fn new(ui: &Ui, main: &Shape) -> Result<Self> {
         let layer = ui.layer((PILL, PILL), |_| Ok(()))?;
         main.content.Children()?.InsertAtTop(&layer.visual)?;
-        Ok(Self { layer, parts: vec![], picture: None, pictures: 0, width: 0.0 })
+        Ok(Self { layer, parts: vec![], picture: None, pictures: 0, width: 0.0, tasks: None })
     }
 
     pub fn set_picture(&mut self, picture: Option<(Vec<u8>, u32)>) {
@@ -62,6 +65,11 @@ impl Extras {
         self.width
     }
 
+    /// Whether `x`, from its left edge, is on the number of tasks left.
+    pub fn on_tasks(&self, x: f32) -> bool {
+        self.tasks.is_some_and(|(from, to)| (from..to).contains(&x))
+    }
+
     /// Draws again if something on it changed.
     pub fn set(&mut self, ui: &Ui, parts: Vec<Part>) -> Result<()> {
         if parts == self.parts {
@@ -72,7 +80,7 @@ impl Extras {
             sizes.push(match part {
                 Part::Text(text) => ui.text.width(text, EMOJI)?.ceil(),
                 Part::Picture(_) => PICTURE,
-                Part::Time(time) => ui.text.width(time, TEXT)?.ceil(),
+                Part::Date(text) | Part::Time(text) => ui.text.width(text, TEXT)?.ceil(),
                 Part::Battery { level, .. } => CELL.0 + 6.0 + ui.text.width(&format!("{level}%"), TEXT)?.ceil(),
                 Part::Tasks(left) => TICK + 4.0 + ui.text.width(&left.to_string(), TEXT)?.ceil(),
             });
@@ -83,6 +91,15 @@ impl Extras {
         } else {
             EDGE * 2.0 + sizes.iter().sum::<f32>() + BETWEEN * (sizes.len() - 1) as f32
         };
+        let mut x = EDGE;
+        self.tasks = None;
+        for (part, wide) in self.parts.iter().zip(&sizes) {
+            if matches!(part, Part::Tasks(_)) {
+                // Half the gap on each side counts too.
+                self.tasks = Some((x - BETWEEN / 2.0, x + wide + BETWEEN / 2.0));
+            }
+            x += wide + BETWEEN;
+        }
         if self.width == 0.0 {
             return Ok(());
         }
@@ -115,7 +132,7 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
     match part {
         // A little more room than measured, so nothing is ever cut to dots.
         Part::Text(text) => write(text, EMOJI, x, wide + 4.0),
-        Part::Time(time) => write(time, TEXT, x, wide + 4.0),
+        Part::Date(text) | Part::Time(text) => write(text, TEXT, x, wide + 4.0),
         Part::Picture(_) => match picture {
             Some((pixels, side)) => ui.gpu.rounded(c.dc, pixels, *side, (x + PICTURE / 2.0, middle), PICTURE, 5.0),
             None => Ok(()),

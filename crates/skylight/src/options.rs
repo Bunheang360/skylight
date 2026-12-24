@@ -385,6 +385,7 @@ impl App {
             Page::Bar => {
                 let room = if c.wide { "Left of the music" } else { "Needs Wide bar, under Island" };
                 items.push(on("Time", c.bar_clock, Pick::BarClock, room));
+                items.push(on("Date", c.bar_date, Pick::BarDate, "The weekday and the day"));
                 items.push(on("Battery", c.bar_battery, Pick::BarBattery, "On a computer that has one"));
                 items.push(on("Tasks left", c.bar_tasks, Pick::BarTasks, "Needs the to-do list"));
                 items.push(Item::Head("Your icon"));
@@ -663,6 +664,7 @@ impl App {
             Pick::Focus => c.focus_card ^= true,
             Pick::Todo => c.todo_card ^= true,
             Pick::BarClock => c.bar_clock ^= true,
+            Pick::BarDate => c.bar_date ^= true,
             Pick::BarBattery => c.bar_battery ^= true,
             Pick::BarTasks => c.bar_tasks ^= true,
             Pick::Choose(Which::BarIcon, i) => c.bar_icon = EMOJI.get(i).copied().unwrap_or_default().into(),
@@ -881,7 +883,7 @@ impl App {
             picture::forget_icon(&before.bar_icon);
             self.load_icon();
         }
-        if now.bar_clock != before.bar_clock {
+        if (now.bar_clock, now.bar_date) != (before.bar_clock, before.bar_date) {
             self.clock();
         }
         if (now.focus, now.rest) != (before.focus, before.rest) {

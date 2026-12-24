@@ -113,20 +113,22 @@ fn load_icon(path: &Path) -> Option<(Vec<u8>, u32)> {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
         return None;
     }
-    let (pixels, size) = decode(&std::fs::read(path).ok()?, ICON).ok()?;
-    Some(pad(&pixels, size))
+    let bytes = std::fs::read(path).ok()?;
+    let (mut pixels, mut size) = decode(&bytes, ICON).ok()?;
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1).max(1));
+    if long > short {
+        // Read larger, so that the short side still has enough to show.
+        (pixels, size) = decode(&bytes, (ICON * long / short).min(ICON * 16)).ok()?;
+    }
+    Some(crop(&pixels, size))
 }
 
-/// Puts a picture of any shape in the middle of a clear square.
-fn pad(pixels: &[u8], (w, h): (u32, u32)) -> (Vec<u8>, u32) {
-    let side = w.max(h);
-    let mut square = vec![0; (side * side * 4) as usize];
-    let (left, top) = ((side - w) / 2, (side - h) / 2);
-    for (y, row) in pixels.chunks_exact((w * 4).max(4) as usize).enumerate().take(h as usize) {
-        let at = (((top + y as u32) * side + left) * 4) as usize;
-        square[at..at + row.len()].copy_from_slice(row);
-    }
-    (square, side)
+/// The square in the middle of a picture.
+fn crop(pixels: &[u8], (w, h): (u32, u32)) -> (Vec<u8>, u32) {
+    let side = w.min(h);
+    let (left, top) = ((w - side) / 2, (h - side) / 2);
+    let rows = pixels.chunks_exact((w * 4).max(4) as usize).skip(top as usize).take(side as usize);
+    (rows.flat_map(|row| &row[(left * 4) as usize..((left + side) * 4) as usize]).copied().collect(), side)
 }
 
 /// Where copies of pictures are, by slot. Files with the same name must not
@@ -253,10 +255,10 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_icon_is_put_in_the_middle_of_a_square() {
-        let (pixels, side) = pad(&[7; 8], (1, 2));
-        assert_eq!((side, pixels.len()), (2, 16));
-        assert_eq!(pixels, [7, 7, 7, 7, 0, 0, 0, 0, 7, 7, 7, 7, 0, 0, 0, 0]);
+    fn an_icon_is_the_square_in_the_middle() {
+        let wide = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
+        assert_eq!(crop(&wide, (3, 1)), (vec![2, 2, 2, 2], 1));
+        assert_eq!(crop(&wide, (1, 3)), (vec![2, 2, 2, 2], 1));
     }
 
     #[test]

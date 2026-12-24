@@ -18,6 +18,17 @@ pub(super) fn day(at: i64) -> String {
     local(at).map_or(String::new(), |d| format!("{:04}-{:02}-{:02}", d.wYear, d.wMonth, d.wDay))
 }
 
+/// The weekday and the day of the month.
+pub(super) fn date(at: i64) -> String {
+    use windows::Win32::Globalization::*;
+    let Some(local) = local(at) else { return String::new() };
+    let mut text = [0u16; 40];
+    let len = unsafe {
+        GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&local), windows::core::w!("ddd d"), Some(&mut text), None)
+    };
+    String::from_utf16_lossy(&text[..(len.max(1) - 1) as usize])
+}
+
 /// Local clock time, with the weekday when it is not soon.
 pub(super) fn moment(at: i64, now: i64) -> String {
     use windows::Win32::Globalization::*;

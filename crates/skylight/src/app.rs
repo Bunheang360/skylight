@@ -117,7 +117,7 @@ enum Timer {
     Look,
     /// Reads memory use.
     Memory,
-    /// The next minute, for the time on the bar.
+    /// The next minute, for the time and date on the bar.
     Clock,
 }
 
@@ -441,9 +441,9 @@ impl App {
         }
     }
 
-    /// Wakes at the next minute, only while the time is on the bar.
+    /// Wakes at the next minute, only while the time or date is on the bar.
     fn clock(&self) {
-        if self.config.bar_clock {
+        if self.config.bar_clock || self.config.bar_date {
             self.start(Timer::Clock, Duration::from_secs(60 - ai::now().rem_euclid(60) as u64));
         } else {
             self.stop(Timer::Clock);
@@ -458,6 +458,9 @@ impl App {
             parts.extend(self.extras.picture());
         } else if !c.bar_icon.is_empty() {
             parts.push(Part::Text(c.bar_icon.clone()));
+        }
+        if c.bar_date {
+            parts.push(Part::Date(crate::views::date()));
         }
         if c.bar_clock {
             parts.push(Part::Time(crate::views::time()));
@@ -1462,6 +1465,9 @@ impl App {
     fn under(&mut self, x: f32) -> Option<Kind> {
         let view = self.state.view();
         let beyond = x > self.size(view).0 + GAP / 2.0;
+        if matches!(view, View::Bar { .. }) && !self.split() && self.extras.on_tasks(x) {
+            return Some(Kind::Todo);
+        }
         match view {
             View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } if beyond => Some(kind),
             View::Compact { main, .. } => Some(main),

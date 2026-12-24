@@ -28,7 +28,7 @@ when you point at it, and gets out of the way of your windows.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
 - **To-do:** a short list for today, with tasks that come back every day.
-- **Your bar:** add the time, battery, tasks left and your own emoji or picture.
+- **Your bar:** add the time, date, battery, tasks left and your own emoji or picture.
 - **Your look:** fourteen themes, among them Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
   Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
   the colour and width of the outline, and your own picture, zoomed and placed as you like.

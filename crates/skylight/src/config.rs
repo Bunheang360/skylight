@@ -101,6 +101,7 @@ pub struct Config {
     pub todo_card: bool,
     /// An emoji, or the path of a picture, shown on the bar. Empty for none.
     pub bar_icon: String,
+    pub bar_date: bool,
     pub bar_clock: bool,
     pub bar_battery: bool,
     /// Tasks left, while the to-do card is on.
@@ -150,7 +151,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, bar_icon: String::new(), bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, bar_icon: String::new(), bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
@@ -290,6 +291,7 @@ impl Config {
                 "focus_on_island" => c.focus_card = on,
                 "todo_on_island" => c.todo_card = on,
                 "bar_icon" => c.bar_icon = value.into(),
+                "bar_date" => c.bar_date = on,
                 "bar_clock" => c.bar_clock = on,
                 "bar_battery" => c.bar_battery = on,
                 "bar_tasks" => c.bar_tasks = on,
@@ -446,6 +448,7 @@ impl Config {
              todo_on_island = {}\n\
              # On the wide bar, left of the music. The icon is an emoji or the path of a picture.\n\
              bar_icon = {}\n\
+             bar_date = {}\n\
              bar_clock = {}\n\
              bar_battery = {}\n\
              bar_tasks = {}\n\
@@ -474,7 +477,7 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), self.bar_icon, yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), self.bar_icon, yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -533,6 +536,7 @@ mod tests {
             focus_card: false,
             todo_card: true,
             bar_icon: "\u{1f338}".into(),
+            bar_date: true,
             bar_clock: true,
             bar_battery: true,
             bar_tasks: true,

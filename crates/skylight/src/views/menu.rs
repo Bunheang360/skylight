@@ -103,6 +103,7 @@ pub enum Pick {
     Focus,
     Todo,
     BarClock,
+    BarDate,
     BarBattery,
     BarTasks,
     /// Take the icon for the bar from the clipboard, choose a picture for it,

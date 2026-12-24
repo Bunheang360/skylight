@@ -137,9 +137,9 @@ Tasks you have not ticked stay until you do. Turning the list off keeps the task
 
 ## Your own things on the bar
 
-Under **Bar** in settings you can put the time, the battery, the number of tasks left and an icon of
-your own left of the music. For the icon, pick an emoji, or copy your own emoji or emoticon and click
-**Paste emoji or emoticon**, or choose a picture such as a PNG. All are off at first. They need the wide bar, and are not
+Under **Bar** in settings you can put the time, the date, the battery, the number of tasks left and an
+icon of your own left of the music. Click the number of tasks to open the list. For the icon, pick an emoji, or copy your own emoji or emoticon and click
+**Paste emoji or emoticon**, or choose a picture such as a PNG, which is cut to a square. All are off at first. They need the wide bar, and are not
 shown on a bar split round a Mac's camera.
 
 ## Builds and tests
@@ -177,6 +177,6 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
 | **To-do** | Its card |
-| **Bar** | Time, battery, tasks left and your own icon |
+| **Bar** | Time, date, battery, tasks left and your own icon |
 | **Shortcuts** | On or off, and which keys |
 | **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |

@@ -35,6 +35,11 @@ pub fn time() -> String {
     clock::moment(now, now)
 }
 
+/// Today, as the weekday and the day of the month.
+pub fn date() -> String {
+    clock::date(crate::sources::ai::now())
+}
+
 /// A camera housing at the top of the screen, which the island hangs from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Camera {
