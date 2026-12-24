@@ -956,6 +956,16 @@ impl App {
         for tool in (0..disconnects.len()).filter(|t| disconnects[*t]) {
             self.let_go(tool);
         }
+        if self.config.discord_app != before.discord_app {
+            // A sign-in belongs to the app that made it.
+            if let Some(chat) = &self.chat {
+                chat.unlink();
+            }
+            (self.waiting, self.trouble) = (false, None);
+        }
+        if self.config.theme.back == Back::Picture && self.config.theme.art().is_none() {
+            self.loaded = None;
+        }
         // This edit is not seen again, so a step that fails does not stop the others.
         let mut done = self.follow(&before);
         self.shades = self.config.theme.shades();
