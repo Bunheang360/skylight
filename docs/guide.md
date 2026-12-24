@@ -55,8 +55,8 @@ Open the island and click the gear beside it. Everything you change shows on the
   several if you choose so. If animations are switched
   off in Windows, turn them on here for the island only.
 
-Glass blurs what is behind the island. To see that without seeing itself, the island is
-left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#the-gnome-extension)
+Glass blurs what is behind the island. It never sees itself, so it can be in
+screenshots and screen sharing with every theme. [Linux](linux.md#the-gnome-extension)
 and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).
@@ -94,12 +94,15 @@ settings. The system may still show its own banner as well.
 ### Messages from a chat app
 
 Of a supported chat app the island shows the photo, the name and "Sent a message", never the text.
+"Calls" in settings says whether it is connected. On Windows, **Set up** there opens a guide with
+moving drawings of the steps below.
+
 It reads what the app hands to Windows, so notifications have to stay on, without their pop-up:
 
 1. In the chat app's notification settings, turn on **Desktop notifications** and
    **Use Windows notifications**.
 2. Turn the app on under "Alerts" in settings.
-3. Click **Hide the pop-up** below it. In the Windows settings that open, click the app, turn off
+3. Click **Hide the … pop-up** below it. In the Windows settings that open, click the app, turn off
    **Show notification banners** and leave **Show notifications in notification center** on.
 
 On Linux there is no photo, and the desktop decides whether it shows a pop-up. macOS does not allow it.

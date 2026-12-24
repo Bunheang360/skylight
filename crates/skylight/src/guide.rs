@@ -1,28 +1,46 @@
-//! Connecting the voice chat app: how it is going, what the user is told and
-//! the one thing to do next. The island and the settings both ask here, so
-//! they always say the same.
+//! Connecting the voice chat app, and the one for messages: how it is going,
+//! what the user is told and the one thing to do next. The island and the
+//! settings both ask here, so they always say the same.
 
+use crate::sources::notices::CHAT;
 use crate::sources::voice::{self, Trouble};
 use crate::views::menu::Pick;
 
-/// Steps to an app of one's own, for those the built-in one does not let in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
+    // To an app of one's own for calls, for those the built-in one does not
+    // let in.
     Make,
     Copy,
     Allow,
     Approve,
+    // To messages on the island.
+    Notify,
+    Turn,
+    Popup,
+    Banner,
 }
 
 impl Step {
-    pub const ALL: [Self; 4] = [Self::Make, Self::Copy, Self::Allow, Self::Approve];
+    pub const CALLS: [Self; 4] = [Self::Make, Self::Copy, Self::Allow, Self::Approve];
+    pub const MESSAGES: [Self; 4] = [Self::Notify, Self::Turn, Self::Popup, Self::Banner];
+
+    /// True for a step to messages, false for one to calls.
+    pub fn messages(self) -> bool {
+        Self::MESSAGES.contains(&self)
+    }
+
+    /// The guide this step is in.
+    pub fn all(self) -> [Self; 4] {
+        if self.messages() { Self::MESSAGES } else { Self::CALLS }
+    }
 
     pub fn number(self) -> usize {
-        self as usize + 1
+        self.all().iter().position(|s| *s == self).unwrap_or(0) + 1
     }
 
     pub fn before(self) -> Option<Self> {
-        (self as usize).checked_sub(1).map(|i| Self::ALL[i])
+        self.number().checked_sub(2).map(|i| self.all()[i])
     }
 }
 
@@ -108,6 +126,18 @@ impl Stage {
     }
 }
 
+/// How the app for messages is doing: what to say, whether that is good, and
+/// the button beside it. `heard` is true once the system got something from it.
+pub fn messages(on: Option<String>, heard: bool) -> (&'static str, Option<bool>, Button) {
+    let guided = cfg!(windows);
+    match on {
+        Some(app) if heard || !guided => ("Connected. Shows who wrote, never what they wrote", Some(true), button("Turn off", false, Pick::App(app))),
+        Some(_) => ("Turned on. Waiting for its first notification", None, button("Check the steps", false, Pick::Guide(Step::Notify))),
+        None if guided => ("Not connected. Can show who wrote to you", None, button("Set up", true, Pick::Guide(Step::Notify))),
+        None => ("Not connected. Can show who wrote to you", None, button("Turn on", true, Pick::Messages)),
+    }
+}
+
 /// One step as it is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
@@ -119,10 +149,10 @@ pub struct Shown {
     pub other: Option<Button>,
 }
 
-/// `gone` is true once the website of this step was opened.
+/// `gone` is true once the website or the app of this step was opened.
 pub fn shown(step: Step, gone: bool, stage: &Stage, warn: Option<String>) -> Shown {
     let chat = voice::name();
-    let warn = warn.or(stage.trouble().filter(|t| t.step().is_none_or(|s| s == step)).map(Trouble::long));
+    let warn = warn.or(stage.trouble().filter(|t| !step.messages() && t.step().is_none_or(|s| s == step)).map(Trouble::long));
     let (title, text, main, other) = match step {
         Step::Make => (
             format!("Make a {chat} app"),
@@ -138,7 +168,7 @@ pub fn shown(step: Step, gone: bool, stage: &Stage, warn: Option<String>) -> Sho
         ),
         Step::Allow => (
             "Change two settings".into(),
-            "Turn on Public Client. Click Add Redirect and paste the address. Then click Save Changes.".into(),
+            "On OAuth2, turn on Public Client. Click Add Redirect, paste the address, then Save Changes.".into(),
             if gone { button("I saved it", true, Pick::Guide(Step::Approve)) } else { button("Copy address and open page", true, Pick::AppPage) },
             Some(if gone { button("Copy address and open page again", false, Pick::AppPage) } else { button("I already did this", false, Pick::Guide(Step::Approve)) }),
         ),
@@ -146,8 +176,33 @@ pub fn shown(step: Step, gone: bool, stage: &Stage, warn: Option<String>) -> Sho
             let (_, mut main) = if *stage == Stage::Waiting { stage.say() } else { Stage::Offer.say() };
             // There is nothing quieter beside it here.
             main.main = true;
-            (format!("Connect {chat}"), format!("{chat} asks if this is all right. Click Authorize there, and you are done."), main, None)
+            (format!("Connect {chat}"), format!("{chat} asks if this is all right. Click Authorize there, and you are done."), main,
+                stage.trouble().map(|_| button("Still not let in? Add yourself under App Testers", false, Pick::Site)))
         }
+        Step::Notify => (
+            format!("Let {CHAT} notify Windows"),
+            "In its settings, turn on \u{201c}Desktop notifications\u{201d} and \u{201c}Use Windows notifications\u{201d}.".into(),
+            if gone { button("Both are on", true, Pick::Guide(Step::Turn)) } else { button(format!("Open {CHAT}'s settings"), true, Pick::ChatSettings) },
+            Some(if gone { button("Open the settings again", false, Pick::ChatSettings) } else { button("Both are on already", false, Pick::Guide(Step::Turn)) }),
+        ),
+        Step::Turn => (
+            format!("Turn {CHAT} on in Skylight"),
+            "Skylight shows who wrote, never what they wrote. The switch is also under Alerts.".into(),
+            button(format!("Turn on {CHAT}"), true, Pick::Messages),
+            None,
+        ),
+        Step::Popup => (
+            format!("Hide the {CHAT} pop-up"),
+            "Or you see every message twice. This opens the notification settings of Windows.".into(),
+            button(format!("Hide the {CHAT} pop-up"), true, Pick::Popups),
+            Some(button("Keep the pop-up", false, Pick::Unguide)),
+        ),
+        Step::Banner => (
+            "Turn off the banner only".into(),
+            format!("Click {CHAT} there. Turn off \u{201c}Show notification banners\u{201d} and leave the other one on."),
+            button("Done", true, Pick::Unguide),
+            Some(button("Open the settings of Windows again", false, Pick::Popups)),
+        ),
     };
     Shown { step, title, text, warn, main, other }
 }
@@ -193,11 +248,13 @@ mod tests {
 
     #[test]
     fn a_step_has_one_main_button() {
-        for step in Step::ALL {
+        for step in Step::CALLS.into_iter().chain(Step::MESSAGES) {
             for gone in [false, true] {
                 for stage in [Stage::Offer, Stage::Waiting, Stage::Trouble(Trouble::Cancelled)] {
                     let s = shown(step, gone, &stage, None);
                     assert!(s.main.main && !s.other.is_some_and(|b| b.main), "{step:?}");
+                    // More would be cut off.
+                    assert!(s.text.chars().count() <= 92, "{step:?}");
                 }
             }
         }
@@ -210,5 +267,19 @@ mod tests {
         assert!(shown(Step::Make, false, &stage, None).warn.is_none());
         assert_eq!(Step::Make.before(), None);
         assert_eq!(Step::Approve.before(), Some(Step::Allow));
+        // Trouble with calls says nothing about messages.
+        assert!(Step::MESSAGES.iter().all(|s| shown(*s, false, &Stage::Trouble(Trouble::Offline), None).warn.is_none()));
+        assert_eq!((Step::Notify.before(), Step::Notify.number()), (None, 1));
+        assert_eq!((Step::Banner.before(), Step::Banner.number()), (Some(Step::Popup), 4));
+    }
+
+    #[test]
+    fn messages_say_how_they_are_doing() {
+        let on = || Some("Chat".to_string());
+        assert_eq!(messages(on(), true).2.pick, Pick::App("Chat".into()));
+        assert!(messages(on(), true).0.starts_with("Connected") && messages(None, true).0.starts_with("Not connected"));
+        // Picked alone proves nothing where the app has a setting for it too.
+        #[cfg(windows)]
+        assert_eq!((messages(on(), false).1, messages(on(), false).2.pick), (None, Pick::Guide(Step::Notify)));
     }
 }

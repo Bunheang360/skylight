@@ -1,10 +1,12 @@
-//! Small moving drawings of where to click on the website of the voice chat
-//! service. The compositor repeats them, so they cost this process nothing.
+//! Small moving drawings of where to click: on the website of the voice chat
+//! service, and in the settings that messages need. The compositor repeats
+//! them, so they cost this process nothing.
 
 use super::parts::{icon, tinted};
 use crate::guide::Step;
 use crate::render::icons;
 use crate::render::text::{style, Align};
+use crate::sources::notices::CHAT;
 use crate::sources::voice;
 use crate::ui::{ms, Canvas, Layer, Ui};
 use windows::core::Result;
@@ -22,7 +24,7 @@ const VIOLET: Rgb = (0.35, 0.4, 0.95);
 const GREEN: Rgb = (0.14, 0.6, 0.32);
 const WHITE: Rgb = (1.0, 1.0, 1.0);
 const TOP: Rgb = (0.25, 0.255, 0.285);
-/// The bar of the browser.
+/// The bar of the browser or another window.
 const BAR: f32 = 30.0;
 const HAND: f32 = 26.0;
 const RING: f32 = 46.0;
@@ -77,6 +79,40 @@ fn script(step: Step) -> Script {
             page: question,
             parts: &[(1650, 4100, done)],
         },
+        Step::Notify => Script {
+            long: 5200,
+            path: &[
+                (0, (430.0, 215.0)), (900, (490.0, 86.0)), (1800, (490.0, 86.0)), (2600, (490.0, 152.0)), (4600, (490.0, 152.0)),
+                (5200, (430.0, 215.0)),
+            ],
+            clicks: &[1200, 2900],
+            page: notify,
+            parts: &[(1300, 4900, |c| toggle(c, (470.0, 75.0), true)), (3000, 4900, |c| toggle(c, (470.0, 141.0), true))],
+        },
+        Step::Turn => Script {
+            long: 4400,
+            path: &[(0, (470.0, 215.0)), (1100, (506.0, 108.0)), (3900, (506.0, 108.0)), (4400, (470.0, 215.0))],
+            clicks: &[1400],
+            page: |c| alerts(c, false),
+            parts: &[(1550, 3900, |c| toggle(c, (486.0, 97.0), true)), (1750, 3900, hide)],
+        },
+        Step::Popup => Script {
+            long: 4400,
+            path: &[(0, (330.0, 225.0)), (1100, (516.0, 170.0)), (3900, (516.0, 170.0)), (4400, (330.0, 225.0))],
+            clicks: &[1400],
+            page: |c| {
+                alerts(c, true)?;
+                hide(c)
+            },
+            parts: &[(1550, 3900, pressed)],
+        },
+        Step::Banner => Script {
+            long: 4400,
+            path: &[(0, (240.0, 215.0)), (1100, (69.0, 115.0)), (3900, (69.0, 115.0)), (4400, (240.0, 215.0))],
+            clicks: &[1400],
+            page: banners,
+            parts: &[(1550, 3900, unticked)],
+        },
     }
 }
 
@@ -95,7 +131,19 @@ fn dull(c: &Canvas, (x, y): At, w: f32, alpha: f32) -> Result<()> {
     Ok(())
 }
 
-fn browser(c: &Canvas) -> Result<()> {
+fn toggle(c: &Canvas, (x, y): At, on: bool) -> Result<()> {
+    c.pill((x, y, 40.0, 22.0), &if on { c.color(GREEN, 1.0)? } else { c.white(0.22)? });
+    c.disc((x + if on { 29.0 } else { 11.0 }, y + 11.0), 8.5, &c.white(1.0)?);
+    Ok(())
+}
+
+fn tick(c: &Canvas, (x, y): At) -> Result<()> {
+    c.card((x, y, 14.0, 14.0), 4.0, &c.color(VIOLET, 1.0)?);
+    icon(c, &icons::CHECK, (x + 7.0, y + 7.0), 12.0, 1.0)
+}
+
+/// An empty window.
+fn bare(c: &Canvas) -> Result<()> {
     c.card((0.0, 0.0, SIZE.0, SIZE.1), 12.0, &c.color(PAGE, 1.0)?);
     c.within((0.0, 0.0, SIZE.0, BAR), |c| {
         c.card((0.0, 0.0, SIZE.0, BAR * 2.0), 12.0, &c.color(TOP, 1.0)?);
@@ -104,13 +152,23 @@ fn browser(c: &Canvas) -> Result<()> {
     for i in 0..3 {
         c.disc((16.0 + i as f32 * 13.0, BAR / 2.0), 4.0, &c.white(0.2)?);
     }
+    Ok(())
+}
+
+fn window(c: &Canvas, title: &str) -> Result<()> {
+    bare(c)?;
+    word(c, title, 11.0, 560.0, Align::Left, (62.0, 6.0, 300.0, 18.0), 0.7)
+}
+
+fn browser(c: &Canvas) -> Result<()> {
+    bare(c)?;
     c.pill((62.0, 6.0, 300.0, 18.0), &c.white(0.07)?);
     let place = voice::DEVELOPERS.trim_start_matches("https://");
     word(c, place, 11.0, 480.0, Align::Left, (74.0, 6.0, 280.0, 18.0), 0.6)
 }
 
+/// The list of pages on the left of a window.
 fn side(c: &Canvas, name: &str, at: usize) -> Result<()> {
-    browser(c)?;
     for i in 0..5 {
         let y = 48.0 + i as f32 * 32.0;
         if i == at {
@@ -159,13 +217,13 @@ fn named(c: &Canvas) -> Result<()> {
 }
 
 fn ticked(c: &Canvas) -> Result<()> {
-    c.card((172.0, 155.0, 14.0, 14.0), 4.0, &c.color(VIOLET, 1.0)?);
-    icon(c, &icons::CHECK, (179.0, 162.0), 12.0, 1.0)
+    tick(c, (172.0, 155.0))
 }
 
 const NUMBER: &str = "1234567890123456789";
 
 fn about(c: &Canvas) -> Result<()> {
+    browser(c)?;
     side(c, "General", 0)?;
     word(c, "General Information", 16.0, 680.0, Align::Left, (150.0, 42.0, 260.0, 26.0), 0.95)?;
     c.card((150.0, 80.0, 60.0, 50.0), 9.0, &c.white(0.07)?);
@@ -181,14 +239,14 @@ fn copied(c: &Canvas) -> Result<()> {
     press(c, "Copied!", (170.0, 176.0, 74.0, 26.0), GREEN)
 }
 
-const SWITCH: Area = (500.0, 67.0, 40.0, 22.0);
+const SWITCH: At = (500.0, 67.0);
 
 fn access(c: &Canvas) -> Result<()> {
+    browser(c)?;
     side(c, "OAuth2", 1)?;
     word(c, "Public Client", 14.0, 640.0, Align::Left, (150.0, 56.0, 200.0, 24.0), 0.95)?;
     dull(c, (150.0, 85.0), 230.0, 0.1)?;
-    c.pill(SWITCH, &c.white(0.22)?);
-    c.disc((511.0, 78.0), 8.5, &c.white(1.0)?);
+    toggle(c, SWITCH, false)?;
     c.card((150.0, 107.0, 392.0, 1.0), 0.0, &c.white(0.08)?);
     word(c, "Redirects", 14.0, 640.0, Align::Left, (150.0, 118.0, 200.0, 24.0), 0.95)?;
     dull(c, (150.0, 149.0), 260.0, 0.1)?;
@@ -196,9 +254,7 @@ fn access(c: &Canvas) -> Result<()> {
 }
 
 fn public(c: &Canvas) -> Result<()> {
-    c.pill(SWITCH, &c.color(GREEN, 1.0)?);
-    c.disc((529.0, 78.0), 8.5, &c.white(1.0)?);
-    Ok(())
+    toggle(c, SWITCH, true)
 }
 
 fn address(c: &Canvas) -> Result<()> {
@@ -251,6 +307,57 @@ fn done(c: &Canvas) -> Result<()> {
     // No words, or it would look as if it were connected already.
     c.disc((286.0, 125.0), 30.0, &c.color(GREEN, 1.0)?);
     icon(c, &icons::CHECK, (286.0, 125.0), 42.0, 1.0)
+}
+
+fn notify(c: &Canvas) -> Result<()> {
+    window(c, &format!("{CHAT} \u{b7} Notifications and Sounds"))?;
+    for (text, y) in [("Desktop notifications", 74.0), ("Use Windows notifications", 140.0)] {
+        word(c, text, 14.0, 600.0, Align::Left, (60.0, y, 300.0, 24.0), 1.0)?;
+        toggle(c, (470.0, y + 1.0), false)?;
+        c.card((60.0, y + 45.0, 450.0, 1.0), 0.0, &c.white(0.08)?);
+    }
+    dull(c, (60.0, 208.0), 220.0, 0.09)
+}
+
+fn alerts(c: &Canvas, on: bool) -> Result<()> {
+    window(c, "Skylight settings")?;
+    side(c, "Alerts", 2)?;
+    word(c, "Notifications", 16.0, 680.0, Align::Left, (150.0, 44.0, 260.0, 26.0), 0.95)?;
+    c.card((150.0, 82.0, 392.0, 52.0), 9.0, &c.color(PANEL, 1.0)?);
+    word(c, CHAT, 13.0, 640.0, Align::Left, (166.0, 90.0, 200.0, 18.0), 1.0)?;
+    word(c, "Shows who wrote, never what they wrote", 10.5, 480.0, Align::Left, (166.0, 109.0, 280.0, 16.0), 0.6)?;
+    toggle(c, (486.0, 97.0), on)
+}
+
+fn hide(c: &Canvas) -> Result<()> {
+    c.card((150.0, 144.0, 392.0, 52.0), 9.0, &c.color(PANEL, 1.0)?);
+    word(c, &format!("Hide the {CHAT} pop-up"), 13.0, 640.0, Align::Left, (166.0, 152.0, 260.0, 18.0), 1.0)?;
+    let note = format!("Click {CHAT} there, then turn off notification banners");
+    word(c, &note, 10.5, 480.0, Align::Left, (166.0, 171.0, 330.0, 16.0), 0.6)?;
+    icon(c, &icons::MORE, (516.0, 170.0), 16.0, 0.8)
+}
+
+fn pressed(c: &Canvas) -> Result<()> {
+    c.frame((150.5, 144.5, 391.0, 51.0), 9.0, 1.6, &c.color(VIOLET, 1.0)?);
+    Ok(())
+}
+
+fn banners(c: &Canvas) -> Result<()> {
+    window(c, &format!("Settings \u{b7} Notifications \u{b7} {CHAT}"))?;
+    word(c, "Notifications", 14.0, 640.0, Align::Left, (60.0, 48.0, 200.0, 24.0), 1.0)?;
+    toggle(c, (470.0, 49.0), true)?;
+    c.card((60.0, 88.0, 450.0, 1.0), 0.0, &c.white(0.08)?);
+    for (text, y) in [("Show notification banners", 108.0), ("Show notifications in notification center", 148.0)] {
+        tick(c, (62.0, y))?;
+        word(c, text, 13.0, 560.0, Align::Left, (90.0, y - 3.0, 320.0, 20.0), 1.0)?;
+    }
+    dull(c, (60.0, 196.0), 260.0, 0.09)
+}
+
+fn unticked(c: &Canvas) -> Result<()> {
+    c.card((61.0, 107.0, 16.0, 16.0), 4.0, &c.color(PAGE, 1.0)?);
+    c.frame((62.0, 108.0, 14.0, 14.0), 4.0, 1.4, &c.white(0.6)?);
+    Ok(())
 }
 
 /// The drawing of one step.
@@ -357,7 +464,7 @@ mod tests {
 
     #[test]
     fn the_cursor_rests_where_it_clicks() {
-        for step in Step::ALL {
+        for step in Step::CALLS.into_iter().chain(Step::MESSAGES) {
             let s = script(step);
             assert!(s.path.windows(2).all(|w| w[0].0 < w[1].0), "{step:?}");
             // Repeats without a jump.
