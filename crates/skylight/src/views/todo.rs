@@ -5,7 +5,7 @@ use super::clock::day;
 use super::draft::{self, Draft, Key, FIELD};
 use super::parts::{icon, tinted};
 use super::touch::Ripple;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::config::Config;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -25,8 +25,6 @@ const FOOT: f32 = 16.0;
 const COMPACT: f32 = 204.0;
 const CHECK_X: f32 = PAD + 10.0;
 const TEXT_X: f32 = PAD + 30.0;
-const CROSS_X: f32 = W - PAD - 10.0;
-const REPEAT_X: f32 = CROSS_X - 34.0;
 /// Half the room around a button that still counts.
 const NEAR: f32 = 16.0;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
@@ -166,7 +164,19 @@ fn tall(tasks: usize) -> f32 {
     field(tasks) + FIELD + FOOT
 }
 
+/// Where the cross is on a card this wide.
+fn cross_x(width: f32) -> f32 {
+    width - PAD - 10.0
+}
+
+/// And the button left of it, for a daily task.
+fn repeat_x(width: f32) -> f32 {
+    cross_x(width) - 34.0
+}
+
 pub struct Todo {
+    /// Width of the open card.
+    wide_card: f32,
     list: List,
     path: Option<PathBuf>,
     draft: Draft,
@@ -184,6 +194,7 @@ impl Todo {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
         let (list, path) = load(Config::path().with_file_name("todo.txt"));
         let mut me = Self {
+            wide_card: W,
             list,
             path,
             draft: Draft::default(),
@@ -272,7 +283,8 @@ impl Todo {
             return Ok(());
         }
         let count = self.list.tasks.len();
-        self.card.resize(ui, (W, tall(count)))?;
+        let width = self.wide_card;
+        self.card.resize(ui, (width, tall(count)))?;
         let (list, draft, typing) = (&self.list, &self.draft, self.typing);
         let first = (self.from / ROW).round() as usize;
         self.card.redraw(ui, |c| {
@@ -282,23 +294,23 @@ impl Todo {
                 0 => String::new(),
                 n => format!("{n} left"),
             };
-            c.text.draw(c.dc, &note, style(12.5, 560.0, Align::Right), (W - PAD - 120.0, 14.0, 120.0, 20.0), &c.white(0.55)?)?;
+            c.text.draw(c.dc, &note, style(12.5, 560.0, Align::Right), (width - PAD - 120.0, 14.0, 120.0, 20.0), &c.white(0.55)?)?;
             for (i, task) in list.tasks.iter().skip(first).take(ROWS).enumerate() {
-                draw_task(c, task, HEAD + (i as f32 + 0.5) * ROW)?;
+                draw_task(c, task, width, HEAD + (i as f32 + 0.5) * ROW)?;
             }
             if count == 0 {
-                let area = (PAD, HEAD, W - PAD * 2.0, ROW);
+                let area = (PAD, HEAD, width - PAD * 2.0, ROW);
                 c.text.draw(c.dc, "Nothing for today", style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
             }
-            draft::draw(c, draft, typing, "Add a task", !draft.empty(), (PAD, field(count), W - PAD * 2.0))
+            draft::draw(c, draft, typing, "Add a task", !draft.empty(), (PAD, field(count), width - PAD * 2.0))
         })
     }
 
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
         let count = self.list.tasks.len();
         let top = field(count);
-        if (top..top + FIELD).contains(&y) && (PAD..W - PAD).contains(&x) {
-            if draft::on_button(x, (PAD, W - PAD * 2.0)) && !self.draft.empty() {
+        if (top..top + FIELD).contains(&y) && (PAD..self.wide_card - PAD).contains(&x) {
+            if draft::on_button(x, (PAD, self.wide_card - PAD * 2.0)) && !self.draft.empty() {
                 self.add(ui)?;
             } else {
                 self.typing = true;
@@ -314,13 +326,14 @@ impl Todo {
         if at >= count {
             return Ok(false);
         }
-        let Some(button) = [CHECK_X, REPEAT_X, CROSS_X].into_iter().find(|b| (x - b).abs() <= NEAR) else {
+        let (repeat, cross) = (repeat_x(self.wide_card), cross_x(self.wide_card));
+        let Some(button) = [CHECK_X, repeat, cross].into_iter().find(|b| (x - b).abs() <= NEAR) else {
             return Ok(false);
         };
-        self.ripple.press(ui, (left(W) + button, HEAD + (row + 0.5) * ROW), NEAR)?;
+        self.ripple.press(ui, (left(self.wide_card) + button, HEAD + (row + 0.5) * ROW), NEAR)?;
         if button == CHECK_X {
             self.list.tick(at);
-        } else if button == REPEAT_X {
+        } else if button == repeat {
             self.list.repeat(at);
         } else {
             self.list.remove(at);
@@ -333,24 +346,25 @@ impl Todo {
     }
 }
 
-fn draw_task(c: &Canvas, task: &Task, y: f32) -> Result<()> {
+fn draw_task(c: &Canvas, task: &Task, width: f32, y: f32) -> Result<()> {
+    let (repeat, cross) = (repeat_x(width), cross_x(width));
     if task.done {
         c.disc((CHECK_X, y), 9.0, &c.color(GREEN, 1.0)?);
-        icon(c, &icons::CHECK, (CHECK_X, y), 14.0, 1.0)?;
+        tinted(c, &icons::CHECK, (CHECK_X, y), 14.0, (1.0, 1.0, 1.0), 1.0)?;
     } else {
         c.arc((CHECK_X, y), 8.2, 1.6, 1.0, &c.white(0.45)?)?;
     }
-    let area = (TEXT_X, y - 10.0, REPEAT_X - NEAR - TEXT_X, 20.0);
+    let area = (TEXT_X, y - 10.0, repeat - NEAR - TEXT_X, 20.0);
     let ink = c.white(if task.done { 0.4 } else { 0.95 })?;
     c.text.draw(c.dc, &task.text, style(13.5, 520.0, Align::Left), area, &ink)?;
     let (tint, alpha) = if task.daily { (BLUE, 1.0) } else { ((1.0, 1.0, 1.0), 0.25) };
-    tinted(c, &icons::REPEAT, (REPEAT_X, y), 17.0, tint, alpha)?;
-    icon(c, &icons::CROSS, (CROSS_X, y), 15.0, 0.4)
+    tinted(c, &icons::REPEAT, (repeat, y), 17.0, tint, alpha)?;
+    icon(c, &icons::CROSS, (cross, y), 15.0, 0.4)
 }
 
 impl Activity for Todo {
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, tall(self.list.tasks.len())) } else { (COMPACT, PILL) }
+        if form == Form::Expanded { (self.wide_card, tall(self.list.tasks.len())) } else { (COMPACT, PILL) }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
@@ -358,6 +372,16 @@ impl Activity for Todo {
         self.typing &= form == Form::Expanded;
         self.draw(ui)?;
         self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, tall(self.list.tasks.len())))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
     }
 
     fn bubble(&self) -> &Layer {

@@ -2,7 +2,7 @@
 
 use super::parts::{tinted, Slider};
 use super::touch::Ripple;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -32,13 +32,11 @@ const TOP: f32 = 18.0;
 const ICON: f32 = 42.0;
 const LIST_Y: f32 = 74.0;
 const ROW: f32 = 38.0;
-const COLUMN: f32 = (W - PAD * 2.0) / 2.0;
 const MAX_ROWS: usize = 5;
 const FOOT: f32 = 66.0;
 const BUTTON: (f32, f32) = (106.0, 38.0);
 const DEAFEN_X: f32 = PAD + BUTTON.0 + 8.0;
 const LOUD: (f32, f32) = (136.0, 6.0);
-const LOUD_X: f32 = W - PAD - LOUD.0;
 
 /// Who was heard last, in the order they began.
 #[derive(Default)]
@@ -77,6 +75,8 @@ impl Floor {
 }
 
 pub struct Voice {
+    /// Width of the open card.
+    wide_card: f32,
     room: Room,
     remote: Option<Remote>,
     floor: Floor,
@@ -100,6 +100,7 @@ impl Voice {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, room: Room, remote: Option<Remote>) -> Result<Self> {
         let tall = LIST_Y + ROW * MAX_ROWS as f32 + FOOT;
         let me = Self {
+            wide_card: W,
             room, remote,
             floor: Floor::default(),
             faces: vec![],
@@ -216,6 +217,10 @@ impl Voice {
         self.room.people.len().div_ceil(2).clamp(1, MAX_ROWS)
     }
 
+    fn loud_x(&self) -> f32 {
+        self.wide_card - PAD - LOUD.0
+    }
+
     fn foot(&self) -> f32 {
         LIST_Y + ROW * self.rows() as f32 + 10.0
     }
@@ -276,8 +281,10 @@ impl Voice {
 
     fn draw_card(&self, ui: &Ui, c: &Canvas, time: &str) -> Result<()> {
         let room = &self.room;
+        let width = self.wide_card;
+        let column = (width - PAD * 2.0) / 2.0;
         self.sign(ui, c, (PAD + ICON / 2.0, TOP + ICON / 2.0), ICON / 2.0)?;
-        let (x, w) = (PAD + ICON + 14.0, W - PAD * 2.0 - ICON - 14.0 - 90.0);
+        let (x, w) = (PAD + ICON + 14.0, width - PAD * 2.0 - ICON - 14.0 - 90.0);
         let (title, below) = match (room.name.is_empty(), room.server.is_empty()) {
             (true, _) => ("Call".to_string(), people(room.people.len())),
             (_, true) => (room.name.clone(), people(room.people.len())),
@@ -286,13 +293,13 @@ impl Voice {
         let below = if room.refused { format!("{} did not accept that", voice::name()) } else { below };
         c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, TOP, w, 24.0), &c.white(1.0)?)?;
         c.text.draw(c.dc, &below, style(14.0, 500.0, Align::Left), (x, TOP + 22.0, w, 20.0), &c.white(0.55)?)?;
-        let area = (W - PAD - 90.0, TOP, 90.0, ICON);
+        let area = (width - PAD - 90.0, TOP, 90.0, ICON);
         c.text.draw(c.dc, time, style(20.0, 600.0, Align::Right), area, &c.white(1.0)?)?;
 
         let fits = MAX_ROWS * 2;
         let over = room.people.len() > fits;
         for (i, p) in room.people.iter().take(if over { fits - 1 } else { fits }).enumerate() {
-            let (x, y) = (PAD + (i % 2) as f32 * COLUMN, LIST_Y + (i / 2) as f32 * ROW + ROW / 2.0);
+            let (x, y) = (PAD + (i % 2) as f32 * column, LIST_Y + (i / 2) as f32 * ROW + ROW / 2.0);
             face(ui, c, p, (x + 14.0, y), 13.0)?;
             if p.talking {
                 c.arc((x + 14.0, y), 15.3, 1.9, 1.0, &c.color(GREEN, 1.0)?)?;
@@ -304,17 +311,17 @@ impl Voice {
                 (_, off) => (&icons::MIC_OFF, off),
             };
             if off {
-                tinted(c, glyph, (x + COLUMN - 24.0, y), 17.0, RED, 0.95)?;
+                tinted(c, glyph, (x + column - 24.0, y), 17.0, RED, 0.95)?;
             }
             let you = if p.id == room.me { "You" } else { &p.name };
-            let wide = COLUMN - 38.0 - if off { 36.0 } else { 14.0 };
+            let wide = column - 38.0 - if off { 36.0 } else { 14.0 };
             let ink = c.white(if p.talking { 1.0 } else { 0.78 })?;
             c.text.draw(c.dc, you, style(14.0, 560.0, Align::Left), (x + 38.0, y - 11.0, wide, 22.0), &ink)?;
         }
         if over {
-            let (x, y) = (PAD + COLUMN, LIST_Y + (MAX_ROWS - 1) as f32 * ROW);
+            let (x, y) = (PAD + column, LIST_Y + (MAX_ROWS - 1) as f32 * ROW);
             let text = format!("{} more", room.people.len() - fits + 1);
-            c.text.draw(c.dc, &text, style(14.0, 560.0, Align::Left), (x + 4.0, y, COLUMN, ROW), &c.white(0.55)?)?;
+            c.text.draw(c.dc, &text, style(14.0, 560.0, Align::Left), (x + 4.0, y, column, ROW), &c.white(0.55)?)?;
         }
 
         let y = self.foot();
@@ -328,7 +335,7 @@ impl Voice {
         switch(PAD, room.muted || room.deaf, [&icons::MIC, &icons::MIC_OFF], "Mute")?;
         switch(DEAFEN_X, room.deaf, [&icons::HEADPHONES, &icons::HEADPHONES_OFF], "Deafen")?;
         if self.sound.is_some() {
-            tinted(c, &icons::SPEAKER, (LOUD_X - 17.0, y + BUTTON.1 / 2.0), 19.0, (1.0, 1.0, 1.0), 0.6)?;
+            tinted(c, &icons::SPEAKER, (self.loud_x() - 17.0, y + BUTTON.1 / 2.0), 19.0, (1.0, 1.0, 1.0), 0.6)?;
         }
         Ok(())
     }
@@ -354,7 +361,7 @@ fn face(ui: &Ui, c: &Canvas, p: &Person, at: (f32, f32), radius: f32) -> Result<
 
 impl Activity for Voice {
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, self.foot() + BUTTON.1 + 18.0) } else { (COMPACT, PILL) }
+        if form == Form::Expanded { (self.wide_card, self.foot() + BUTTON.1 + 18.0) } else { (COMPACT, PILL) }
     }
 
     fn ball(&self) -> f32 {
@@ -374,10 +381,20 @@ impl Activity for Voice {
         self.draw(ui)?;
         self.pill.show(ui, form == Form::Compact)?;
         self.card.show(ui, open)?;
-        let at = (left(W) + LOUD_X, self.foot() + (BUTTON.1 - LOUD.1) / 2.0);
+        let at = (left(self.wide_card) + self.loud_x(), self.foot() + (BUTTON.1 - LOUD.1) / 2.0);
         ui.spring_v3(&self.loud.root, "Offset", ui.v3(at))?;
         let loud = open && self.sound.is_some();
         ui.ease(&self.loud.root, "Opacity", if loud { 1.0 } else { 0.0 }, if loud { 320 } else { 120 })
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, LIST_Y + ROW * MAX_ROWS as f32 + FOOT))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
     }
 
     fn bubble(&self) -> &Layer {
@@ -388,13 +405,13 @@ impl Activity for Voice {
         let top = self.foot();
         if what == Pointer::Down {
             let row = (top..=top + BUTTON.1).contains(&y);
-            self.grab = self.sound.is_some() && x >= LOUD_X - 10.0 && row;
+            self.grab = self.sound.is_some() && x >= self.loud_x() - 10.0 && row;
             if self.grab {
                 self.loud.hold(ui, true)?;
             }
             for (from, deafen) in [(PAD, false), (DEAFEN_X, true)] {
                 if row && (from..=from + BUTTON.0).contains(&x) {
-                    let middle = (left(W) + from + 22.0, top + BUTTON.1 / 2.0);
+                    let middle = (left(self.wide_card) + from + 22.0, top + BUTTON.1 / 2.0);
                     self.ripple.press(ui, middle, 24.0)?;
                     if let Some(remote) = &self.remote {
                         if deafen { remote.deafen() } else { remote.mute() }
@@ -403,8 +420,9 @@ impl Activity for Voice {
                 }
             }
         }
+        let from = self.loud_x();
         if let Some(sound) = self.sound.as_mut().filter(|_| self.grab) {
-            let to = ((x - LOUD_X) / LOUD.0).clamp(0.0, 1.0);
+            let to = ((x - from) / LOUD.0).clamp(0.0, 1.0);
             self.loud.set(ui, to)?;
             sound.set(to);
             self.grab = what != Pointer::Up;

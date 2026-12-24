@@ -349,8 +349,10 @@ fn opened((left, right): (f32, f32), both: bool) -> Opened {
 }
 
 /// The card with the player on the left and the lyrics on the right.
-fn song() -> Opened {
-    Opened { from: left(SONG_WIDTH), width: SONG_WIDTH, pair: false, sung: true }
+/// It is never narrower than the closed bar, `rested`.
+fn song(rested: f32) -> Opened {
+    let width = SONG_WIDTH.max(rested);
+    Opened { from: left(width), width, pair: false, sung: true }
 }
 
 fn cover(old: Area, new: Area) -> Area {
@@ -583,9 +585,12 @@ impl App {
             // A question or a piece of news has both sides to itself.
             let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
             Opened { pair: self.state.paired, sung, ..opened(reach, both) }
-        }).or((beside && sings).then(song));
+        }).or((beside && sings).then(|| song(self.rested)));
         let column = |from, width| Column { from, width };
-        let half = SONG_WIDTH / 2.0;
+        let half = SONG_WIDTH.max(self.rested) / 2.0;
+        // Opening is never narrower than the closed bar, so what is in the card
+        // spreads to that. A split bar is not placed this way.
+        let full = if self.split() { EXPANDED_WIDTH } else { EXPANDED_WIDTH.max(self.rested) };
         let at = match card {
             Some(o) if o.pair => {
                 let middle = CANVAS.0 / 2.0;
@@ -594,7 +599,7 @@ impl App {
             }
             Some(o) if o.sung => [(kind, Some(column(o.from, half))), (kind, None)],
             _ => {
-                let one = card.map_or(Column::card(), |o| column(o.from, o.width));
+                let one = card.map_or(column(left(full), full), |o| column(o.from, o.width));
                 [(kind, Some(one)), (kind, None)]
             }
         };
@@ -2023,7 +2028,7 @@ mod tests {
 
     #[test]
     fn the_lyrics_beside_the_player_fit_the_canvas() {
-        let card = song();
+        let card = song(0.0);
         assert_eq!(card.from + card.width / 2.0, CANVAS.0 / 2.0);
         // With the gear beside it, and room for a spring that overshoots.
         assert!(card.from >= 0.0 && card.from + card.width + GAP + PILL + 8.0 <= CANVAS.0);
