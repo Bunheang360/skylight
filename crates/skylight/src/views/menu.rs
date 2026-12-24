@@ -44,9 +44,16 @@ pub enum Slide {
     Edge,
     Shine,
     Round,
+    Pen,
+    Zoom,
+    Across,
+    Down,
     Hue,
     Rich,
     Light,
+    /// Hue and richness of the outline.
+    LineHue,
+    LineRich,
     Low,
     Work,
     Rest,
@@ -56,6 +63,7 @@ pub enum Slide {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
     Style,
+    Corner,
     Animations,
     Hide,
     Swipe,
@@ -71,7 +79,8 @@ pub enum Pick {
     /// New value, and whether it was let go.
     Slide(Slide, u32, bool),
     Choose(Which, usize),
-    /// Choose a background, or do without.
+    /// Choose a background, or do without. A theme that comes with one goes
+    /// back to that.
     Picture,
     NoPicture,
     /// A new shortcut, empty for none.

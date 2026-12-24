@@ -139,6 +139,20 @@ pub const WATCH: Icon = Icon {
     pen: (0.0, 1.8),
 };
 pub const DROP: Icon = Icon { fill: "M12 3.8 C15.4 8 17.8 11 17.8 14.4 C17.8 17.8 15.2 20.2 12 20.2 C8.8 20.2 6.2 17.8 6.2 14.4 C6.2 11 8.6 8 12 3.8 Z", line: "", pen: (1.0, 0.0) };
+/// The island with cut corners, filled and as an outline, for a size of 72.
+pub const CUT: Icon = Icon {
+    fill: "M2.6 7.5 L21.4 7.5 L24 10.1 L24 13.9 L21.4 16.5 L2.6 16.5 L0 13.9 L0 10.1 Z", line: "", pen: (0.0, 0.0),
+};
+pub const CUT_LINE: Icon = Icon {
+    fill: "", line: "M2.6 7.5 L21.4 7.5 L24 10.1 L24 13.9 L21.4 16.5 L2.6 16.5 L0 13.9 L0 10.1 Z", pen: (0.0, 0.6),
+};
+/// The same with only two of them cut.
+pub const SLASH: Icon = Icon {
+    fill: "M2.6 7.5 L24 7.5 L24 13.9 L21.4 16.5 L0 16.5 L0 10.1 Z", line: "", pen: (0.0, 0.0),
+};
+pub const SLASH_LINE: Icon = Icon {
+    fill: "", line: "M2.6 7.5 L24 7.5 L24 13.9 L21.4 16.5 L0 16.5 L0 10.1 Z", pen: (0.0, 0.6),
+};
 pub const PHOTO: Icon = Icon {
     fill: "M5 17.6 L9.4 12.4 L12.2 15.4 L15 12.4 L19 17.6 Z M8.4 8.6 L8.41 8.6 L8.4 8.61 Z", pen: (1.8, 1.8),
     line: "M6 4.6 L18 4.6 C20 4.6 20.8 5.4 20.8 7.4 L20.8 16.6 C20.8 18.6 20 19.4 18 19.4 L6 19.4 C4 19.4 3.2 18.6 3.2 16.6 L3.2 7.4 C3.2 5.4 4 4.6 6 4.6 Z",

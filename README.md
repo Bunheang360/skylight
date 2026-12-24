@@ -29,7 +29,7 @@ when you point at it, and gets out of the way of your windows.
 - **Calls:** time, volume and mute while your microphone is in use, and who is talking.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
-- **Your look:** ten themes, a floating island or a notch, and your own background picture.
+- **Your look:** thirteen themes, a floating island or a notch, round or cut corners, and your own background picture.
 
 It is written in Rust and small: about 5 MB of memory at rest on Windows, and 10 to 20 MB while you use it.
 macOS and Linux need [a little](docs/macos.md#what-is-different) [more](docs/linux.md#what-is-different).
@@ -131,7 +131,8 @@ While the second step of its setup guide is open, coming back to the settings wi
 clipboard once for an app ID, which is a long number. Anything else is ignored and never kept.
 
 **Glass.** The island looks at the part of the screen behind it. That picture is blurred, kept
-in memory only, and replaced many times a second. On Linux and macOS it does not look at the screen.
+in memory only, and replaced many times a second. On Linux its GNOME extension hands it that
+picture, and gives it to no other program. On macOS it does not look at the screen.
 
 **Chat messages.** The text of a chat message is dropped as its notification is read, and is neither shown nor saved.
 The photo of who wrote comes from a file of the chat app on this PC, which the list of
@@ -168,6 +169,9 @@ security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 [MIT](LICENSE). The fonts, Inter and Noto Sans Khmer, are under the SIL Open Font License, whose text is
 beside them in `crates/skylight/assets`.
+
+The pictures of the Edgerunners, Spider-Man and Hunter x Hunter themes, in `crates/skylight/assets/themes`,
+are not under the MIT License. They belong to their owners.
 
 Names and marks of other products belong to their owners. Skylight is not made or endorsed by them.
 

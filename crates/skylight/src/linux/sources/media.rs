@@ -401,11 +401,23 @@ fn control(bus: &Connection, service: &str, command: Command) {
     };
 }
 
+/// The bus name of the player called `id`.
+fn service(bus: &Connection, id: &str) -> Option<String> {
+    let base = id.split('.').next().unwrap_or(id);
+    players(bus).into_iter().find(|s| player_id(s) == base)
+}
+
+/// The process of the player called `id`.
+pub fn pid(id: &str) -> Option<u32> {
+    let bus = bus::session()?;
+    let service = service(&bus, id)?;
+    owner(&bus, &service).map(|o| o.0)
+}
+
 /// Asks the player called `id` to show itself. False when there is none.
 pub fn raise(id: &str) -> bool {
     let Some(bus) = bus::session() else { return false };
-    let base = id.split('.').next().unwrap_or(id);
-    let Some(service) = players(&bus).into_iter().find(|s| player_id(s) == base) else { return false };
+    let Some(service) = service(&bus, id) else { return false };
     let player = bus::proxy(&bus, &service, PATH, "org.mpris.MediaPlayer2");
     player.is_some_and(|p| p.call_method("Raise", &()).is_ok())
 }

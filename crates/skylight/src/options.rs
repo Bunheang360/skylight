@@ -6,7 +6,7 @@ use crate::guide::Step;
 use crate::settings::Item;
 use crate::sources::voice::BACK;
 use crate::sources::picture::{self, Picture};
-use crate::theme::{from_hsv, to_hsv, Back, BLUR, COVER, LIGHT, PRESETS, ROUND, VIVID};
+use crate::theme::{from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM};
 use crate::render::text::Text;
 use crate::shape::Under;
 use crate::views::menu::{End, Pick, Row, Slide, Which};
@@ -15,6 +15,7 @@ use crate::config::discord_id;
 
 use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
 
+const CORNERS: [Corner; 3] = [Corner::Round, Corner::Cut, Corner::Slash];
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
@@ -161,7 +162,7 @@ impl App {
                 let all = PRESETS.iter().enumerate();
                 let mut rows = vec![Row::new("Customize", End::More, Pick::Window)];
                 rows.extend(all.map(|(i, p)| {
-                    Row::new(p.0, if now == Some(i) { End::Word("On") } else { End::Nothing }, Pick::Theme(i))
+                    Row::new(p.name, if now == Some(i) { End::Word("On") } else { End::Nothing }, Pick::Theme(i))
                 }));
                 ("Themes", rows)
             }
@@ -197,7 +198,7 @@ impl App {
             Page::Look => {
                 items.push(Item::Themes(t.preset()));
                 items.push(Item::Head("Colour"));
-                let (h, s, v) = self.hsv;
+                let [(h, s, v), (line, rich, _)] = self.shades;
                 items.push(slide("Hue", "\u{b0}", (0, 360), (h * 360.0).round() as u32, Slide::Hue));
                 items.push(slide("Richness", "%", (0, 100), (s * 100.0).round() as u32, Slide::Rich));
                 items.push(slide("Brightness", "%", (0, 100), (v / LIGHT * 100.0).round().min(100.0) as u32, Slide::Light));
@@ -207,17 +208,36 @@ impl App {
                     items.push(slide("Tint", "%", COVER, t.cover, Slide::Cover));
                     items.push(slide("Colour strength", "%", VIVID, t.vivid, Slide::Vivid));
                 }
-                items.push(Item::Head("Edges"));
-                items.push(slide("Outline", "%", (0, 100), t.edge, Slide::Edge));
+                if t.art().is_some() {
+                    let spot = t.spot();
+                    items.push(slide("Zoom", "%", ZOOM, spot.zoom, Slide::Zoom));
+                    items.push(slide("Left to right", "%", (0, 100), spot.across, Slide::Across));
+                    items.push(slide("Top to bottom", "%", (0, 100), spot.down, Slide::Down));
+                }
+                items.push(Item::Head("Corners"));
+                items.push(Item::Choice {
+                    label: "Corner style", note: "Round, cut straight across, or cut on two sides".into(),
+                    options: vec!["Round", "Cut", "Slash"], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
+                });
+                items.push(slide("Corner size", " px", ROUND, t.round, Slide::Round));
+                items.push(Item::Head("Outline"));
+                items.push(slide("Strength", "%", (0, 100), t.edge, Slide::Edge));
+                items.push(slide("Width", " px", PEN, t.pen, Slide::Pen));
+                items.push(slide("Hue", "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
+                items.push(slide("Richness", "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
                 items.push(slide("Light from above", "%", (0, 100), t.shine, Slide::Shine));
-                items.push(slide("Corners", " px", ROUND, t.round, Slide::Round));
                 items.push(Item::Head("Background picture"));
-                let name = t.picture.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
+                let own = &t.pictures[t.slot()];
+                let name = own.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
                 let note = trouble.or(name.map(|n| n.to_string_lossy().into_owned()));
-                let note = note.unwrap_or("Any photo or image. A copy is kept, so you can move the original".into());
+                let note = note.unwrap_or(match t.kit {
+                    Some(_) => "This theme's own picture. You can use one of yours instead".into(),
+                    None => "Any photo or image. A copy is kept, so you can move the original".into(),
+                });
                 items.push(Item::Row(Row::new("Choose a picture", End::More, Pick::Picture).note(note)));
-                if t.picture.is_some() {
-                    items.push(Item::Row(Row::new("Remove the picture", End::Nothing, Pick::NoPicture)));
+                if own.is_some() {
+                    let label = if t.kit.is_some() { "Use the original picture" } else { "Remove the picture" };
+                    items.push(Item::Row(Row::new(label, End::Nothing, Pick::NoPicture)));
                 }
             }
             Page::Island => {
@@ -244,8 +264,12 @@ impl App {
                     items.push(on("Wide bar", c.wide, Pick::Wide, "Music and AI usage side by side"));
                 }
                 items.push(Item::Head("When it shows"));
+                #[cfg(target_os = "linux")]
+                let hiding = if crate::desk::missing() { "Sees all apps once its GNOME extension runs. Sign out and in" } else { "Over apps, or until you call it" };
+                #[cfg(not(target_os = "linux"))]
+                let hiding = "Over apps, or until you call it";
                 items.push(Item::Choice {
-                    label: "Auto hide", note: "Over apps, or until you call it".into(),
+                    label: "Auto hide", note: hiding.into(),
                     options: vec!["Off", "Over apps", "Always"], at: HIDING.iter().position(|h| *h == c.hide), what: Which::Hide,
                 });
                 if c.hide != Hide::Off {
@@ -474,14 +498,14 @@ impl App {
             Pick::Chat => return self.open_settings(Page::Talk),
             Pick::Theme(i) => {
                 c.theme.apply(i);
-                self.hsv = to_hsv(c.theme.tint);
-                if c.theme.back == Back::Picture && c.theme.picture.is_none() {
-                    self.choosing = true;
-                    picture::choose();
+                self.shades = c.theme.shades();
+                if c.theme.back == Back::Picture && c.theme.art().is_none() {
+                    picture::choose(c.theme.slot());
                 }
             }
             Pick::Slide(what, to, _) => {
                 let part = to as f32 / 100.0;
+                let slot = c.theme.slot();
                 match what {
                     Slide::Cover => c.theme.cover = to,
                     Slide::Blur => c.theme.blur = to,
@@ -489,16 +513,31 @@ impl App {
                     Slide::Edge => c.theme.edge = to,
                     Slide::Shine => c.theme.shine = to,
                     Slide::Round => c.theme.round = to,
+                    Slide::Pen => c.theme.pen = to,
+                    Slide::Zoom => c.theme.spots[slot].zoom = to,
+                    Slide::Across => c.theme.spots[slot].across = to,
+                    Slide::Down => c.theme.spots[slot].down = to,
                     Slide::Low => c.low = to,
                     Slide::Work => c.focus = to,
                     Slide::Rest => c.rest = to,
                     Slide::Hue | Slide::Rich | Slide::Light => {
-                        self.hsv = recolour(self.hsv, what, if what == Slide::Hue { to as f32 / 360.0 } else { part });
-                        c.theme.tint = from_hsv(self.hsv.0, self.hsv.1, self.hsv.2);
+                        let shade = &mut self.shades[0];
+                        *shade = recolour(*shade, what, if what == Slide::Hue { to as f32 / 360.0 } else { part });
+                        c.theme.tint = from_hsv(shade.0, shade.1, shade.2);
+                    }
+                    Slide::LineHue | Slide::LineRich => {
+                        let shade = &mut self.shades[1];
+                        *shade = match what {
+                            // White has no hue to show, so it gets some richness first.
+                            Slide::LineHue => ((to as f32 / 360.0).min(0.999), if shade.1 < 0.08 { 0.9 } else { shade.1 }, 1.0),
+                            _ => (shade.0, part, 1.0),
+                        };
+                        c.theme.line = from_hsv(shade.0, shade.1, shade.2);
                     }
                 }
             }
             Pick::Choose(Which::Style, i) => c.notch = i == 1,
+            Pick::Choose(Which::Corner, i) => c.theme.corner = CORNERS[i],
             Pick::Choose(Which::NotchLayout, i) => c.notch_split = i == 1,
             Pick::Choose(Which::SplitLength, i) => c.split_long = i == 1,
             Pick::Choose(Which::Animations, i) => c.motion = MOTIONS[i],
@@ -506,18 +545,17 @@ impl App {
             Pick::Choose(Which::Hide, i) => c.hide = HIDING[i],
             Pick::Choose(Which::Memory, i) => c.memory = MEMORY[i],
             Pick::Choose(Which::Font, i) => c.font = FONTS[i].1.map(Into::into),
-            Pick::Picture => {
-                self.choosing = true;
-                picture::choose();
-            }
+            Pick::Picture => picture::choose(c.theme.slot()),
             Pick::NoPicture => {
-                if let Some(path) = c.theme.picture.take() {
-                    picture::forget(&path);
+                let slot = c.theme.slot();
+                if let Some(path) = c.theme.pictures[slot].take() {
+                    picture::forget(&path, slot);
                 }
-                self.loaded = None;
-                if c.theme.back == Back::Picture {
+                c.theme.centre(slot);
+                if c.theme.back == Back::Picture && c.theme.art().is_none() {
+                    self.loaded = None;
                     c.theme.apply(0);
-                    self.hsv = to_hsv(c.theme.tint);
+                    self.shades = c.theme.shades();
                 }
             }
             Pick::Key(which, keys) => {
@@ -733,12 +771,13 @@ impl App {
         if glass && self.behind.is_none() {
             self.behind = Some(behind::Behind::start());
         }
-        if theme.back == Back::Picture && theme.picture.is_some() && self.loaded != theme.picture {
-            picture::open(theme.picture.clone().unwrap_or_default());
+        let loaded = self.loaded.as_ref().map(|l| l.0.clone());
+        if let Some(art) = theme.art().filter(|art| loaded.as_ref() != Some(art)) {
+            picture::open(art);
         }
-        let under = match theme.back {
-            Back::Glass => Under::Screen(&self.screen),
-            Back::Picture if self.loaded.is_some() => Under::Picture(&self.picture),
+        let under = match (theme.back, &self.loaded) {
+            (Back::Glass, _) => Under::Screen(&self.screen),
+            (Back::Picture, Some((_, aspect))) => Under::Picture(&self.picture, *aspect),
             _ => Under::Nothing,
         };
         self.main.dress(&self.ui, &theme, self.config.notch, under)?;
@@ -761,23 +800,27 @@ impl App {
 
     /// A picture was read, or could not be.
     pub(super) fn pictured(&mut self, got: std::result::Result<Picture, String>) -> Result<()> {
-        let chosen = std::mem::take(&mut self.choosing);
         let picture = match got {
             Ok(picture) => picture,
             Err(trouble) => return self.fill_settings(Some(Page::Look), Some(trouble)),
         };
-        self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
-        self.loaded = Some(picture.path.clone());
-        if chosen {
-            let theme = &mut self.config.theme;
-            if theme.back != Back::Picture {
-                theme.apply(PRESETS.iter().position(|p| p.1 == Back::Picture).unwrap_or(0));
-                self.hsv = to_hsv(theme.tint);
+        let theme = &mut self.config.theme;
+        if let (Some(slot), Art::File(path)) = (picture.chosen, &picture.art) {
+            if let Some(old) = theme.pictures[slot].replace(path.clone()).filter(|old| old != path) {
+                picture::forget(&old, slot);
             }
-            if let Some(old) = theme.picture.replace(picture.path.clone()).filter(|old| *old != picture.path) {
-                picture::forget(&old);
+            theme.centre(slot);
+            if theme.slot() == slot && theme.back != Back::Picture {
+                theme.apply(PRESETS.iter().position(|p| p.back == Back::Picture).unwrap_or(0));
+                self.shades = theme.shades();
             }
             let _ = self.config.save();
+        }
+        // The theme may be another one by now.
+        if self.config.theme.art().as_ref() == Some(&picture.art) {
+            self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
+            let aspect = picture.size.1 as f32 / picture.size.0.max(1) as f32;
+            self.loaded = Some((picture.art, aspect));
         }
         self.dress()?;
         self.fill_settings(Some(Page::Look), None)

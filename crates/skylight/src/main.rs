@@ -38,6 +38,9 @@ mod theme;
 #[cfg_attr(target_os = "linux", path = "linux/thrift.rs")]
 mod thrift;
 #[cfg(target_os = "linux")]
+#[path = "linux/desk.rs"]
+mod desk;
+#[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;
 mod ui;

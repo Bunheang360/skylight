@@ -1,6 +1,6 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
-use crate::theme::{hex, unhex, Back, Theme};
+use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
 use std::{fs, path::{Path, PathBuf}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +145,36 @@ impl Default for Config {
     }
 }
 
+/// Names of the kits in the file, which also start the names of what belongs to
+/// them there.
+fn kit_name(kit: Kit) -> &'static str {
+    match kit {
+        Kit::Edgerunners => "edgerunners",
+        Kit::Spider => "spider",
+        Kit::Hunter => "hunter",
+    }
+}
+
+const CORNERS: [(&str, Corner); 3] = [("round", Corner::Round), ("cut", Corner::Cut), ("slash", Corner::Slash)];
+
+fn corner_name(corner: Corner) -> &'static str {
+    CORNERS.iter().find(|c| c.1 == corner).map_or("", |c| c.0)
+}
+
+fn corner(name: &str) -> Option<Corner> {
+    CORNERS.iter().find(|c| c.0 == name).map(|c| c.1)
+}
+
+/// The slot a line about a picture is for, and what else its name says.
+fn slot(key: &str) -> Option<(usize, &str)> {
+    if let Some(rest) = key.strip_prefix("theme_picture") {
+        return Some((0, rest));
+    }
+    Kit::ALL.into_iter().enumerate().find_map(|(i, kit)| {
+        Some((i + 1, key.strip_prefix(kit_name(kit))?.strip_prefix("_picture")?))
+    })
+}
+
 impl Config {
     pub fn path() -> PathBuf {
         #[cfg(windows)]
@@ -188,7 +218,13 @@ impl Config {
                 "theme_edge" => c.theme.edge = number(c.theme.edge),
                 "theme_shine" => c.theme.shine = number(c.theme.shine),
                 "theme_corners" => c.theme.round = number(c.theme.round),
-                "theme_picture" => c.theme.picture = (!value.is_empty()).then(|| value.into()),
+                "theme_corner_style" => c.theme.corner = corner(value).unwrap_or(c.theme.corner),
+                "theme_corners_before" => {
+                    c.theme.kept = value.split_once(' ').and_then(|(style, size)| Some((corner(style)?, size.parse().ok()?)))
+                }
+                "theme_line_colour" => c.theme.line = unhex(value).unwrap_or(c.theme.line),
+                "theme_line_width" => c.theme.pen = number(c.theme.pen),
+                "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
                 "notch" => c.notch = on,
                 "notch_split" => c.notch_split = on,
                 "split_long" => c.split_long = on,
@@ -249,7 +285,16 @@ impl Config {
                     c.notify = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                 }
                 "discord_app" => c.discord_app = discord_id(value).unwrap_or_default(),
-                _ => {}
+                other => match slot(other) {
+                    Some((i, "")) => c.theme.pictures[i] = (!value.is_empty()).then(|| value.into()),
+                    Some((i, "_place")) => {
+                        let all: Vec<u32> = value.split(' ').filter_map(|v| v.parse().ok()).collect();
+                        if let [zoom, across, down] = all[..] {
+                            c.theme.spots[i] = Spot { zoom, across, down };
+                        }
+                    }
+                    _ => {}
+                },
             }
         }
         c.theme = c.theme.tidy();
@@ -259,6 +304,11 @@ impl Config {
     fn text(&self) -> String {
         let yes = |b| if b { "yes" } else { "no" };
         let t = &self.theme;
+        let names = std::iter::once("theme").chain(Kit::ALL.into_iter().map(kit_name));
+        let pictures: String = names.zip(&t.pictures).zip(&t.spots).map(|((name, file), s)| {
+            let file = file.as_deref().unwrap_or("");
+            format!("{name}_picture = {file}\n{name}_picture_place = {} {} {}\n", s.zoom, s.across, s.down)
+        }).collect();
         let looks = format!(
             "# Skylight settings. The settings window changes all of these.\n\
              # Restart the app after editing them here.\n\
@@ -272,8 +322,18 @@ impl Config {
              theme_vivid = {}\n\
              theme_edge = {}\n\
              theme_shine = {}\n\
+             theme_line_colour = {}\n\
+             theme_line_width = {}\n\
+             # Size of the corners, and their style: round, cut or slash.\n\
              theme_corners = {}\n\
-             theme_picture = {}\n\
+             theme_corner_style = {}\n\
+             # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
+             # and the corners to go back to after it.\n\
+             theme_kit = {}\n\
+             theme_corners_before = {}\n\
+             # Your picture for each theme that has one, and how it sits: zoom, from the\n\
+             # left and from the top, in percent.\n\
+             {}\
              # Hang from the edge of the screen like a notch.\n\
              notch = {}\n\
              # On a Mac with a camera notch: a part of the bar on each side of it.\n\
@@ -302,8 +362,10 @@ impl Config {
                 Back::Glass => "glass",
                 Back::Picture => "picture",
             },
-            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, t.round,
-            t.picture.as_deref().unwrap_or(""),
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, t.round, corner_name(t.corner),
+            t.kit.map_or("", kit_name),
+            t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
+            pictures,
             yes(self.notch), yes(self.notch_split), yes(self.split_long), yes(self.fullscreen),
             match self.hide {
                 Hide::Off => "off",
@@ -398,7 +460,13 @@ mod tests {
     #[test]
     fn survives_a_round_trip() {
         let c = Config {
-            theme: Theme { picture: Some("C:\\a b\\c.png".into()), blur: 9, back: Back::Picture, tint: [1, 2, 3], ..Default::default() },
+            theme: Theme {
+                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, corner: Corner::Slash, round: 8,
+                kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
+                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
+                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],
+                ..Default::default()
+            },
             notch: true,
             notch_split: true,
             split_long: true,
@@ -446,6 +514,10 @@ mod tests {
     fn a_file_from_an_older_version_keeps_the_old_look() {
         let c = Config::parse("wide = no\nlyrics = no");
         assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), false, false));
+        // One that has a picture still shows it, in the middle.
+        let c = Config::parse("theme = picture\ntheme_corners = 20\ntheme_picture = /a/b.png");
+        assert_eq!((c.theme.art(), c.theme.spot()), (Some(crate::theme::Art::File("/a/b.png".into())), Spot::default()));
+        assert_eq!((c.theme.corner, c.theme.round, c.theme.line), (Corner::Round, 20, [255; 3]));
     }
 
     #[test]
