@@ -80,8 +80,9 @@ struct Paint {
     behind: Option<CompositionEffectBrush>,
     /// Outline from top to bottom, and the light from above.
     edge: [CompositionColorGradientStop; 2],
-    /// The same around cut corners, where it is as strong all over.
-    wire: CompositionColorBrush,
+    /// The same around cut corners, where it is as strong all over, except
+    /// below a camera.
+    wire: [CompositionColorGradientStop; 2],
     strokes: Vec<CompositionSpriteShape>,
     /// Lines beside a notch, and which way is inside.
     curves: Vec<(ShapeVisual, f32)>,
@@ -349,7 +350,7 @@ impl Shape {
     }
 
     /// Lines along the sides and across the cut corners.
-    fn wire(&self, ui: &Ui, on: &ShapeVisual, paint: &mut Paint) -> Result<()> {
+    fn wire(&self, ui: &Ui, on: &ShapeVisual, ink: &CompositionLinearGradientBrush, paint: &mut Paint) -> Result<()> {
         let Some((one, other)) = cuts(self.corner) else { return Ok(()) };
         // Further inside, a cut is shorter.
         let inner = |cut: &Option<String>| cut.as_ref().map_or("0".into(), |c| format!("Max(0, {c} - p.in * {CUT})"));
@@ -383,7 +384,7 @@ impl Shape {
             self.follow(ui, &line, "Start", &from)?;
             self.follow(ui, &line, "End", &to)?;
             let shape = ui.c.CreateSpriteShapeWithGeometry(&line)?;
-            shape.SetStrokeBrush(&paint.wire)?;
+            shape.SetStrokeBrush(ink)?;
             shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
             shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
             on.Shapes()?.Append(&shape)?;
@@ -429,7 +430,7 @@ impl Shape {
             back, notch, behind, corner: self.corner,
             screens: vec![],
             tints: vec![], ears: vec![], shine: vec![], light: vec![], beside: vec![],
-            wire: c.CreateColorBrush()?, strokes: vec![], curves: vec![],
+            wire: [stop(0.0)?, stop(1.0)?], strokes: vec![], curves: vec![],
             edge: [stop(0.0)?, stop(1.0)?],
             camera: self.camera, black: vec![], lines: vec![],
         };
@@ -442,15 +443,15 @@ impl Shape {
 
         let outline = c.CreateShapeVisual()?;
         outline.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        // Outline, fading downwards like light from above.
+        let line = c.CreateLinearGradientBrush()?;
+        line.SetMappingMode(CompositionMappingMode::Absolute)?;
+        line.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
+        line.SetEndPoint(Vector2 { x: 0.0, y: 130.0 * ui.scale })?;
+        for stop in if self.corner == Corner::Round { &paint.edge } else { &paint.wire } {
+            line.ColorStops()?.Append(stop)?;
+        }
         if self.corner == Corner::Round {
-            // Outline, fading downwards like light from above.
-            let line = c.CreateLinearGradientBrush()?;
-            line.SetMappingMode(CompositionMappingMode::Absolute)?;
-            line.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
-            line.SetEndPoint(Vector2 { x: 0.0, y: 130.0 * ui.scale })?;
-            for stop in &paint.edge {
-                line.ColorStops()?.Append(stop)?;
-            }
             let rim = c.CreateRoundedRectangleGeometry()?;
             self.follow(ui, &rim, "Size", "Vector2(Max(0, b.Size.X - 2 * p.in), Max(0, b.Size.Y - 2 * p.in))")?;
             self.follow(ui, &rim, "Offset", "Vector2(p.x - b.Size.X / 2 + p.in, p.in - p.up)")?;
@@ -461,7 +462,7 @@ impl Shape {
             outline.Shapes()?.Append(&shape)?;
             paint.strokes.push(shape);
         } else {
-            self.wire(ui, &outline, &mut paint)?;
+            self.wire(ui, &outline, &line, &mut paint)?;
         }
         put.InsertAtTop(&outline)?;
         paint.lines.push(outline.clone());
@@ -654,7 +655,8 @@ impl Paint {
         let line = rgb(theme.line);
         self.edge[0].SetColor(color(line, top))?;
         self.edge[1].SetColor(color(line, edge * if self.back == Back::Solid { 1.0 } else { 0.4 }))?;
-        self.wire.SetColor(color(line, edge))?;
+        self.wire[0].SetColor(color(line, top))?;
+        self.wire[1].SetColor(color(line, edge))?;
         for brush in &self.ears {
             brush.SetColor(color(line, top))?;
         }
