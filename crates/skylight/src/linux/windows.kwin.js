@@ -21,11 +21,12 @@ const app = w => (w.normalWindow || w.dialog || w.utility) && !w.skipTaskbar;
 let told = '';
 function tell() {
     const front = active();
-    const all = (workspace.stackingOrder || list()).filter(app);
+    // Plasma 5 has them in the order they were opened, and each knows its place.
+    // Before 5.25 none does, but the active one is in front.
+    const stacked = workspace.stackingOrder || list().slice().sort((a, b) =>
+        (a.stackingOrder - b.stackingOrder) || ((a === front) - (b === front)));
+    const all = stacked.filter(app);
     const seen = all.filter(w => !w.minimized && here(w));
-    // Plasma 5 does not say how they are stacked, but the active one is in front.
-    if (!workspace.stackingOrder)
-        seen.sort((a, b) => (a === front) - (b === front));
     const screen = workspace.virtualScreenGeometry;
     const now = JSON.stringify({
         screen: [screen.x, screen.y, screen.width, screen.height],
@@ -55,7 +56,7 @@ function on(from, names) {
 
 function follow(w) {
     on(w, ['frameGeometryChanged', 'minimizedChanged', 'fullScreenChanged', 'desktopChanged',
-        'desktopsChanged', 'activitiesChanged', 'skipTaskbarChanged']);
+        'desktopsChanged', 'activitiesChanged', 'skipTaskbarChanged', 'stackingOrderChanged']);
 }
 
 on(workspace, ['windowRemoved', 'clientRemoved', 'windowActivated', 'clientActivated',
