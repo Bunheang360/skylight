@@ -57,6 +57,8 @@ const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
+/// How long a crossed out task stays to be seen.
+const CROSSED: Duration = Duration::from_millis(700);
 /// Called back over an app window, it opens only after this long.
 const LINGER: Duration = Duration::from_millis(550);
 const LOOK: Duration = Duration::from_millis(250);
@@ -121,6 +123,8 @@ enum Timer {
     Memory,
     /// The next minute, for the time and date on the bar.
     Clock,
+    /// A task of the to-do is being crossed out.
+    Cross,
 }
 
 pub struct App {
@@ -1575,7 +1579,11 @@ impl App {
     fn offer(&mut self, what: Pointer, x: f32, y: f32) -> Result<bool> {
         let View::Expanded(kind) = self.state.view() else { return Ok(false) };
         let (x, y) = (x - self.inset(kind), y - self.below());
-        self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))
+        let used = self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
+        if what == Pointer::Down && kind == Kind::Todo && self.views.todo.as_ref().is_some_and(Todo::striking) {
+            self.start(Timer::Cross, CROSSED);
+        }
+        Ok(used)
     }
 
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
@@ -1846,6 +1854,13 @@ impl App {
                 self.state.set_live(Kind::Music, false);
                 self.rest(true);
                 self.refresh()?;
+            }
+        } else if id == Timer::Cross as usize {
+            self.stop(Timer::Cross);
+            if let Some(view) = &mut self.views.todo {
+                if view.finish(&self.ui)? {
+                    self.refresh()?;
+                }
             }
         } else if id == Timer::Open as usize {
             self.open_now()?;

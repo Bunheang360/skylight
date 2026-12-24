@@ -13,7 +13,9 @@ use crate::shape::Shape;
 use crate::sources::ai::now;
 use crate::ui::{Canvas, Layer, Ui};
 use std::{fs, io, path::{Path, PathBuf}};
-use windows::core::Result;
+use windows::core::{Interface, Result};
+use windows::Foundation::Numerics::Vector3;
+use windows::UI::Composition::*;
 
 const PAD: f32 = 22.0;
 const HEAD: f32 = 42.0;
@@ -27,6 +29,12 @@ const CHECK_X: f32 = PAD + 10.0;
 const TEXT_X: f32 = PAD + 30.0;
 /// Half the room around a button that still counts.
 const NEAR: f32 = 16.0;
+/// The button that takes back the last task to go.
+const UNDO: (f32, f32, f32, f32) = (PAD + 62.0, 12.0, 68.0, 24.0);
+/// How thick the line through a finished task is.
+const STRIKE: f32 = 1.8;
+/// How long it takes to be drawn.
+const STRUCK: u64 = 260;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const BLUE: (f32, f32, f32) = (0.39, 0.7, 1.0);
 /// Longest task, in characters.
@@ -105,6 +113,11 @@ impl List {
         if at < self.tasks.len() {
             self.tasks.remove(at);
         }
+    }
+
+    /// Puts back a task that went, as near to where it was as there is.
+    fn restore(&mut self, at: usize, task: Task) {
+        self.tasks.insert(at.min(self.tasks.len()), task);
     }
 
     /// Starts `today`, if it is not the day of the ticks. True when it did.
@@ -188,6 +201,13 @@ pub struct Todo {
     /// The card is only ever opened, so this stays empty.
     bubble: Layer,
     ripple: Ripple,
+    /// The task being crossed out, which goes when that is done.
+    going: Option<usize>,
+    /// The last task to go, and where it was.
+    gone: Option<(usize, Task)>,
+    /// Grows from nothing to the width of the task, with the line in it.
+    strike: ContainerVisual,
+    line: Layer,
 }
 
 impl Todo {
@@ -204,9 +224,16 @@ impl Todo {
             card: ui.layer((W, tall(0)), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
             ripple: Ripple::new(ui, &main.content)?,
+            going: None,
+            gone: None,
+            strike: ui.c.CreateContainerVisual()?,
+            line: ui.layer((1.0, STRIKE), |_| Ok(()))?,
         };
         me.card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
         main.content.Children()?.InsertAtTop(&me.card.visual)?;
+        me.strike.SetOpacity(0.0)?;
+        me.strike.Children()?.InsertAtTop(&me.line.visual)?;
+        main.content.Children()?.InsertAtTop(&me.strike.cast::<Visual>()?)?;
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
         me.roll(ui)?;
         Ok(me)
@@ -224,6 +251,9 @@ impl Todo {
         if !self.list.roll(&day(now())) {
             return Ok(false);
         }
+        // Yesterday's task is not brought back.
+        (self.going, self.gone) = (None, None);
+        self.strike.SetOpacity(0.0)?;
         // Nothing to keep for someone who never added a task.
         if !self.list.tasks.is_empty() {
             self.save();
@@ -278,7 +308,51 @@ impl Todo {
         self.draw(ui)
     }
 
+    /// Whether a task is being crossed out, to be finished with shortly.
+    pub fn striking(&self) -> bool {
+        self.going.is_some()
+    }
+
+    /// Takes away the task that was crossed out. True when there was one.
+    pub fn finish(&mut self, ui: &Ui) -> Result<bool> {
+        let Some(at) = self.going.take() else { return Ok(false) };
+        self.strike.SetOpacity(0.0)?;
+        self.gone = self.list.tasks.get(at).cloned().map(|task| (at, task));
+        self.list.tick(at);
+        self.from = self.from.min(end(self.list.tasks.len()));
+        self.save();
+        self.draw(ui)?;
+        Ok(true)
+    }
+
+    /// Starts the line through the task at `at`.
+    fn cross_out(&mut self, ui: &Ui, at: usize) -> Result<()> {
+        self.going = Some(at);
+        let Some(task) = self.list.tasks.get(at) else { return Ok(()) };
+        let wide = ui.text.width(&task.text, style(13.5, 520.0, Align::Left))?.min(repeat_x(self.wide_card) - NEAR - TEXT_X);
+        self.line.resize(ui, (wide, STRIKE))?;
+        self.line.redraw(ui, |c| {
+            c.pill((0.0, 0.0, wide, STRIKE), &c.white(0.85)?);
+            Ok(())
+        })?;
+        self.line.look(ui, 1.0, 0.0, 1.0, 1)?;
+        self.strike.SetScale(Vector3 { x: 0.0, y: 1.0, z: 1.0 })?;
+        ui.ease(&self.strike, "Scale.X", 1.0, STRUCK)
+    }
+
+    /// Keeps the line on its task, also when the list is scrolled.
+    fn place_strike(&self, ui: &Ui) -> Result<()> {
+        let first = (self.from / ROW).round() as usize;
+        let row = self.going.filter(|at| (first..first + ROWS).contains(at)).map(|at| at - first);
+        if let Some(row) = row {
+            let y = HEAD + (row as f32 + 0.5) * ROW - STRIKE / 2.0;
+            self.strike.SetOffset(ui.v3((left(self.wide_card) + TEXT_X, y)))?;
+        }
+        self.strike.SetOpacity(if row.is_some() && self.form == Form::Expanded { 1.0 } else { 0.0 })
+    }
+
     fn draw(&mut self, ui: &Ui) -> Result<()> {
+        self.place_strike(ui)?;
         if self.form != Form::Expanded {
             return Ok(());
         }
@@ -287,6 +361,7 @@ impl Todo {
         self.card.resize(ui, (width, tall(count)))?;
         let (list, draft, typing) = (&self.list, &self.draft, self.typing);
         let first = (self.from / ROW).round() as usize;
+        let (going, undo) = (self.going, self.gone.is_some());
         self.card.redraw(ui, |c| {
             c.text.draw(c.dc, "To-do", style(14.0, 650.0, Align::Left), (PAD, 14.0, 160.0, 20.0), &c.white(0.95)?)?;
             let note = match list.left() {
@@ -295,8 +370,20 @@ impl Todo {
                 n => format!("{n} left"),
             };
             c.text.draw(c.dc, &note, style(12.5, 560.0, Align::Right), (width - PAD - 120.0, 14.0, 120.0, 20.0), &c.white(0.55)?)?;
-            for (i, task) in list.tasks.iter().skip(first).take(ROWS).enumerate() {
-                draw_task(c, task, width, HEAD + (i as f32 + 0.5) * ROW)?;
+            if undo {
+                let (x, y, w, h) = UNDO;
+                c.pill(UNDO, &c.white(0.12)?);
+                icon(c, &icons::UNDO, (x + 16.0, y + h / 2.0), 14.0, 0.85)?;
+                c.text.draw(c.dc, "Undo", style(12.0, 600.0, Align::Left), (x + 28.0, y + 3.0, w - 28.0, 18.0), &c.white(0.85)?)?;
+            }
+            for (i, task) in list.tasks.iter().enumerate().skip(first).take(ROWS) {
+                let y = HEAD + ((i - first) as f32 + 0.5) * ROW;
+                // It shows as ticked while the line is drawn through it.
+                if going == Some(i) {
+                    draw_task(c, &Task { done: true, ..task.clone() }, width, y)?;
+                } else {
+                    draw_task(c, task, width, y)?;
+                }
             }
             if count == 0 {
                 let area = (PAD, HEAD, width - PAD * 2.0, ROW);
@@ -307,6 +394,26 @@ impl Todo {
     }
 
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
+        if let Some(at) = self.going {
+            // Its tick pressed again keeps the task. Anything else is done
+            // after the task has gone.
+            let row = at as f32 - (self.from / ROW).round();
+            if (x - CHECK_X).abs() <= NEAR && ((y - HEAD) / ROW).floor() == row {
+                self.going = None;
+                self.draw(ui)?;
+                return Ok(true);
+            }
+            self.finish(ui)?;
+        }
+        let (left_of, top_of, wide, high) = UNDO;
+        if (left_of..left_of + wide).contains(&x) && (top_of..top_of + high).contains(&y) {
+            if let Some((at, task)) = self.gone.take() {
+                self.list.restore(at, task);
+                self.save();
+                self.draw(ui)?;
+                return Ok(true);
+            }
+        }
         let count = self.list.tasks.len();
         let top = field(count);
         if (top..top + FIELD).contains(&y) && (PAD..self.wide_card - PAD).contains(&x) {
@@ -331,11 +438,14 @@ impl Todo {
             return Ok(false);
         };
         self.ripple.press(ui, (left(self.wide_card) + button, HEAD + (row + 0.5) * ROW), NEAR)?;
-        if button == CHECK_X {
+        if button == CHECK_X && !self.list.tasks[at].daily {
+            self.cross_out(ui, at)?;
+        } else if button == CHECK_X {
             self.list.tick(at);
         } else if button == repeat {
             self.list.repeat(at);
         } else {
+            self.gone = Some((at, self.list.tasks[at].clone()));
             self.list.remove(at);
         }
         // There may be less to scroll now.
@@ -409,6 +519,18 @@ impl Activity for Todo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_that_went_comes_back_where_it_was() {
+        let mut l = list();
+        let task = l.tasks[0].clone();
+        l.tick(0);
+        l.restore(0, task.clone());
+        assert_eq!(l, list());
+        l.tasks.clear();
+        l.restore(5, task.clone());
+        assert_eq!(l.tasks, [task]);
+    }
 
     fn list() -> List {
         List::parse("day = 2026-12-23\n[ ] once  Send the report\n[x] once  Call the bank\n[x] daily Stretch\n")

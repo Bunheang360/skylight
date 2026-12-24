@@ -131,7 +131,8 @@ menu, or **Add to island** (or **Add to notch**) under To-do in settings. Then o
 swipe to it.
 
 Click the field, type a task and press Enter. Esc leaves the field. Click the circle when a task is
-done, and it is removed. The cross removes it too. Five tasks show at once, and the rest scroll.
+done: it is crossed out and then removed. The cross removes it at once. **Undo** brings back the last task
+that went, either way. Five tasks show at once, and the rest scroll.
 
 The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
 Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.
