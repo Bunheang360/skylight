@@ -57,7 +57,7 @@ and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).
 
-![The settings window with ten themes and colour sliders](images/settings.png)
+![The settings window with thirteen themes and colour sliders](images/settings.png)
 
 ## Players and sound
 
