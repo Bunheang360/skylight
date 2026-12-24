@@ -119,6 +119,14 @@ pub fn clear(_: u32, count: usize) {
     }
 }
 
+/// Gives the shortcuts back as the island leaves. KDE would keep them from
+/// every other app. They are set again at the next start.
+pub fn stop(count: usize) {
+    if kde::session() {
+        kde::clear_keys(count);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

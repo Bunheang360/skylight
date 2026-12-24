@@ -743,5 +743,8 @@ pub(super) fn listen() -> Result<()> {
         }
     }
     crate::desk::stop();
+    if let Some(count) = with(|a| a.config.keys.len()) {
+        crate::keys::stop(count);
+    }
     Ok(())
 }
