@@ -22,6 +22,7 @@ const CORNERS: [Corner; 3] = [Corner::Round, Corner::Cut, Corner::Slash];
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
+const SPONSOR: &str = "https://github.com/sponsors/COPPSARY";
 
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
@@ -440,6 +441,7 @@ impl App {
                 items.push(Item::Head(""));
                 let version = End::Word(env!("CARGO_PKG_VERSION"));
                 items.push(Item::Row(Row { label: "Version".into(), note: String::new(), end: version, pick: None }));
+                items.push(Item::Row(Row::new("Support Skylight", End::More, Pick::Sponsor)));
                 items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
             Page::Talk => {
@@ -830,6 +832,7 @@ impl App {
                 c.startup = !autostart::enabled();
                 autostart::set(c.startup);
             }
+            Pick::Sponsor => launch::web(SPONSOR),
             Pick::Quit => os::quit(),
         }
         self.follow(&before)?;
