@@ -128,9 +128,40 @@ fn square(pixels: &[u8], (w, h): (u32, u32), at: (u32, u32)) -> (Vec<u8>, u32) {
     ((y..y + side).flat_map(|y| &pixels[row(y)..row(y) + side as usize * 4]).copied().collect(), side)
 }
 
+/// A piece of sky to show the other themes on, so glass can be told from colour.
+pub fn sky() -> Option<(Vec<u8>, u32)> {
+    let (pixels, size) = decode(include_bytes!("../../assets/sky.jpg"), SIDE).ok()?;
+    Some(square(&pixels, size, (50, 50)))
+}
+
+/// Leaves only a box in the middle of a square piece, `tall` high and with
+/// corners of radius `round`, both in parts of its width.
+pub fn cut((mut pixels, side): (Vec<u8>, u32), tall: f32, round: f32) -> (Vec<u8>, u32) {
+    for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let from_middle = |v: usize| ((v as f32 + 0.5) / side as f32 - 0.5).abs();
+        let x = from_middle(i % side as usize) - 0.5 + round;
+        let y = from_middle(i / side as usize) - tall / 2.0 + round;
+        let out = x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - round;
+        let seen = (0.5 - out * side as f32).clamp(0.0, 1.0);
+        *p = p.map(|v| (v as f32 * seen) as u8);
+    }
+    (pixels, side)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sky_is_cut_to_a_box_with_round_corners() {
+        os::ready(false);
+        let (pixels, side) = cut(sky().unwrap(), 0.7, 0.1);
+        assert_eq!(pixels.len(), (side * side * 4) as usize);
+        let at = |v: f32| (v * side as f32) as usize;
+        let seen = |x: f32, y: f32| pixels[(at(y) * side as usize + at(x)) * 4 + 3];
+        assert_eq!([seen(0.5, 0.5), seen(0.01, 0.5), seen(0.5, 0.17), seen(0.5, 0.83)], [255; 4]);
+        assert_eq!([seen(0.5, 0.1), seen(0.5, 0.9), seen(0.01, 0.16), seen(0.99, 0.84)], [0; 4]);
+    }
 
     #[test]
     fn reads_the_app_icon_and_refuses_text() {

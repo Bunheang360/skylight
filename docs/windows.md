@@ -66,7 +66,7 @@ Either way, what it added to other tools' settings goes too.
 | The island is gone | It hides over app windows. Rest the pointer on the middle of the top edge, or press Ctrl+Alt+I. **Auto hide** is under **Island** in the settings |
 | `sky` is not found | Open a new terminal. In the setup, its box has to be ticked |
 | Nothing moves | Animations are switched off in Windows. Set **Animations** to **On**, under **Island** |
-| It is missing from screenshots | Glass themes leave it out, or it would see itself. Otherwise see **Hide from screenshots and sharing**, under **General** |
+| It is missing from screenshots | Turn off **Hide from screenshots and sharing**, under **General** |
 | A shortcut does nothing | Another app may use it. **Shortcuts** in the settings says so, and changes it |
 | Messages of a chat app do not show | See [Messages from a chat app](guide.md#messages-from-a-chat-app) |
 

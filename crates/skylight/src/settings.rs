@@ -170,6 +170,8 @@ pub struct Settings {
     turned: Option<Instant>,
     /// Pieces of the pictures that come with themes, and their size.
     samples: [Option<(Vec<u8>, u32)>; Kit::ALL.len()],
+    /// What the other themes are shown on.
+    sky: Option<(Vec<u8>, u32)>,
 }
 
 impl Settings {
@@ -180,10 +182,12 @@ impl Settings {
         root.SetSize(ui.v2(SIZE))?;
         root.Children()?.InsertAtTop(&layer.visual)?;
         let frame = Frame::open(ui, proc, SIZE, &root)?;
+        let tile = |piece| picture::cut(piece, (TILE.1 - 24.0) / TILE.0, 10.0 / TILE.0);
         Ok(Self {
             frame, root, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
             at: None, held: None, listening: None, trouble: None, layer, art: None, turned: None,
-            samples: Kit::ALL.map(picture::sample),
+            samples: Kit::ALL.map(|kit| picture::sample(kit).map(tile)),
+            sky: picture::sky().map(tile),
         })
     }
 
@@ -630,23 +634,14 @@ impl Settings {
     }
 
     fn draw_themes(&self, ui: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
-        // Something colourful, so glass can be told from colour.
-        const WALL: [Rgb; 5] = [(0.98, 0.45, 0.35), (0.96, 0.7, 0.3), (0.35, 0.75, 0.6), (0.3, 0.55, 0.95), (0.6, 0.4, 0.9)];
         for (n, p) in PRESETS.iter().enumerate() {
             let x = X + INSET + (n % TILES) as f32 * (TILE.0 + 12.0);
             let top = y + INSET + (n / TILES) as f32 * (TILE.1 + 10.0);
             let area = (x, top, TILE.0, TILE.1 - 24.0);
-            let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref());
-            c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| {
-                if let Some((pixels, side)) = sample {
-                    return ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 9.0);
-                }
-                for (i, wall) in WALL.iter().enumerate() {
-                    let w = TILE.0 / 3.2;
-                    c.disc((x + i as f32 * TILE.0 / 4.0, top + if i % 2 == 0 { 14.0 } else { 46.0 }), w, &c.color(*wall, 0.75)?);
-                }
-                Ok(())
-            })?;
+            let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref()).or(self.sky.as_ref());
+            if let Some((pixels, side)) = sample {
+                ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)?;
+            }
             let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
             let alpha = if p.back == Back::Solid { 1.0 } else { (p.cover as f32 / 100.0 + 0.12).min(1.0) };
             if p.kit.is_some() {

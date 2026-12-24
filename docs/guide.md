@@ -53,8 +53,8 @@ Open the island and click the gear beside it. Everything you change shows on the
   several if you choose so. If animations are switched
   off in Windows, turn them on here for the island only.
 
-Glass blurs what is behind the island. To see that without seeing itself, the island is
-left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#the-gnome-extension)
+Glass blurs what is behind the island. It never sees itself, so it can be in
+screenshots and screen sharing with every theme. [Linux](linux.md#the-gnome-extension)
 and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).

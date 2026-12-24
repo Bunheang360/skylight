@@ -331,7 +331,7 @@ impl App {
                 items.push(on(STARTUP, autostart::enabled(), Pick::Start, ""));
                 // Linux has no way to keep a window out of screenshots.
                 #[cfg(any(windows, target_os = "macos"))]
-                let glass = match (cfg!(windows), t.back == Back::Glass) {
+                let glass = match (cfg!(windows), t.back == Back::Glass && behind::hides()) {
                     (true, true) => "Glass always does this, or it would see itself",
                     (true, false) => "",
                     // A Mac decides itself what recorders may see.
@@ -768,9 +768,8 @@ impl App {
     pub(super) fn dress(&mut self) -> Result<()> {
         let theme = self.config.theme.clone();
         let glass = theme.back == Back::Glass;
-        // Glass looks at the screen, where it must not see itself.
-        // A Mac does not photograph the screen for glass.
-        self.windows.private(self.config.private || (glass && !cfg!(target_os = "macos")));
+        // Glass must not see itself where it looks at the whole screen.
+        self.windows.private(self.config.private || (glass && behind::hides()));
         if glass && self.behind.is_none() {
             self.behind = Some(behind::Behind::start());
         }
