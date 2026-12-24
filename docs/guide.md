@@ -138,8 +138,9 @@ Tasks you have not ticked stay until you do. Turning the list off keeps the task
 ## Your own things on the bar
 
 Under **Bar** in settings you can put the time, the date, the battery, the number of tasks left and an
-icon of your own left of the music. Click the number of tasks to open the list. For the icon, pick an emoji, or copy your own emoji or emoticon and click
-**Paste emoji or emoticon**, or choose a picture such as a PNG, which is cut to a square. All are off at first and need the wide bar.
+icon of your own left of the music. Click the number of tasks to open the list.
+Switch off **AI tools** there to keep usage off the bar. You can still open the island and swipe to it. For the icon, pick an emoji, or copy your own emoji or emoticon and click
+**Paste emoji or emoticon**, or choose a picture such as a PNG, which is cut to a square. Your own things are all off at first and need the wide bar.
 
 On a bar split round a Mac's camera they are shared between the two outer ends, as evenly as they can be, and both sides grow to hold them.
 If there is no room, as can happen with long sides and several AI tools, they are not shown.
