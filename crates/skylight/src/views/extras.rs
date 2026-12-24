@@ -1,5 +1,6 @@
 //! What the user added to the closed bar, left of the music: an icon of their
-//! own, the date and time, the battery and how many tasks are left.
+//! own, the date and time, the battery and how many tasks are left. On a bar
+//! split round a camera, they are shared between its two sides.
 
 use super::parts::tinted;
 use super::PILL;
@@ -30,6 +31,33 @@ pub enum Part {
     Time(String),
     Battery { level: u8, plugged: bool },
     Tasks(usize),
+}
+
+/// Room a part takes.
+pub fn wide(ui: &Ui, part: &Part) -> Result<f32> {
+    Ok(match part {
+        Part::Text(text) => ui.text.width(text, EMOJI)?.ceil(),
+        Part::Picture(_) => PICTURE,
+        Part::Date(text) | Part::Time(text) => ui.text.width(text, TEXT)?.ceil(),
+        Part::Battery { level, .. } => CELL.0 + 6.0 + ui.text.width(&format!("{level}%"), TEXT)?.ceil(),
+        Part::Tasks(left) => TICK + 4.0 + ui.text.width(&left.to_string(), TEXT)?.ceil(),
+    })
+}
+
+/// Room parts of these widths take side by side, with the air around them.
+fn span(sizes: &[f32]) -> f32 {
+    if sizes.is_empty() {
+        0.0
+    } else {
+        EDGE * 2.0 + sizes.iter().sum::<f32>() + BETWEEN * (sizes.len() - 1) as f32
+    }
+}
+
+/// How many of the parts go left of a camera, the rest going right of it, so
+/// that the longer side is as short as it can be. The left gets the more.
+pub fn halve(sizes: &[f32]) -> usize {
+    let long = |n: usize| span(&sizes[..n]).max(span(&sizes[n..]));
+    (0..=sizes.len()).rev().min_by(|a, b| long(*a).total_cmp(&long(*b))).unwrap_or(0)
 }
 
 pub struct Extras {
@@ -77,20 +105,10 @@ impl Extras {
         }
         let mut sizes = vec![];
         for part in &parts {
-            sizes.push(match part {
-                Part::Text(text) => ui.text.width(text, EMOJI)?.ceil(),
-                Part::Picture(_) => PICTURE,
-                Part::Date(text) | Part::Time(text) => ui.text.width(text, TEXT)?.ceil(),
-                Part::Battery { level, .. } => CELL.0 + 6.0 + ui.text.width(&format!("{level}%"), TEXT)?.ceil(),
-                Part::Tasks(left) => TICK + 4.0 + ui.text.width(&left.to_string(), TEXT)?.ceil(),
-            });
+            sizes.push(wide(ui, part)?);
         }
         self.parts = parts;
-        self.width = if sizes.is_empty() {
-            0.0
-        } else {
-            EDGE * 2.0 + sizes.iter().sum::<f32>() + BETWEEN * (sizes.len() - 1) as f32
-        };
+        self.width = span(&sizes);
         let mut x = EDGE;
         self.tasks = None;
         for (part, wide) in self.parts.iter().zip(&sizes) {
@@ -155,5 +173,23 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
             tinted(c, &icons::CHECK, (x + TICK / 2.0, middle), TICK, GREEN, 1.0)?;
             write(&left.to_string(), TEXT, x + TICK + 4.0, wide - TICK)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_a_camera_the_two_sides_come_out_as_even_as_they_can() {
+        assert_eq!(halve(&[]), 0);
+        // One thing alone goes left, where it is on a whole bar.
+        assert_eq!(halve(&[20.0]), 1);
+        assert_eq!(halve(&[20.0, 20.0]), 1);
+        assert_eq!(halve(&[20.0, 20.0, 20.0]), 2);
+        // An icon, the date, the time, the battery and the tasks.
+        assert_eq!(halve(&[18.0, 48.0, 56.0, 66.0, 28.0]), 3);
+        // The first is never sent right, so a picture stays where it is drawn.
+        assert_eq!(halve(&[200.0, 10.0]), 1);
     }
 }

@@ -22,7 +22,7 @@ use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::todo::Todo;
-use crate::views::extras::{Extras, Part};
+use crate::views::extras::{self, Extras, Part};
 use crate::views::voice::Voice;
 use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
@@ -67,7 +67,9 @@ fn row(camera: f32) -> f32 {
 }
 /// What was last laid out: the view, the widths of the bar's parts, the camera,
 /// whether the bar is split round it and the card that opened from it.
-type Laid = (View, (f32, f32), f32, Option<Camera>, bool, Option<Opened>);
+type Laid = (View, (f32, f32), Ends, Option<Camera>, bool, Option<Opened>);
+/// Where the user's own things start on the canvas, left and right.
+type Ends = (Option<f32>, Option<f32>);
 /// Least width of one side of the card that opens from a split bar.
 const SIDE: f32 = 310.0;
 /// Length of each side of the short split bar, with one thing on it, and with
@@ -198,8 +200,10 @@ pub struct App {
     loaded: Option<(crate::theme::Art, f32)>,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
-    /// The user's own things on the bar, and the battery as last read.
+    /// The user's own things on the bar, and the battery as last read. The
+    /// second holds those right of a camera.
     extras: Extras,
+    extras_right: Extras,
     battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
@@ -377,8 +381,10 @@ impl App {
         let seam = ui.layer((1.0, 1.0), |_| Ok(()))?;
         main.content.Children()?.InsertAtTop(&seam.visual)?;
         let extras = Extras::new(&ui, &main)?;
+        let extras_right = Extras::new(&ui, &main)?;
         Ok(Self {
             extras,
+            extras_right,
             battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
@@ -472,7 +478,29 @@ impl App {
         if let Some(left) = todo.map(Todo::left).filter(|left| *left > 0) {
             parts.push(Part::Tasks(left));
         }
-        self.extras.set(&self.ui, parts)
+        // Split round a camera, some go to its other side.
+        let mut right = vec![];
+        if self.split() {
+            let mut sizes = vec![];
+            for part in &parts {
+                sizes.push(extras::wide(&self.ui, part)?);
+            }
+            right = parts.split_off(extras::halve(&sizes));
+        }
+        self.extras.set(&self.ui, parts)?;
+        self.extras_right.set(&self.ui, right)
+    }
+
+    /// Whether `x`, from the left end of the closed bar, is on the tasks count.
+    fn on_tasks(&mut self, view: View, x: f32) -> bool {
+        if !self.split() {
+            return self.extras.on_tasks(x);
+        }
+        if self.pad(view) == 0.0 {
+            return false;
+        }
+        let right = self.size(view).0 - self.extras_right.width();
+        self.extras.on_tasks(x) || self.extras_right.on_tasks(x - right)
     }
 
     /// Widths of the music and AI parts of the wide bar.
@@ -486,8 +514,28 @@ impl App {
     }
 
     /// How long each side of the split bar is, left and right of the camera.
-    /// With something on both, they are as long as each other.
     fn wings(&mut self, view: View) -> (f32, f32) {
+        let pad = self.pad(view);
+        let (one, other) = self.base_wings(view);
+        (one + pad, other + pad)
+    }
+
+    /// What each side of a split bar grows by for the user's own things: both
+    /// alike, so it stays balanced. Nothing when they would not fit.
+    fn pad(&mut self, view: View) -> f32 {
+        let Some(camera) = self.camera.filter(|_| self.split()) else { return 0.0 };
+        let View::Bar { bubble, .. } = view else { return 0.0 };
+        let pad = self.extras.width().max(self.extras_right.width());
+        let (one, other) = self.base_wings(view);
+        // A bubble hangs off the right end.
+        let ball = bubble.and_then(|k| self.views.get(k)).map_or(0.0, |a| GAP + a.ball());
+        let room = (CANVAS.0 - camera.width) / 2.0 - one.max(other + ball);
+        if pad <= room { pad } else { 0.0 }
+    }
+
+    /// The two sides with only music and AI on them. With something on both,
+    /// they are as long as each other.
+    fn base_wings(&mut self, view: View) -> (f32, f32) {
         let View::Bar { music, ai, .. } = view else { return (0.0, 0.0) };
         if !self.config.split_long {
             let each = match (music, ai) {
@@ -592,7 +640,7 @@ impl App {
             View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
             View::Bar { .. } => {
                 let (music, ai) = self.parts(view);
-                // Split round a camera, there is no room for the user's own.
+                // Split round a camera, they are counted in its two sides.
                 let own = if self.split() { 0.0 } else { self.extras.width() };
                 if own + music + ai > 0.0 { (own + music + ai, PILL) } else { IDLE }
             }
@@ -624,8 +672,9 @@ impl App {
         let news = self.views.ai.as_ref().is_some_and(Ai::has_news);
         self.state.paired = split && self.state.sides() == (true, true) && !news;
         self.extras()?;
+        // Split, they are part of the two sides, not a length of their own.
         let own = if split { 0.0 } else { self.extras.width() };
-        self.state.extra = own > 0.0;
+        self.state.extra = self.extras.width() + self.extras_right.width() > 0.0;
         let view = self.state.view();
         self.opened = self.lay_out(view)?;
         let card = self.opened;
@@ -636,7 +685,7 @@ impl App {
         // the island is from the middle of the screen.
         let own = if matches!(view, View::Bar { .. }) { own } else { 0.0 };
         let (first, second, shift) = match self.camera {
-            Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.wings(view), c.width),
+            Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.base_wings(view), c.width),
             // Under a camera, the two may be narrower than what they hang from.
             _ => {
                 let whole = own + parts.0 + parts.1;
@@ -644,10 +693,22 @@ impl App {
                 (start, start + parts.0, 0.0)
             }
         };
-        let changed = self.shown != Some((view, parts, own, self.camera, split, card));
+        // The user's own things keep to the outer ends.
+        let ends = match self.camera.filter(|_| self.pad(view) > 0.0) {
+            Some(c) => {
+                let (one, other) = self.wings(view);
+                let edge = (CANVAS.0 - c.width) / 2.0;
+                let (first, second) = (self.extras.width(), self.extras_right.width());
+                let end = edge + c.width + other;
+                ((first > 0.0).then_some(edge - one), (second > 0.0).then(|| end - second))
+            }
+            None => ((own > 0.0).then(|| first - own), None),
+        };
+        let changed = self.shown != Some((view, parts, ends, self.camera, split, card));
         if changed {
-            self.shown = Some((view, parts, own, self.camera, split, card));
-            self.extras.arrange(&self.ui, (own > 0.0).then(|| first - own))?;
+            self.shown = Some((view, parts, ends, self.camera, split, card));
+            self.extras.arrange(&self.ui, ends.0)?;
+            self.extras_right.arrange(&self.ui, ends.1)?;
             let (shown, bubble) = match view {
                 View::Hidden | View::Idle => (None, None),
                 View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
@@ -658,7 +719,7 @@ impl App {
             // thing to show, the whole of it spread round the camera.
             let (music_part, ai_part) = match (view, self.camera) {
                 (View::Bar { music, ai, .. }, Some(c)) if split && !self.config.split_long => {
-                    let wing = self.wings(view).0;
+                    let wing = self.base_wings(view).0;
                     let edge = (CANVAS.0 - c.width) / 2.0;
                     let (from, to) = (edge - wing, edge + c.width + wing);
                     if music && ai {
@@ -1465,7 +1526,7 @@ impl App {
     fn under(&mut self, x: f32) -> Option<Kind> {
         let view = self.state.view();
         let beyond = x > self.size(view).0 + GAP / 2.0;
-        if matches!(view, View::Bar { .. }) && !self.split() && self.extras.on_tasks(x) {
+        if matches!(view, View::Bar { .. }) && self.on_tasks(view, x) {
             return Some(Kind::Todo);
         }
         match view {

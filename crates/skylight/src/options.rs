@@ -383,7 +383,14 @@ impl App {
                 items.push(Item::Row(card.note("Swipe sideways on the open card to find it, then type a task".into())));
             }
             Page::Bar => {
-                let room = if c.wide { "Left of the music" } else { "Needs Wide bar, under Island" };
+                // Split round a camera, it is always the wide bar.
+                let room = if c.notch_split && self.windows.camera().is_some() {
+                    "On both sides of the camera"
+                } else if c.wide {
+                    "Left of the music"
+                } else {
+                    "Needs Wide bar, under Island"
+                };
                 items.push(on("Time", c.bar_clock, Pick::BarClock, room));
                 items.push(on("Date", c.bar_date, Pick::BarDate, "The weekday and the day"));
                 items.push(on("Battery", c.bar_battery, Pick::BarBattery, "On a computer that has one"));
