@@ -200,6 +200,7 @@ pub struct App {
     geared: bool,
     /// The pointer is on it.
     lit: bool,
+    config_watch: Option<crate::config::ConfigWatch>,
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
@@ -249,8 +250,8 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
-    Config::watch();
     with(|a| {
+        a.config_watch = Config::watch();
         a.windows.hang(a.config.notch)?;
         a.dress()?;
         a.start(Timer::Minute, Duration::from_secs(60));
@@ -287,6 +288,8 @@ pub fn run() -> Result<()> {
     });
     ai::start();
     let done = os::listen();
+    // Stop and join the config watcher before destroying windows or host state.
+    with(|a| a.config_watch = None);
     APP.set(None);
     done
 }
@@ -407,6 +410,7 @@ impl App {
             ruled: 0.0,
             geared: false,
             lit: false,
+            config_watch: None,
             host,
         })
     }

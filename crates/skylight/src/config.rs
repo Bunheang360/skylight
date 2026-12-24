@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicU64, Ordering}, mpsc::{self, RecvTimeoutError}, Arc, Mutex, OnceLock},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, RecvTimeoutError}, Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -267,16 +267,15 @@ impl Config {
     }
 
     /// Watches the containing directory so atomic editor saves (rename over
-    /// the old file) are observed too. The thread sleeps in the OS-backed
-    /// notification receiver while the file is idle.
-    pub fn watch() {
-        let path = Self::path();
-        let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else { return };
-        if fs::create_dir_all(parent).is_err() { return; }
+    /// the old file) are observed too. The returned [`ConfigWatch`] must be
+    /// kept alive for watching to continue; dropping it stops the OS watch and
+    /// joins the worker thread.
+    #[must_use = "dropping ConfigWatch immediately stops watching settings.txt"]
+    pub fn watch() -> Option<ConfigWatch> {
         let tracker = Arc::clone(save_tracker());
-        let _ = spawn_watcher(path, tracker, |text, seen_gen| {
+        watch_at(Self::path(), tracker, |text, seen_gen| {
             crate::sources::post(crate::sources::Event::Config(text, seen_gen));
-        });
+        })
     }
 
     pub fn save_generation() -> u64 {
@@ -672,24 +671,70 @@ fn is_relevant_event(
     }
 }
 
+/// Owns the OS settings-file watcher and its worker thread. Dropping it stops
+/// the OS watch and joins the thread cleanly.
+pub struct ConfigWatch {
+    watcher: Option<notify::RecommendedWatcher>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for ConfigWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Dropping the OS watcher closes its event sender, waking watch_loop
+        // promptly without polling.
+        self.watcher.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn watch_at(
+    path: PathBuf,
+    tracker: Arc<SaveTracker>,
+    on_change: impl FnMut(String, u64) + Send + 'static,
+) -> Option<ConfigWatch> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())?;
+    fs::create_dir_all(parent).ok()?;
+    spawn_watcher(path, tracker, on_change)
+}
+
 /// Starts watching `path`'s parent directory on a dedicated thread and invokes
 /// `on_change(text, seen_gen)` after a settled external update. Dropping the
-/// returned watcher stops the OS watch and causes the thread to exit.
+/// returned [`ConfigWatch`] stops the OS watch and joins the worker thread.
 fn spawn_watcher(
     path: PathBuf,
     tracker: Arc<SaveTracker>,
     mut on_change: impl FnMut(String, u64) + Send + 'static,
-) -> Option<notify::RecommendedWatcher> {
+) -> Option<ConfigWatch> {
     let raw_parent = path.parent()?.to_path_buf();
     let canon_parent = fs::canonicalize(&raw_parent).unwrap_or_else(|_| raw_parent.clone());
     let target_name = path.file_name()?.to_os_string();
     let (send, receive) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(send).ok()?;
     watcher.watch(&canon_parent, RecursiveMode::NonRecursive).ok()?;
-    thread::spawn(move || {
-        watch_loop(receive, &path, &raw_parent, &canon_parent, &target_name, &tracker, SETTLE, MAX_SETTLE, &mut on_change);
-    });
-    Some(watcher)
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread = thread::Builder::new()
+        .name("skylight-config-watch".into())
+        .spawn(move || {
+            watch_loop(
+                receive,
+                &path,
+                &raw_parent,
+                &canon_parent,
+                &target_name,
+                &tracker,
+                &thread_stop,
+                SETTLE,
+                MAX_SETTLE,
+                &mut on_change,
+            );
+        })
+        .ok()?;
+    Some(ConfigWatch { watcher: Some(watcher), stop, thread: Some(thread) })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -700,11 +745,13 @@ fn watch_loop(
     canon_parent: &Path,
     target_name: &OsStr,
     tracker: &SaveTracker,
+    stop: &AtomicBool,
     settle: Duration,
     max_settle: Duration,
     on_change: &mut impl FnMut(String, u64),
 ) {
     while let Ok(result) = receive.recv() {
+        if stop.load(Ordering::Acquire) { return; }
         let Ok(event) = result else { continue };
         if !is_relevant_event(&event, raw_parent, canon_parent, target_name) { continue; }
         // Editors often write in several chunks. Wait for relevant events to
@@ -713,6 +760,7 @@ fn watch_loop(
         let max_deadline = Instant::now() + max_settle;
         let mut deadline = (Instant::now() + settle).min(max_deadline);
         loop {
+            if stop.load(Ordering::Acquire) { return; }
             let wait = deadline.saturating_duration_since(Instant::now());
             if wait.is_zero() { break; }
             match receive.recv_timeout(wait) {
@@ -724,9 +772,11 @@ fn watch_loop(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+        if stop.load(Ordering::Acquire) { return; }
         let seen_gen = tracker.generation();
         let Ok(text) = fs::read_to_string(target) else { continue };
         if tracker.should_ignore(seen_gen, &text) { continue; }
+        if stop.load(Ordering::Acquire) { return; }
         on_change(text, seen_gen);
     }
 }
@@ -1112,21 +1162,26 @@ mod tests {
         let target_clone = target.clone();
         let dir_clone = dir.clone();
         let tracker_clone = Arc::clone(&tracker);
-        let handle = thread::spawn(move || {
-            let mut emit = |text: String, seen_gen: u64| {
-                let _ = done_tx.send((text, seen_gen));
-            };
-            watch_loop(
-                receive,
-                &target_clone,
-                &dir_clone,
-                &dir_clone,
-                OsStr::new("settings.txt"),
-                &tracker_clone,
-                Duration::from_millis(60),
-                Duration::from_millis(120),
-                &mut emit,
-            );
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                let mut emit = |text: String, seen_gen: u64| {
+                    let _ = done_tx.send((text, seen_gen));
+                };
+                watch_loop(
+                    receive,
+                    &target_clone,
+                    &dir_clone,
+                    &dir_clone,
+                    OsStr::new("settings.txt"),
+                    &tracker_clone,
+                    &stop,
+                    Duration::from_millis(60),
+                    Duration::from_millis(120),
+                    &mut emit,
+                );
+            }
         });
 
         send.send(Ok(notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(target.clone()))).unwrap();
@@ -1154,7 +1209,7 @@ mod tests {
         fs::write(&target, base.text()).unwrap();
 
         let (seen_tx, seen_rx) = mpsc::channel();
-        let _watcher = spawn_watcher(target.clone(), Arc::clone(&tracker), move |text, _| {
+        let watch = watch_at(target.clone(), Arc::clone(&tracker), move |text, _| {
             let _ = seen_tx.send(text);
         }).unwrap();
 
@@ -1180,8 +1235,59 @@ mod tests {
         // An external in-place edit must also be delivered.
         fs::write(&target, external_text.replace("theme_snow = yes", "theme_snow = no")).unwrap();
         let received2 = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(!Config::update(&received2, &parsed).unwrap().theme.snow);
+        let parsed2 = Config::update(&received2, &parsed).unwrap();
+        assert!(!parsed2.theme.snow);
 
+        // Malformed or partial writes must leave active settings untouched.
+        fs::write(&target, "theme_snow = yes\nunfinished").unwrap();
+        let broken = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(Config::update(&broken, &parsed2).is_none());
+
+        drop(watch);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_watch_stays_alive_until_dropped_and_stops_cleanly() {
+        let base = temp_dir("lifecycle");
+        let nested = base.join("Skylight");
+        let target = nested.join("settings.txt");
+        let tracker = Arc::new(SaveTracker::new());
+
+        let (seen_tx, seen_rx) = mpsc::channel();
+        // watch_at creates the missing parent directory and returns the live owner.
+        let watch = watch_at(target.clone(), Arc::clone(&tracker), move |text, _| {
+            let _ = seen_tx.send(text);
+        }).unwrap();
+        assert!(nested.is_dir());
+        assert!(watch.thread.as_ref().is_some_and(|t| !t.is_finished()));
+
+        // Verify the watcher stays active after watch_at returned.
+        fs::write(&target, "wide = no\n").unwrap();
+        let first = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(first, "wide = no\n");
+
+        // Dropping ConfigWatch must stop the OS watch and join the worker thread.
+        let stopped_flag = Arc::clone(&watch.stop);
+        let start = Instant::now();
+        drop(watch);
+        assert!(stopped_flag.load(Ordering::Acquire));
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // Subsequent edits after shutdown must not deliver events.
+        fs::write(&target, "wide = yes\n").unwrap();
+        assert!(seen_rx.recv_timeout(Duration::from_millis(250)).is_err());
+
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn config_watch_returns_none_when_parent_cannot_be_created() {
+        let dir = temp_dir("init-fail");
+        let blocker = dir.join("not-a-dir");
+        fs::write(&blocker, "file").unwrap();
+        let tracker = Arc::new(SaveTracker::new());
+        assert!(watch_at(blocker.join("settings.txt"), tracker, |_, _| {}).is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
