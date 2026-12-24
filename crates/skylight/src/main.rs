@@ -32,6 +32,7 @@ mod render;
 mod settings;
 mod shape;
 mod snow;
+mod tree;
 mod sources;
 mod theme;
 #[cfg_attr(windows, path = "windows/thrift.rs")]

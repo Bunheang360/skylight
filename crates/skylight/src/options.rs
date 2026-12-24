@@ -259,8 +259,9 @@ impl App {
                 items.push(slide("Hue", "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
                 items.push(slide("Richness", "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
                 items.push(slide("Light from above", "%", (0, 100), t.shine, Slide::Shine));
-                items.push(Item::Head("Snow"));
-                items.push(on("Falling snow", t.snow, Pick::Snow, "With any theme. It falls while the island is open"));
+                items.push(Item::Head("Christmas"));
+                items.push(on("Snow globe", t.snow, Pick::Snow, "With any theme. Open, swipe or pull the island to shake it"));
+                items.push(on("Tree and lights", t.tree, Pick::Tree, "With any theme. The trees show while the island is open"));
                 items.push(Item::Head("Background picture"));
                 let own = &t.pictures[t.slot()];
                 let name = own.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
@@ -612,6 +613,7 @@ impl App {
             Pick::Hush => c.quiet_break ^= true,
             Pick::Lyrics => c.lyrics ^= true,
             Pick::Snow => c.theme.snow ^= true,
+            Pick::Tree => c.theme.tree ^= true,
             Pick::Wide => {
                 c.wide ^= true;
                 self.state.wide = c.wide;
@@ -834,8 +836,8 @@ impl App {
             _ => Under::Nothing,
         };
         self.main.dress(&self.ui, &theme, self.config.notch, under)?;
-        // Too small for snow.
-        self.bubble.dress(&self.ui, &Theme { snow: false, ..theme }, false, under)?;
+        // Too small for snow and trees.
+        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ..theme }, false, under)?;
         if let Some(size) = self.seen {
             self.main.seen(size)?;
             self.bubble.seen(size)?;
