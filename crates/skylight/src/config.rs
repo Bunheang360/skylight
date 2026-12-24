@@ -332,6 +332,9 @@ impl Config {
         &self, before: &Self, path: &Path, tracker: &SaveTracker, mut before_commit: impl FnMut(),
     ) -> std::io::Result<Option<Self>> {
         const MAX_ATTEMPTS: usize = 3;
+        // A link stays a link, and the file it leads to gets the settings.
+        let real = linked(path);
+        let path = real.as_deref().unwrap_or(path);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
@@ -717,6 +720,32 @@ fn strip_bom(text: &str) -> &str {
     text.trim_start_matches('\u{feff}')
 }
 
+/// The file that `path` leads to when it is a link, as in a folder of dotfiles.
+fn linked(path: &Path) -> Option<PathBuf> {
+    fs::read_link(path).ok()?;
+    fs::canonicalize(path).ok()
+}
+
+/// Watches the folder of the file behind a link too, as edits there do not show
+/// in the folder of the link.
+fn watch_linked(watcher: &impl DirWatch, target: &Path, real: &mut Option<PathBuf>, kept: &[&Path]) {
+    let now = linked(target);
+    if now == *real { return; }
+    let folder = |file: &Option<PathBuf>| {
+        file.as_deref().and_then(Path::parent).filter(|f| !kept.iter().any(|k| path_eq(k, f))).map(Path::to_path_buf)
+    };
+    let (old, new) = (folder(real), folder(&now));
+    if old != new {
+        if let Some(old) = old {
+            watcher.unwatch_dir(&old);
+        }
+        if let Some(Err(err)) = new.map(|new| watcher.watch_dir(&new)) {
+            eprintln!("skylight: could not watch the file behind settings.txt: {err}");
+        }
+    }
+    *real = now;
+}
+
 fn temp_path(path: &Path, seq: u64) -> PathBuf {
     let name = path.file_name().and_then(OsStr::to_str).unwrap_or("settings.txt");
     path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()))
@@ -958,6 +987,14 @@ fn watch_loop(
 ) {
     let mut attached_parent = initial_canon_parent;
     let mut parent_attached = true;
+    let mut real = None;
+    let grandparent = parent_watch.map_or(raw_parent, |(gp, _)| gp);
+    watch_linked(watcher, target, &mut real, &[&attached_parent, grandparent]);
+    let relevant = |event: &notify::Event, attached: &Path, real: &Option<PathBuf>| {
+        is_relevant_event(event, raw_parent, attached, target_name)
+            || real.as_deref().and_then(|r| Some((r.parent()?, r.file_name()?)))
+                .is_some_and(|(folder, name)| is_relevant_event(event, folder, folder, name))
+    };
     while let Ok(result) = receive.recv() {
         if stop.load(Ordering::Acquire) { return; }
         let target_changed = match result {
@@ -965,7 +1002,7 @@ fn watch_loop(
                 let parent_changed = parent_watch.is_some_and(|(gp, name)| {
                     is_parent_event(&event, gp, raw_parent, &attached_parent, name)
                 });
-                let mut target_changed = is_relevant_event(&event, raw_parent, &attached_parent, target_name);
+                let mut target_changed = relevant(&event, &attached_parent, &real);
                 if parent_changed {
                     let needs_reattach = matches!(
                         event.kind,
@@ -1013,7 +1050,7 @@ fn watch_loop(
             let wait = deadline.saturating_duration_since(Instant::now());
             if wait.is_zero() { break; }
             match receive.recv_timeout(wait) {
-                Ok(Ok(next)) if is_relevant_event(&next, raw_parent, &attached_parent, target_name) => {
+                Ok(Ok(next)) if relevant(&next, &attached_parent, &real) => {
                     deadline = (Instant::now() + settle).min(max_deadline);
                 }
                 Ok(Ok(next))
@@ -1048,6 +1085,8 @@ fn watch_loop(
             }
         }
         if stop.load(Ordering::Acquire) { return; }
+        // It may be a link now, or lead somewhere else.
+        watch_linked(watcher, target, &mut real, &[&attached_parent, grandparent]);
         let seen_gen = tracker.generation();
         let Ok(text) = fs::read_to_string(target) else { continue };
         if tracker.should_ignore(seen_gen, &text) { continue; }
@@ -1637,6 +1676,53 @@ mod tests {
 
         drop(watch);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link from one folder to a file in another. None where the system does
+    /// not let this user make links, as on Windows without developer mode.
+    fn link(label: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let base = temp_dir(label);
+        let (dots, own) = (base.join("dotfiles"), base.join("own"));
+        fs::create_dir_all(&dots).unwrap();
+        fs::create_dir_all(&own).unwrap();
+        let (real, link) = (dots.join("skylight.conf"), own.join("settings.txt"));
+        fs::write(&real, Config::default().text()).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&real, &link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&real, &link);
+        if made.is_err() {
+            eprintln!("skipped: links cannot be made here");
+            fs::remove_dir_all(&base).unwrap();
+            return None;
+        }
+        Some((base, real, link))
+    }
+
+    #[test]
+    fn saving_through_a_link_keeps_the_link() {
+        let Some((base, real, link)) = link("link-save") else { return };
+        let before = Config::default();
+        let own = Config { wide: false, ..before.clone() };
+        own.save_changes_at(&before, &link, &SaveTracker::new()).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(!Config::parse(&fs::read_to_string(&real).unwrap()).wide);
+        assert_eq!(fs::read_dir(real.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_edit_of_the_file_behind_a_link_is_seen() {
+        let Some((base, real, link)) = link("link-watch") else { return };
+        let (send, seen) = mpsc::channel();
+        let watch = watch_at(link, Arc::new(SaveTracker::new()), move |text, _| { let _ = send.send(text); }).unwrap();
+        // The thread starts looking behind the link a moment later.
+        thread::sleep(Duration::from_millis(300));
+        fs::write(&real, Config { wide: false, ..Config::default() }.text()).unwrap();
+        let text = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!Config::update(&text).unwrap().wide);
+        drop(watch);
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
