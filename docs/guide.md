@@ -80,7 +80,8 @@ player, however many tabs are playing.
 When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
 the two lines at the bottom, for the whole song. It opens over the player, or next to it with
 **Lyrics beside the player** on, under Music in settings. On a Mac's split card the words always go
-beside the player, in place of the AI tools until you close them. Scroll to read ahead and it
+beside the player, in place of the AI tools until you close them. With the setting on they open there by themselves when you open a
+song that has them; the speech bubble closes them until the card is opened again. Scroll to read ahead and it
 returns to the song by itself. Click a line to jump there.
 
 ## Alerts
