@@ -771,18 +771,17 @@ impl App {
     fn drain(&mut self) -> Result<()> {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Config(text) => {
+                Event::Config(text, seen_gen) => {
+                    let latest_gen = Config::save_generation();
+                    let text = if seen_gen == latest_gen {
+                        text
+                    } else {
+                        let Ok(fresh) = std::fs::read_to_string(Config::path()) else { continue };
+                        if Config::is_own_save(latest_gen, &fresh) { continue; }
+                        fresh
+                    };
                     if let Some(config) = Config::update(&text, &self.config) {
-                        let before = self.config.clone();
-                        if config != before {
-                            self.config = config;
-                            self.follow(&before)?;
-                            self.state.wide = self.config.wide;
-                            self.state.quiet = self.config.hide_when_idle && self.settings.is_none();
-                            self.state.no_ai = !self.config.usage;
-                            self.notices.allow(self.config.notify.clone());
-                            self.set_keys();
-                            ai::follow(self.config.logged);
+                        if self.sync_config(config)? {
                             self.fill_settings(None, None)?;
                             self.refresh()?;
                         }
@@ -993,8 +992,9 @@ impl App {
             self.start(Timer::Second, Duration::from_secs(1));
             if first {
                 // Nobody would look for this, so the first call opens once.
+                let before = self.config.clone();
                 self.config.offered = true;
-                let _ = self.config.save();
+                self.save_config(&before);
                 return self.alert(Kind::Call);
             }
         }
@@ -1309,8 +1309,9 @@ impl App {
         &mut self, track: Option<media::Track>, players: Vec<media::Player>, favourite: Option<String>,
     ) -> Result<()> {
         if self.config.favourite != favourite {
+            let before = self.config.clone();
             self.config.favourite = favourite;
-            let _ = self.config.save();
+            self.save_config(&before);
         }
         let track = track.filter(|t| !t.title.is_empty());
         // Paused players stay reachable by hovering.

@@ -45,8 +45,8 @@ use std::sync::OnceLock;
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Event {
-    /// A complete settings file changed outside the app.
-    Config(String),
+    /// A complete settings file changed outside the app, with the save generation seen before reading it.
+    Config(String, u64),
     /// Song on show, every player, and the favourite's id.
     Media(Option<Box<media::Track>>, Vec<media::Player>, Option<String>),
     Levels([f32; levels::BANDS]),

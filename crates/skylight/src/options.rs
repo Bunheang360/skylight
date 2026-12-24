@@ -448,7 +448,7 @@ impl App {
         if let Some(id) = copied.filter(|id| *id != before.discord_app) {
             self.adopt(id);
             self.follow(&before)?;
-            let _ = self.config.save();
+            self.save_config(&before);
             self.follow_link()?;
         }
         if self.step == at {
@@ -705,7 +705,7 @@ impl App {
         self.follow(&before)?;
         // Leaves edits made in the file alone unless something changed here.
         if let_go || (save && self.config != before) {
-            let _ = self.config.save_changes(&before);
+            self.save_config(&before);
         }
         self.follow_link()?;
         if window {
@@ -764,6 +764,51 @@ impl App {
         Ok(())
     }
 
+    /// Applies `config` if it differs from the current one, returning whether
+    /// anything changed.
+    pub(super) fn sync_config(&mut self, config: Config) -> Result<bool> {
+        let before = self.config.clone();
+        if config == before {
+            return Ok(false);
+        }
+        self.config = config;
+        self.follow(&before)?;
+        self.shades = self.config.theme.shades();
+        self.state.wide = self.config.wide;
+        self.state.quiet = self.config.hide_when_idle && self.settings.is_none();
+        self.state.no_ai = !self.config.usage;
+        if self.config.numbers != before.numbers {
+            if let Some(view) = &mut self.views.ai {
+                view.numbers = self.config.numbers;
+            }
+        }
+        if !self.config.replies && before.replies {
+            if let Some(view) = &mut self.views.ai {
+                view.forget_replies();
+            }
+        }
+        if !self.config.calls && before.calls {
+            self.voice(None)?;
+            self.call(None)?;
+        }
+        if self.config.notify != before.notify {
+            self.notices.allow(self.config.notify.clone());
+        }
+        if self.config.shortcuts != before.shortcuts || self.config.keys != before.keys {
+            self.set_keys();
+        }
+        if self.config.logged != before.logged {
+            ai::follow(self.config.logged);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn save_config(&mut self, before: &Config) {
+        if let Ok(Some(merged)) = self.config.save_changes(before) {
+            let _ = self.sync_config(merged);
+        }
+    }
+
     /// Gives the island the look from the settings.
     pub(super) fn dress(&mut self) -> Result<()> {
         let theme = self.config.theme.clone();
@@ -808,6 +853,7 @@ impl App {
             Ok(picture) => picture,
             Err(trouble) => return self.fill_settings(Some(Page::Look), Some(trouble)),
         };
+        let before = self.config.clone();
         let theme = &mut self.config.theme;
         if let (Some(slot), Art::File(path)) = (picture.chosen, &picture.art) {
             if let Some(old) = theme.pictures[slot].replace(path.clone()).filter(|old| old != path) {
@@ -818,7 +864,7 @@ impl App {
                 theme.apply(PRESETS.iter().position(|p| p.back == Back::Picture).unwrap_or(0));
                 self.shades = theme.shades();
             }
-            let _ = self.config.save();
+            self.save_config(&before);
         }
         // The theme may be another one by now.
         if self.config.theme.art().as_ref() == Some(&picture.art) {

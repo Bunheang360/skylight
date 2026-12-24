@@ -1,10 +1,83 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
 use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
-use notify::{EventKind, RecursiveMode, Watcher};
-use std::{fs, path::{Path, PathBuf}, sync::{mpsc, Mutex, OnceLock}, thread};
+use notify::{event::{ModifyKind, RenameMode}, EventKind, RecursiveMode, Watcher};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicU64, Ordering}, mpsc::{self, RecvTimeoutError}, Arc, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
 
-static LAST_SAVE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+const SETTLE: Duration = Duration::from_millis(100);
+const MAX_SETTLE: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct SaveState {
+    generation: u64,
+    last_saved: Option<String>,
+}
+
+/// Coordinates in-process config writes and lets the watcher ignore Skylight's
+/// own saves without swallowing subsequent external edits.
+struct SaveTracker {
+    write_lock: Mutex<()>,
+    state: Mutex<SaveState>,
+    next_temp: AtomicU64,
+}
+
+impl SaveTracker {
+    fn new() -> Self {
+        Self {
+            write_lock: Mutex::new(()),
+            state: Mutex::new(SaveState::default()),
+            next_temp: AtomicU64::new(0),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, SaveState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn generation(&self) -> u64 {
+        self.state().generation
+    }
+
+    /// Marks `text` as the in-flight save and returns the previous marker so
+    /// a failed rename can roll it back.
+    fn begin_commit(&self, text: &str) -> Option<String> {
+        let mut state = self.state();
+        state.generation = state.generation.wrapping_add(1);
+        state.last_saved.replace(text.to_owned())
+    }
+
+    fn rollback(&self, previous: Option<String>) {
+        self.state().last_saved = previous;
+    }
+
+    /// Returns true if `text` matches Skylight's last completed save. When it
+    /// does not, clears `last_saved` only if no newer save started since
+    /// `seen_gen` was captured, so a later manual revert to the old text is
+    /// still observed without erasing a concurrent save's marker.
+    fn should_ignore(&self, seen_gen: u64, text: &str) -> bool {
+        let mut state = self.state();
+        if state.last_saved.as_deref() == Some(text) {
+            return true;
+        }
+        if state.generation == seen_gen {
+            state.last_saved = None;
+        }
+        false
+    }
+}
+
+fn save_tracker() -> &'static Arc<SaveTracker> {
+    static TRACKER: OnceLock<Arc<SaveTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Arc::new(SaveTracker::new()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -198,63 +271,71 @@ impl Config {
     /// notification receiver while the file is idle.
     pub fn watch() {
         let path = Self::path();
-        let Some(parent) = path.parent().map(Path::to_path_buf) else { return };
-        if fs::create_dir_all(&parent).is_err() { return; }
-        let target = path.clone();
-        thread::spawn(move || {
-            let (send, receive) = mpsc::channel();
-            let Ok(mut watcher) = notify::recommended_watcher(send) else { return };
-            if watcher.watch(&parent, RecursiveMode::NonRecursive).is_err() { return; }
-            // Keep the watcher alive for as long as this receiver is used.
-            let _watcher = watcher;
-            while let Ok(result) = receive.recv() {
-                let Ok(event) = result else { continue };
-                if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_))
-                    || !event.paths.iter().any(|p| p == &target) { continue; }
-                // Editors often write in several chunks. Wait for the burst
-                // of notifications to settle, without polling while idle.
-                while let Ok(Ok(next)) = receive.recv_timeout(std::time::Duration::from_millis(100)) {
-                    if !matches!(next.kind, EventKind::Create(_) | EventKind::Modify(_))
-                        || !next.paths.iter().any(|p| p == &target) { break; }
-                }
-                let Ok(text) = fs::read_to_string(&target) else { continue };
-                let last = LAST_SAVE.get_or_init(|| Mutex::new(None));
-                if last.lock().is_ok_and(|mut own| take_save_marker(&mut own, &text)) {
-                    continue;
-                }
-                crate::sources::post(crate::sources::Event::Config(text));
-            }
+        let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else { return };
+        if fs::create_dir_all(parent).is_err() { return; }
+        let tracker = Arc::clone(save_tracker());
+        let _ = spawn_watcher(path, tracker, |text, seen_gen| {
+            crate::sources::post(crate::sources::Event::Config(text, seen_gen));
         });
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::path();
-        fs::create_dir_all(path.parent().unwrap())?;
-        Self::write(&path, &self.text())
+    pub fn save_generation() -> u64 {
+        save_tracker().generation()
+    }
+
+    pub fn is_own_save(seen_gen: u64, text: &str) -> bool {
+        save_tracker().should_ignore(seen_gen, text)
     }
 
     /// Saves only the settings changed since `before`, keeping any external
-    /// edits that arrived before the watcher event was handled.
-    pub fn save_changes(&self, before: &Self) -> std::io::Result<()> {
-        let path = Self::path();
-        fs::create_dir_all(path.parent().unwrap())?;
-        let before_text = before.text();
-        let own_text = self.text();
-        let text = match fs::read_to_string(&path) {
-            Ok(latest) => merge_changes(&before_text, &own_text, &latest).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file is malformed")
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => own_text,
-            Err(error) => return Err(error),
-        };
-        Self::write(&path, &text)
+    /// edits that arrived before the watcher event was handled. Returns the
+    /// merged config when disk contained external edits not yet in `before`.
+    pub fn save_changes(&self, before: &Self) -> std::io::Result<Option<Self>> {
+        self.save_changes_at(before, &Self::path(), save_tracker())
     }
 
-    fn write(path: &Path, text: &str) -> std::io::Result<()> {
-        let temporary = path.with_extension(format!("txt.{}.tmp", std::process::id()));
-        fs::write(&temporary, text)?;
-        *LAST_SAVE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(text.to_owned());
-        fs::rename(&temporary, path)?;
+    fn save_changes_at(
+        &self, before: &Self, path: &Path, tracker: &SaveTracker,
+    ) -> std::io::Result<Option<Self>> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let _guard = tracker.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let before_text = before.text();
+        let own_text = self.text();
+        let (text, merged_external) = match fs::read_to_string(path) {
+            Ok(latest) => {
+                let merged = merge_changes(&before_text, &own_text, &latest).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file is malformed")
+                })?;
+                let had_external = Config::update(&latest, before).is_some_and(|disk| disk != *before);
+                (merged, had_external)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (own_text, false),
+            Err(error) => return Err(error),
+        };
+        Self::write_with_tracker(path, &text, tracker)?;
+        Ok(if merged_external { Self::update(&text, self) } else { None })
+    }
+
+    fn write_with_tracker(path: &Path, text: &str, tracker: &SaveTracker) -> std::io::Result<()> {
+        let seq = tracker.next_temp.fetch_add(1, Ordering::Relaxed);
+        let temporary = temp_path(path, seq);
+        let wrote = (|| -> std::io::Result<()> {
+            let mut file = fs::File::create(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })();
+        if let Err(error) = wrote {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        let previous = tracker.begin_commit(text);
+        if let Err(error) = fs::rename(&temporary, path) {
+            tracker.rollback(previous);
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -262,14 +343,17 @@ impl Config {
     /// newer keys, so those retain their current values. A malformed line
     /// rejects the whole update instead of applying a partial prefix.
     pub fn update(text: &str, current: &Self) -> Option<Self> {
-        if text.lines().any(|line| {
-            let line = line.trim();
-            !line.is_empty() && !line.starts_with('#') && !line.contains('=')
-        }) || !text.lines().any(|line| line.contains('='))
-            || text.lines().filter(|line| !line.trim_start().starts_with('#')).any(|line| {
-                let Some((key, value)) = line.split_once('=') else { return true };
-                !valid_value(key.trim(), value.trim())
-            }) { return None; }
+        let text = strip_bom(text);
+        let mut has_setting = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+            let (key, value) = trimmed.split_once('=')?;
+            let key = key.trim();
+            if key.is_empty() || !valid_value(key, value.trim()) { return None; }
+            has_setting = true;
+        }
+        if !has_setting { return None; }
         Some(Self::parse_over(text, current.clone()))
     }
 
@@ -278,7 +362,7 @@ impl Config {
     }
 
     fn parse_over(text: &str, mut c: Self) -> Self {
-        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        for line in strip_bom(text).lines().filter(|l| !l.trim_start().starts_with('#')) {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
             let on = matches!(value, "yes" | "true" | "on" | "1");
@@ -369,7 +453,7 @@ impl Config {
                 other => match slot(other) {
                     Some((i, "")) => c.theme.pictures[i] = (!value.is_empty()).then(|| value.into()),
                     Some((i, "_place")) => {
-                        let all: Vec<u32> = value.split(' ').filter_map(|v| v.parse().ok()).collect();
+                        let all: Vec<u32> = value.split_whitespace().filter_map(|v| v.parse().ok()).collect();
                         if let [zoom, across, down] = all[..] {
                             c.theme.spots[i] = Spot { zoom, across, down };
                         }
@@ -535,21 +619,125 @@ impl Config {
     }
 }
 
+fn strip_bom(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
+fn temp_path(path: &Path, seq: u64) -> PathBuf {
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("settings.txt");
+    path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()))
+}
+
+fn path_eq(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn is_relevant_event(
+    event: &notify::Event, raw_parent: &Path, canon_parent: &Path, target_name: &OsStr,
+) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
+    let matches_target = |p: &Path| {
+        let name_ok = p.file_name().is_some_and(|n| {
+            #[cfg(windows)]
+            {
+                n.to_string_lossy().eq_ignore_ascii_case(&target_name.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                n == target_name
+            }
+        });
+        let parent_ok = p.parent().is_some_and(|par| path_eq(par, raw_parent) || path_eq(par, canon_parent));
+        name_ok && parent_ok
+    };
+    match event.kind {
+        EventKind::Create(_) => event.paths.iter().any(|p| matches_target(p)),
+        // Ignore the old side of a rename away (e.g. rotating to a backup).
+        EventKind::Modify(ModifyKind::Name(RenameMode::From)) => false,
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+            event.paths.last().is_some_and(|p| matches_target(p))
+        }
+        EventKind::Modify(_) => event.paths.iter().any(|p| matches_target(p)),
+        EventKind::Any => event.paths.is_empty() || event.paths.iter().any(|p| matches_target(p)),
+        EventKind::Access(_) | EventKind::Remove(_) | EventKind::Other => false,
+    }
+}
+
+/// Starts watching `path`'s parent directory on a dedicated thread and invokes
+/// `on_change(text, seen_gen)` after a settled external update. Dropping the
+/// returned watcher stops the OS watch and causes the thread to exit.
+fn spawn_watcher(
+    path: PathBuf,
+    tracker: Arc<SaveTracker>,
+    mut on_change: impl FnMut(String, u64) + Send + 'static,
+) -> Option<notify::RecommendedWatcher> {
+    let raw_parent = path.parent()?.to_path_buf();
+    let canon_parent = fs::canonicalize(&raw_parent).unwrap_or_else(|_| raw_parent.clone());
+    let target_name = path.file_name()?.to_os_string();
+    let (send, receive) = mpsc::channel();
+    let mut watcher = notify::recommended_watcher(send).ok()?;
+    watcher.watch(&canon_parent, RecursiveMode::NonRecursive).ok()?;
+    thread::spawn(move || {
+        watch_loop(receive, &path, &raw_parent, &canon_parent, &target_name, &tracker, SETTLE, MAX_SETTLE, &mut on_change);
+    });
+    Some(watcher)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn watch_loop(
+    receive: mpsc::Receiver<notify::Result<notify::Event>>,
+    target: &Path,
+    raw_parent: &Path,
+    canon_parent: &Path,
+    target_name: &OsStr,
+    tracker: &SaveTracker,
+    settle: Duration,
+    max_settle: Duration,
+    on_change: &mut impl FnMut(String, u64),
+) {
+    while let Ok(result) = receive.recv() {
+        let Ok(event) = result else { continue };
+        if !is_relevant_event(&event, raw_parent, canon_parent, target_name) { continue; }
+        // Editors often write in several chunks. Wait for relevant events to
+        // settle, without letting unrelated directory noise break early or
+        // starve the reload, and without polling while idle.
+        let max_deadline = Instant::now() + max_settle;
+        let mut deadline = (Instant::now() + settle).min(max_deadline);
+        loop {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() { break; }
+            match receive.recv_timeout(wait) {
+                Ok(Ok(next)) if is_relevant_event(&next, raw_parent, canon_parent, target_name) => {
+                    deadline = (Instant::now() + settle).min(max_deadline);
+                }
+                Ok(Ok(_)) | Ok(Err(_)) => continue,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        let seen_gen = tracker.generation();
+        let Ok(text) = fs::read_to_string(target) else { continue };
+        if tracker.should_ignore(seen_gen, &text) { continue; }
+        on_change(text, seen_gen);
+    }
+}
+
 fn values(text: &str) -> std::collections::HashMap<&str, &str> {
-    text.lines().filter_map(|line| {
-        if line.trim_start().starts_with('#') { return None; }
+    strip_bom(text).lines().filter_map(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') { return None; }
         let (key, value) = line.split_once('=')?;
         Some((key.trim(), value.trim()))
     }).collect()
-}
-
-fn take_save_marker(own: &mut Option<String>, text: &str) -> bool {
-    if own.as_deref() == Some(text) {
-        *own = None;
-        true
-    } else {
-        false
-    }
 }
 
 fn valid_value(key: &str, value: &str) -> bool {
@@ -582,14 +770,27 @@ fn valid_value(key: &str, value: &str) -> bool {
 
 fn merge_changes(before: &str, own: &str, latest: &str) -> Option<String> {
     Config::update(latest, &Config::parse(before))?;
-    let mut lines = latest.lines().map(str::to_owned).collect::<Vec<_>>();
+    let mut lines = strip_bom(latest).lines().map(str::to_owned).collect::<Vec<_>>();
     let old = values(before);
-    for line in own.lines().filter(|line| !line.trim_start().starts_with('#')) {
+    for line in strip_bom(own).lines().filter(|line| {
+        let trimmed = line.trim_start();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    }) {
         let Some((key, value)) = line.split_once('=') else { continue };
         let key = key.trim();
         if old.get(key).is_some_and(|old| *old == value.trim()) { continue; }
-        if let Some(existing) = lines.iter_mut().find(|candidate| candidate.split_once('=').is_some_and(|(k, _)| k.trim() == key)) {
-            *existing = line.to_owned();
+        let matches: Vec<usize> = lines.iter().enumerate().filter_map(|(i, candidate)| {
+            let trimmed = candidate.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') { return None; }
+            candidate.split_once('=').is_some_and(|(k, _)| k.trim() == key).then_some(i)
+        }).collect();
+        if let Some(&last) = matches.last() {
+            lines[last] = line.to_owned();
+            // Remove earlier duplicates for this changed key so parse_over's
+            // last-wins rule always reflects the new value cleanly.
+            for &earlier in matches[..matches.len() - 1].iter().rev() {
+                lines.remove(earlier);
+            }
         } else {
             lines.push(line.to_owned());
         }
@@ -733,11 +934,254 @@ mod tests {
     }
 
     #[test]
-    fn own_save_text_is_recorded_for_the_watcher_to_ignore() {
-        let saved = Config::default().text();
-        let mut own = Some(saved.clone());
-        assert!(take_save_marker(&mut own, &saved));
-        assert!(own.is_none());
-        assert!(!take_save_marker(&mut own, &saved));
+    fn own_save_tracker_handles_rapid_saves_delayed_events_and_reverts() {
+        let tracker = SaveTracker::new();
+        let a = "wide = yes\n";
+        let b = "wide = no\n";
+        let c = "notch = yes\n";
+        let d = "notch = yes\nwide = no\n";
+
+        // Rapid saves A then B: delayed/duplicate OS events for B stay ignored.
+        tracker.begin_commit(a);
+        tracker.begin_commit(b);
+        let gen_b = tracker.generation();
+        assert!(tracker.should_ignore(gen_b, b));
+        assert!(tracker.should_ignore(gen_b, b));
+
+        // External edit C is delivered and clears B's marker so reverting to B is noticed.
+        assert!(!tracker.should_ignore(gen_b, c));
+        assert!(!tracker.should_ignore(gen_b, b));
+
+        // Concurrent save D starting after seen_gen keeps D's marker intact.
+        tracker.begin_commit(b);
+        let seen_gen = tracker.generation();
+        tracker.begin_commit(d);
+        assert!(!tracker.should_ignore(seen_gen, c));
+        assert!(tracker.should_ignore(tracker.generation(), d));
+    }
+
+    #[test]
+    fn update_handles_blank_lines_bom_crlf_tabs_and_rejects_empty_keys() {
+        let current = Config::default();
+        let text = "\u{feff}# header = ignored\r\n\r\nwide = no\r\n\r\ntheme_picture_place = 120\t25\t75\r\nfuture_key = 42\r\n\r\n";
+        let updated = Config::update(text, &current).unwrap();
+        assert!(!updated.wide);
+        assert_eq!(updated.theme.spots[0], Spot { zoom: 120, across: 25, down: 75 });
+        assert!(Config::update("# only = a comment\n\n", &current).is_none());
+        assert!(Config::update("= value\n", &current).is_none());
+        assert!(Config::update("   = value\n", &current).is_none());
+        assert!(Config::update("wide = no\n\n= oops\n", &current).is_none());
+    }
+
+    #[test]
+    fn merge_changes_updates_duplicate_keys_and_preserves_unknown_keys_and_comments() {
+        let before = Config::default();
+        let changed = Config { wide: false, ..before.clone() };
+        let latest = "\u{feff}# my note\n\nwide = no\nwide = yes\ntheme_snow = yes\nfuture_key = keep\n";
+        let merged = merge_changes(&before.text(), &changed.text(), latest).unwrap();
+        assert!(!Config::parse(&merged).wide);
+        assert!(Config::parse(&merged).theme.snow);
+        assert!(merged.contains("# my note"));
+        assert!(merged.contains("future_key = keep"));
+        assert_eq!(merged.matches("wide =").count(), 1);
+    }
+
+    #[test]
+    fn event_filter_handles_rename_directions_rescan_and_nested_paths() {
+        let dir = Path::new("/tmp/skylight-filter");
+        let target = dir.join("settings.txt");
+        let name = OsStr::new("settings.txt");
+        let ev = |kind, paths: Vec<PathBuf>| notify::Event { kind, paths, attrs: Default::default() };
+
+        assert!(is_relevant_event(&ev(EventKind::Create(notify::event::CreateKind::File), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content)), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::To)), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::Any)), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::Both)), vec![dir.join("tmp"), target.clone()]), dir, dir, name));
+
+        // Renaming settings.txt away to backup must not trigger a reload.
+        assert!(!is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::From)), vec![target.clone()]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::Both)), vec![target.clone(), dir.join("settings.txt.bak")]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Access(notify::event::AccessKind::Any), vec![target.clone()]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Remove(notify::event::RemoveKind::File), vec![target.clone()]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Modify(ModifyKind::Any), vec![dir.join("backgrounds").join("settings.txt")]), dir, dir, name));
+
+        // Rescan events (e.g. inotify queue overflow) always trigger a safe re-read.
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert!(is_relevant_event(&rescan, dir, dir, name));
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "skylight-cfg-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_and_rolls_back_on_failure() {
+        let dir = temp_dir("atomic");
+        let target = dir.join("settings.txt");
+        let tracker = SaveTracker::new();
+
+        Config::write_with_tracker(&target, "wide = yes\n", &tracker).unwrap();
+        Config::write_with_tracker(&target, "wide = no\n", &tracker).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "wide = no\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Replacing a directory with a file fails; temp file must be cleaned up and marker rolled back.
+        let blocked = dir.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(Config::write_with_tracker(&blocked, "notch = yes\n", &tracker).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(tracker.state().last_saved.as_deref(), Some("wide = no\n"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_changes_merges_external_edits_and_returns_updated_config() {
+        let dir = temp_dir("merge");
+        let target = dir.join("settings.txt");
+        let tracker = SaveTracker::new();
+        let before = Config::default();
+        fs::write(&target, before.text().replace("theme_snow = no", "theme_snow = yes")).unwrap();
+
+        let own = Config { wide: false, ..before.clone() };
+        let merged = own.save_changes_at(&before, &target, &tracker).unwrap().unwrap();
+        assert!(merged.theme.snow);
+        assert!(!merged.wide);
+
+        let disk = Config::parse(&fs::read_to_string(&target).unwrap());
+        assert!(disk.theme.snow);
+        assert!(!disk.wide);
+
+        // No leftover temp files.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_saves_stay_valid_without_temp_leaks() {
+        let dir = temp_dir("concurrent");
+        let target = dir.join("settings.txt");
+        let tracker = Arc::new(SaveTracker::new());
+        let base = Config::default();
+        fs::write(&target, base.text()).unwrap();
+
+        let t1 = {
+            let (target, tracker, base) = (target.clone(), Arc::clone(&tracker), base.clone());
+            thread::spawn(move || {
+                for i in 0..15 {
+                    let next = Config { notch: i % 2 == 0, ..base.clone() };
+                    next.save_changes_at(&base, &target, &tracker).unwrap();
+                }
+            })
+        };
+        let t2 = {
+            let (target, tracker, base) = (target.clone(), Arc::clone(&tracker), base.clone());
+            thread::spawn(move || {
+                for i in 0..15 {
+                    let next = Config { wide: i % 2 == 1, ..base.clone() };
+                    next.save_changes_at(&base, &target, &tracker).unwrap();
+                }
+            })
+        };
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_text = fs::read_to_string(&target).unwrap();
+        assert!(Config::update(&final_text, &base).is_some());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settle_loop_ignores_unrelated_noise_without_breaking_or_starving() {
+        let dir = temp_dir("settle");
+        let target = dir.join("settings.txt");
+        fs::write(&target, "wide = no\n").unwrap();
+        let tracker = Arc::new(SaveTracker::new());
+        let (send, receive) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let target_clone = target.clone();
+        let dir_clone = dir.clone();
+        let tracker_clone = Arc::clone(&tracker);
+        let handle = thread::spawn(move || {
+            let mut emit = |text: String, seen_gen: u64| {
+                let _ = done_tx.send((text, seen_gen));
+            };
+            watch_loop(
+                receive,
+                &target_clone,
+                &dir_clone,
+                &dir_clone,
+                OsStr::new("settings.txt"),
+                &tracker_clone,
+                Duration::from_millis(60),
+                Duration::from_millis(120),
+                &mut emit,
+            );
+        });
+
+        send.send(Ok(notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(target.clone()))).unwrap();
+        // Send unrelated noise and a watcher error while settling; the loop must
+        // neither emit early before the settle window nor hang past max_settle.
+        let noise = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(dir.join("usage.json"));
+        send.send(Ok(noise.clone())).unwrap();
+        send.send(Err(notify::Error::generic("transient"))).unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_millis(20)).is_err());
+
+        let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(text, "wide = no\n");
+
+        drop(send);
+        handle.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn watcher_reports_external_edits_and_skips_own_rapid_saves() {
+        let dir = temp_dir("watch");
+        let target = dir.join("settings.txt");
+        let tracker = Arc::new(SaveTracker::new());
+        let base = Config::default();
+        fs::write(&target, base.text()).unwrap();
+
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let _watcher = spawn_watcher(target.clone(), Arc::clone(&tracker), move |text, _| {
+            let _ = seen_tx.send(text);
+        }).unwrap();
+
+        // Rapid app saves must be suppressed.
+        let first = Config { notch: true, ..base.clone() };
+        let second = Config { wide: false, ..first.clone() };
+        first.save_changes_at(&base, &target, &tracker).unwrap();
+        second.save_changes_at(&first, &target, &tracker).unwrap();
+
+        // An external atomic replace immediately after must still be delivered,
+        // and must be the first event observed.
+        let external_tmp = dir.join("editor.tmp");
+        let external_text = second.text().replace("theme_snow = no", "theme_snow = yes");
+        fs::write(&external_tmp, &external_text).unwrap();
+        fs::rename(&external_tmp, &target).unwrap();
+
+        let received = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let parsed = Config::update(&received, &second).unwrap();
+        assert!(parsed.theme.snow);
+        assert!(parsed.notch);
+        assert!(!parsed.wide);
+
+        // An external in-place edit must also be delivered.
+        fs::write(&target, external_text.replace("theme_snow = yes", "theme_snow = no")).unwrap();
+        let received2 = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!Config::update(&received2, &parsed).unwrap().theme.snow);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
