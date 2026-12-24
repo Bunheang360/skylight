@@ -22,7 +22,7 @@ use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::voice::Voice;
-use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL};
+use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
 use crate::{connect, launch};
 use std::cell::RefCell;
@@ -303,7 +303,7 @@ fn split_bar((_, second): (f32, f32), (one, other): (f32, f32), camera: f32) -> 
     (edge - one, edge + camera + other - second, (other - one) / 2.0)
 }
 
-/// The card a split bar opens into.
+/// The card a split bar opens into, or one with the lyrics beside the player.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Opened {
     /// Left edge and width on the canvas.
@@ -311,7 +311,8 @@ struct Opened {
     width: f32,
     /// Music on the left of the camera and the AI tools on the right.
     pair: bool,
-    /// The full lyrics are open and take the AI tools' side.
+    /// The full lyrics are open beside the player. On a card with both, they
+    /// take the AI tools' side.
     sung: bool,
 }
 
@@ -327,6 +328,11 @@ fn opened((left, right): (f32, f32), both: bool) -> Opened {
     // One card alone opens under its own side of the bar.
     let width = (left + right).max(EXPANDED_WIDTH);
     Opened { from: middle + (right - left - width) / 2.0, width, pair: false, sung: false }
+}
+
+/// The card with the player on the left and the lyrics on the right.
+fn song() -> Opened {
+    Opened { from: left(SONG_WIDTH), width: SONG_WIDTH, pair: false, sung: true }
 }
 
 fn cover(old: Area, new: Area) -> Area {
@@ -448,20 +454,24 @@ impl App {
     fn lay_out(&mut self, view: View) -> Result<Option<Opened>> {
         let View::Expanded(kind) = view else { return Ok(None) };
         let camera = self.camera.filter(|_| self.split() && matches!(kind, Kind::Music | Kind::Ai));
+        let beside = self.config.lyrics_beside && !self.split();
+        let sings = kind == Kind::Music && self.views.music.as_ref().is_some_and(Music::sings);
         let card = camera.map(|c| {
             let reach = self.reach(c.width);
             let both = self.state.sides() == (true, true);
             // A question or a piece of news has both sides to itself.
             let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
             Opened { pair: self.state.paired, sung, ..opened(reach, both) }
-        });
+        }).or((beside && sings).then(song));
         let column = |from, width| Column { from, width };
+        let half = SONG_WIDTH / 2.0;
         let at = match card {
             Some(o) if o.pair => {
                 let middle = CANVAS.0 / 2.0;
                 let right = column(middle, o.from + o.width - middle);
                 [(Kind::Music, Some(column(o.from, middle - o.from))), (Kind::Ai, Some(right))]
             }
+            Some(o) if o.sung => [(kind, Some(column(o.from, half))), (kind, None)],
             _ => {
                 let one = card.map_or(Column::card(), |o| column(o.from, o.width));
                 [(kind, Some(one)), (kind, None)]
@@ -473,7 +483,9 @@ impl App {
             }
         }
         if let Some(music) = &mut self.views.music {
-            music.set_beside(&self.ui, at[1].1.filter(|_| card.is_some_and(|o| o.pair)))?;
+            // It knows its place before the lyrics open.
+            let words = beside.then(|| column(CANVAS.0 / 2.0, half));
+            music.set_beside(&self.ui, at[1].1.filter(|_| card.is_some_and(|o| o.pair)).or(words))?;
         }
         Ok(card)
     }
@@ -523,7 +535,10 @@ impl App {
                 let (music, ai) = self.parts(view);
                 if music + ai > 0.0 { (music + ai, PILL) } else { IDLE }
             }
-            View::Expanded(kind) => self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded)),
+            View::Expanded(kind) => {
+                let (w, h) = self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded));
+                (self.opened.filter(|o| o.sung && !o.pair).map_or(w, |o| o.width), h)
+            }
         }
     }
 
@@ -609,8 +624,8 @@ impl App {
             self.windows.place()?;
         }
 
-        let pair = card.is_some_and(|o| o.pair);
-        if pair {
+        let halves = card.is_some_and(|o| o.pair || o.sung);
+        if halves {
             let tall = (size.1 - below - SEAM_GAP * 2.0).max(1.0);
             if tall != self.ruled {
                 self.ruled = tall;
@@ -619,7 +634,7 @@ impl App {
                 self.seam.redraw(&self.ui, |c| c.line((0.5, 0.0), (0.5, tall), 1.0, &c.white(0.12)?))?;
             }
         }
-        self.seam.show(&self.ui, pair)?;
+        self.seam.show(&self.ui, halves)?;
 
         let open = matches!(view, View::Expanded(_));
         // Split and closed, everything is in the row of the camera. Else it is
@@ -1828,6 +1843,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_lyrics_beside_the_player_fit_the_canvas() {
+        let card = song();
+        assert_eq!(card.from + card.width / 2.0, CANVAS.0 / 2.0);
+        // With the gear beside it, and room for a spring that overshoots.
+        assert!(card.from >= 0.0 && card.from + card.width + GAP + PILL + 8.0 <= CANVAS.0);
+    }
 
     #[test]
     fn shrinking_never_drops_the_pointer() {

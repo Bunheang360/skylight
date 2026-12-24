@@ -104,6 +104,8 @@ pub enum Pick {
     Tree,
     Idle,
     Lyrics,
+    /// The full lyrics beside the player, or over it.
+    LyricsBeside,
     /// Show or leave out this AI tool.
     Tool(usize),
     /// Ask here before each command of the third tool.

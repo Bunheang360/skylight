@@ -20,7 +20,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
-use windows::UI::Composition::ContainerVisual;
+use windows::UI::Composition::{ContainerVisual, Visual};
 
 const PAD: f32 = 22.0;
 const COVER: f32 = 60.0;
@@ -86,6 +86,11 @@ fn output_x(w: f32) -> f32 {
 
 fn quote_x(w: f32) -> f32 {
     w - PAD - BARS.0 - 28.0
+}
+
+/// How many player icons fit beside the button for the sound list.
+fn face_room(w: f32) -> usize {
+    (((output_x(w) - 28.0 - MIX_W - PAD) / FACE_STEP) as usize).min(MAX_FACES)
 }
 
 // Sound list columns. The volume gets shorter in a narrow card, to leave the
@@ -212,6 +217,8 @@ pub struct Music {
     col: Column,
     /// The other side of a card with two, where the full lyrics go.
     beside: Option<Column>,
+    /// Where the lines were last put, and their width.
+    placed: Option<((f32, f32), f32)>,
 }
 
 /// What the row of players shows of them.
@@ -263,6 +270,7 @@ impl Music {
             grab: None,
             col: Column::card(),
             beside: None,
+            placed: None,
         };
         let put = main.content.Children()?;
         for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.list, &me.strip] {
@@ -286,8 +294,14 @@ impl Music {
         Ok(me)
     }
 
-    /// Puts all that has a set place in the open view into its column.
+    /// Puts all that has a set place in the open view into its column. It glides
+    /// there if the view is open already.
     fn lay(&mut self, ui: &Ui) -> Result<()> {
+        let open = self.form == Form::Expanded;
+        let put = |v: Visual, x: f32, y: f32| {
+            let to = ui.v3((x, y));
+            if open { ui.spring_v3(&v, "Offset", to) } else { v.SetOffset(to) }
+        };
         let Column { from: x, width: w } = self.col;
         self.header.resize(ui, header_size(w))?;
         self.time.resize(ui, (w - PAD * 2.0, 18.0))?;
@@ -304,7 +318,11 @@ impl Music {
             Some(b) => ((b.from + PAD, ASIDE_Y), b.width - PAD * 2.0),
             None => ((x + PAD, SHEET_Y), w - PAD * 2.0),
         };
-        self.sheet.place(ui, at, wide)?;
+        // Placing them drops the lines, which may still be fading out.
+        if self.placed != Some((at, wide)) {
+            self.placed = Some((at, wide));
+            self.sheet.place(ui, at, wide)?;
+        }
         for (layer, at) in [
             (&self.header, (HEADER_X, HEADER_Y)),
             (&self.time, (PAD, TIME_Y - 9.0)),
@@ -314,20 +332,20 @@ impl Music {
             (&self.list, (0.0, LIST_Y)),
             (&self.strip, (0.0, STRIP_Y - STRIP_H / 2.0)),
         ] {
-            layer.visual.SetOffset(ui.v3((x + at.0, at.1)))?;
+            put(layer.visual.cast()?, x + at.0, at.1)?;
         }
         for (root, middle, side) in [
             (&self.back.root, w / 2.0 - STEP, 32.0),
             (&self.toggle.root, w / 2.0, 48.0),
             (&self.next.root, w / 2.0 + STEP, 32.0),
         ] {
-            root.SetOffset(ui.v3((x + middle - side / 2.0, CONTROLS_Y - side / 2.0)))?;
+            put(root.cast()?, x + middle - side / 2.0, CONTROLS_Y - side / 2.0)?;
         }
-        self.seek.root.SetOffset(ui.v3((x + SEEK_X, TIME_Y - 3.0)))?;
-        self.loud.root.SetOffset(ui.v3((x + LOUD_X, VOLUME_Y - 3.0)))?;
+        put(self.seek.root.cast()?, x + SEEK_X, TIME_Y - 3.0)?;
+        put(self.loud.root.cast()?, x + LOUD_X, VOLUME_Y - 3.0)?;
         for (i, level) in self.levels.iter().enumerate() {
             let y = LIST_Y + (i as f32 + 0.5) * SOUND_ROW - level_size(w).1 / 2.0;
-            level.root.SetOffset(ui.v3((x + level_x(w), y)))?;
+            put(level.root.cast()?, x + level_x(w), y)?;
         }
         self.loud_icons.redraw(ui, |c| {
             icon(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, 0.65)?;
@@ -677,7 +695,8 @@ impl Music {
     fn draw_strip(&self, ui: &Ui) -> Result<()> {
         self.strip.redraw(ui, |c| {
             let y = STRIP_H / 2.0;
-            for (i, p) in self.players.iter().take(MAX_FACES).enumerate() {
+            let room = face_room(self.col.width);
+            for (i, p) in self.players.iter().take(room).enumerate() {
                 let at = (PAD + FACE / 2.0 + i as f32 * FACE_STEP, y);
                 face(ui, c, p.icon.as_deref(), at, if p.shown { 1.0 } else { 0.45 })?;
                 if p.shown && self.players.len() > 1 {
@@ -694,7 +713,7 @@ impl Music {
             }
             // Which app the song comes from, by name.
             if let Some(p) = self.players.iter().find(|p| p.shown) {
-                let x = PAD + self.players.len().min(MAX_FACES) as f32 * FACE_STEP - (FACE_STEP - FACE) + 9.0;
+                let x = PAD + self.players.len().min(room) as f32 * FACE_STEP - (FACE_STEP - FACE) + 9.0;
                 let area = (x, y - 10.0, (end - x).max(0.0), 20.0);
                 c.text.draw(c.dc, &p.name, style(12.5, 550.0, Align::Left), area, &c.white(0.55)?)?;
             }
@@ -932,8 +951,9 @@ impl Activity for Music {
         match self.page {
             Page::Outputs => self.draw_list(ui),
             Page::Sounds => self.draw_sounds(ui),
-            Page::Lyrics => self.unroll(ui),
-            Page::Controls => Ok(()),
+            // Beside the player, the lines have a place of their own.
+            Page::Lyrics if self.sheet.is_empty() => self.unroll(ui),
+            Page::Lyrics | Page::Controls => Ok(()),
         }
     }
 
@@ -1047,7 +1067,7 @@ impl Activity for Music {
             self.turn(ui, Page::Sounds)?;
         } else if (y - STRIP_Y).abs() <= 18.0 {
             let at = ((x - PAD + (FACE_STEP - FACE) / 2.0) / FACE_STEP).floor();
-            let player = (at >= 0.0).then(|| self.players.iter().take(MAX_FACES).nth(at as usize)).flatten();
+            let player = (at >= 0.0).then(|| self.players.iter().take(face_room(w)).nth(at as usize)).flatten();
             let Some(player) = player else { return Ok(true) };
             self.touch(ui, PAD + FACE / 2.0 + at * FACE_STEP, STRIP_Y, 19.0)?;
             self.command(Command::Show(player.id.clone()));
@@ -1113,6 +1133,15 @@ mod tests {
         assert!(faces(&now) != faces(&[player(one.clone(), "Song", false)]));
         assert!(faces(&now) != faces(&[player(icon(), "Song", true)]));
         assert!(faces(&now) != faces(&[]));
+    }
+
+    #[test]
+    fn a_narrow_player_shows_fewer_icons() {
+        assert_eq!(face_room(W), MAX_FACES);
+        for w in [310.0, super::super::SONG_WIDTH / 2.0, W] {
+            let end = PAD + face_room(w) as f32 * FACE_STEP - (FACE_STEP - FACE);
+            assert!(face_room(w) > 2 && end < output_x(w) - 20.0 - MIX_W, "{w}");
+        }
     }
 
     #[test]

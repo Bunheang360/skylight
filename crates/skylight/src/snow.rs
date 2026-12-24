@@ -7,7 +7,7 @@
 //! compositor. In a closed island nothing moves, so nothing has to be drawn.
 
 use crate::ui::{ms, Canvas, Ui};
-use crate::views::EXPANDED_WIDTH;
+use crate::views::SONG_WIDTH;
 use std::f32::consts::{FRAC_PI_3, PI, TAU};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
@@ -24,7 +24,8 @@ const DOT: f32 = 6.0;
 const STAR: f32 = 13.0;
 /// Room beside the island for a spring that overshoots, and for the pile to slide.
 const SPARE: f32 = 24.0;
-const WIDE: f32 = EXPANDED_WIDTH + SPARE * 2.0;
+/// As wide as the widest card.
+const WIDE: f32 = SONG_WIDTH + SPARE * 2.0;
 /// Height of the drawn pile.
 const DEEP: f32 = 14.0;
 /// How much lower it lies in a closed island, whose text is further down.
@@ -39,9 +40,11 @@ const WHITE: (f32, f32, f32) = (0.95, 0.97, 1.0);
 /// The pile: middle, radius and height of its hills. It is highest in the
 /// middle, as the lowest text is at the sides.
 const LAYER: f32 = 2.0;
-const HILLS: [(f32, f32, f32); 9] = [
-    (14.0, 90.0, 9.0), (78.0, 140.0, 6.0), (140.0, 110.0, 7.5), (198.0, 170.0, 10.0), (262.0, 200.0, 12.0),
-    (326.0, 150.0, 9.5), (384.0, 100.0, 7.5), (440.0, 150.0, 6.0), (496.0, 90.0, 9.5),
+const HILLS: [(f32, f32, f32); 13] = [
+    (10.0, 110.0, 8.0), (72.0, 130.0, 6.5),
+    (134.0, 90.0, 9.0), (198.0, 140.0, 6.0), (260.0, 110.0, 7.5), (318.0, 170.0, 10.0), (382.0, 200.0, 12.0),
+    (446.0, 150.0, 9.5), (504.0, 100.0, 7.5), (560.0, 150.0, 6.0), (616.0, 90.0, 9.5),
+    (678.0, 130.0, 6.5), (738.0, 110.0, 8.0),
 ];
 /// Looks along the way of a flake, closer together at the start, where it is
 /// quick.
@@ -497,7 +500,7 @@ fn corner(ui: &Ui, f: &Flake, at: (f32, f32)) -> Vector3 {
 mod tests {
     use super::*;
 
-    const SIZES: [(f32, f32); 3] = [(460.0, 250.0), (460.0, 480.0), (300.0, 120.0)];
+    const SIZES: [(f32, f32); 4] = [(460.0, 250.0), (460.0, 480.0), (300.0, 120.0), (SONG_WIDTH, 308.0)];
 
     #[test]
     fn a_shake_throws_it_up_and_all_of_it_lands() {
@@ -551,7 +554,7 @@ mod tests {
     #[test]
     fn the_pile_stays_below_the_text() {
         // Labels are at the sides of an open island, up to a quarter of it.
-        for x in (0..=230).map(|x| x as f32) {
+        for x in (0..=SONG_WIDTH as i32 / 2).map(|x| x as f32) {
             let high = pile(x).max(pile(-x));
             assert!(high < DEEP && high >= LAYER && (x < 125.0 || high < 10.0), "{x}: {high}");
         }

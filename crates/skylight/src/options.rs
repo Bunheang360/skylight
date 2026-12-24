@@ -85,10 +85,18 @@ impl App {
     fn rows(&self, page: Page, trouble: Option<String>) -> Vec<Row> {
         let c = &self.config;
         match page {
-            Page::Music => vec![
-                switch("Synced lyrics", c.lyrics, Pick::Lyrics).note("Sends title and artist to a lyrics service".into()),
-                switch("Pause during focus breaks", c.quiet_break, Pick::Hush),
-            ],
+            Page::Music => {
+                let mut rows = vec![
+                    switch("Synced lyrics", c.lyrics, Pick::Lyrics).note("Sends title and artist to a lyrics service".into()),
+                ];
+                // A split card has its own place for them.
+                if c.lyrics && !self.split() {
+                    let row = switch("Lyrics beside the player", c.lyrics_beside, Pick::LyricsBeside);
+                    rows.push(row.note("Off, the full lyrics open over it".into()));
+                }
+                rows.push(switch("Pause during focus breaks", c.quiet_break, Pick::Hush));
+                rows
+            }
             Page::Ai => {
                 let tools = [
                     (ai::HOOKED, connect::available(0), connect::connected(0)),
@@ -612,6 +620,7 @@ impl App {
             Pick::Focus => c.focus_card ^= true,
             Pick::Hush => c.quiet_break ^= true,
             Pick::Lyrics => c.lyrics ^= true,
+            Pick::LyricsBeside => c.lyrics_beside ^= true,
             Pick::Snow => c.theme.snow ^= true,
             Pick::Tree => c.theme.tree ^= true,
             Pick::Wide => {

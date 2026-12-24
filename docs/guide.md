@@ -76,8 +76,9 @@ player, however many tabs are playing.
 ## Lyrics
 
 When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
-the two lines at the bottom, for the whole song. On a Mac's split card the words go beside
-the player, in place of the AI tools until you close them. Scroll to read ahead and it
+the two lines at the bottom, for the whole song. It opens over the player, or next to it with
+**Lyrics beside the player** on, under Music in settings. On a Mac's split card the words always go
+beside the player, in place of the AI tools until you close them. Scroll to read ahead and it
 returns to the song by itself. Click a line to jump there.
 
 ## Alerts
@@ -150,7 +151,7 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Appearance** | Themes, colours, glass, corners, outline, background picture |
 | **Island** | Island or notch, wide bar, auto hide, animations, swiping, memory use |
 | **Alerts** | Charging, low battery, Bluetooth, and which apps may show notifications |
-| **Music** | Synced lyrics, pausing during focus breaks |
+| **Music** | Synced lyrics, and where they open, pausing during focus breaks |
 | **AI tools** | Which tools are connected, usage, replies |
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |

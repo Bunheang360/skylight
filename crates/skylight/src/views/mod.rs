@@ -34,6 +34,8 @@ pub struct Camera {
 pub const PILL: f32 = 36.67;
 /// As wide as the bar gets, so opening it only makes it taller.
 pub const EXPANDED_WIDTH: f32 = 460.0;
+/// Width of the open card with the lyrics beside the player, half for each.
+pub const SONG_WIDTH: f32 = 700.0;
 
 /// Where on the canvas an open view is laid out: usually one card in the
 /// middle, or one side of a wide panel.

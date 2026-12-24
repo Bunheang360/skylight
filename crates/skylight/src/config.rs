@@ -66,6 +66,8 @@ pub struct Config {
     pub wide: bool,
     /// Look up synced lyrics online (sends title and artist).
     pub lyrics: bool,
+    /// The full lyrics open beside the player instead of over it.
+    pub lyrics_beside: bool,
     /// Show the text of AI replies, not only that they are finished.
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
@@ -140,7 +142,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
-            hide_when_idle: false, wide: true, lyrics: true, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
@@ -262,6 +264,7 @@ impl Config {
                 "hide_when_idle" => c.hide_when_idle = on,
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
+                "lyrics_beside" => c.lyrics_beside = on,
                 "replies" => c.replies = on,
                 "private" => c.private = on,
                 "connect_ai_tool" => c.hooked = on,
@@ -397,6 +400,8 @@ impl Config {
              wide = {}\n\
              # Sends song title and artist to an online lyrics service.\n\
              lyrics = {}\n\
+             # The full lyrics beside the player, or over it.\n\
+             lyrics_beside = {}\n\
              # Show the text of AI replies. It is never saved.\n\
              replies = {}\n\
              # Leave the island out of screenshots and screen sharing.\n\
@@ -440,6 +445,7 @@ impl Config {
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
+            yes(self.lyrics_beside),
             yes(self.replies),
             yes(self.private),
             yes(self.startup),
@@ -489,6 +495,7 @@ mod tests {
             hide_when_idle: true,
             wide: false,
             lyrics: false,
+            lyrics_beside: true,
             replies: false,
             private: true,
             calls: false,
