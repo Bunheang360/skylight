@@ -133,11 +133,19 @@ impl Desk {
     }
 
     fn handle(&mut self, command: Command) {
-        if let Command::Favour(id) = command {
-            let same = self.favourite.as_ref() == Some(&id);
-            self.favourite = (!same).then_some(id);
-            self.report();
-            return;
+        match command {
+            Command::Favour(id) => {
+                let same = self.favourite.as_ref() == Some(&id);
+                self.favourite = (!same).then_some(id);
+                self.report();
+                return;
+            }
+            Command::SetFavourite(id) => {
+                self.favourite = id;
+                self.report();
+                return;
+            }
+            _ => {}
         }
         if !self.told {
             // No helper to tell yet. It is done once one has said what is

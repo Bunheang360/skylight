@@ -156,7 +156,7 @@ impl App {
     /// The quick menu on the island. Everything else is in the window.
     pub(super) fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
         let more = |label, page| Row::new(label, End::More, Pick::Page(page));
-        let (title, rows) = match page {
+        let (title, mut rows) = match page {
             Page::Look => {
                 let now = self.config.theme.preset();
                 let all = PRESETS.iter().enumerate();
@@ -181,6 +181,11 @@ impl App {
                 Row::new("Quit", End::Nothing, Pick::Quit),
             ]),
         };
+        if let Some(note) = &self.save_trouble {
+            rows.insert(0, Row { label: "Changes were not saved".into(), note: note.clone(), end: End::Nothing, pick: None });
+        } else if let Some(note) = &self.watch_trouble {
+            rows.insert(0, Row { label: "Live reload is off".into(), note: note.clone(), end: End::Nothing, pick: None });
+        }
         if let Some(menu) = &mut self.views.menu {
             menu.fill(&self.ui, page, title, rows)?;
         }
@@ -349,11 +354,28 @@ impl App {
                 items.push(Item::Row(Row::new("Quit Skylight", End::Nothing, Pick::Quit)));
             }
             Page::Talk => {
-                return talk_items(c.calls, !c.discord_app.is_empty(), &self.stage(), self.step, self.gone, trouble);
+                let mut talk = talk_items(c.calls, !c.discord_app.is_empty(), &self.stage(), self.step, self.gone, trouble);
+                if let Some(item) = self.diagnostic_item() {
+                    talk.insert(0, item);
+                }
+                return talk;
             }
             _ => items.extend(self.rows(page, trouble).into_iter().map(Item::Row)),
         }
+        if let Some(item) = self.diagnostic_item() {
+            items.insert(0, item);
+        }
         items
+    }
+
+    fn diagnostic_item(&self) -> Option<Item> {
+        if let Some(note) = &self.save_trouble {
+            Some(Item::Row(Row { label: "Changes were not saved".into(), note: note.clone(), end: End::Nothing, pick: None }))
+        } else {
+            self.watch_trouble.as_ref().map(|note| {
+                Item::Row(Row { label: "Live reload is off".into(), note: note.clone(), end: End::Nothing, pick: None })
+            })
+        }
     }
 
     /// Brings the window up to date, if it is open. With `only`, only when it
@@ -800,12 +822,47 @@ impl App {
         if self.config.logged != before.logged {
             ai::follow(self.config.logged);
         }
+        // Never auto-enable AI-tool hooks or modify external tool settings from
+        // a file edit; connecting still requires a click in settings. Disabling
+        // a tool in settings.txt does disconnect its live view on the island.
+        let disconnects = external_ai_disconnects(&before, &self.config);
+        let mut disconnected_any = false;
+        for (i, off) in disconnects.into_iter().enumerate() {
+            if off {
+                if let Some(view) = self.views.ai.as_mut() {
+                    view.disconnect(&self.ui, i)?;
+                    disconnected_any = true;
+                }
+            }
+        }
+        if disconnected_any {
+            self.sync_ai();
+        }
+        if self.config.startup != before.startup {
+            autostart::set(self.config.startup);
+        }
+        if self.config.favourite != before.favourite {
+            self.pending_favourite = Some(self.config.favourite.clone());
+            let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone()));
+        }
         Ok(true)
     }
 
     pub(super) fn save_config(&mut self, before: &Config) {
-        if let Ok(Some(merged)) = self.config.save_changes(before) {
-            let _ = self.sync_config(merged);
+        match self.config.save_changes(before) {
+            Ok(Some(merged)) => {
+                self.save_trouble = None;
+                let _ = self.sync_config(merged);
+            }
+            Ok(None) => {
+                self.save_trouble = None;
+            }
+            Err(error) => {
+                let message = save_error_message(&error);
+                eprintln!("skylight: {message}");
+                self.save_trouble = Some(message);
+                let _ = self.fill_settings(None, None);
+            }
         }
     }
 
@@ -902,6 +959,22 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
     }
 }
 
+fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 3] {
+    [
+        before.hooked && !now.hooked,
+        before.logged && !now.logged,
+        before.agent && !now.agent,
+    ]
+}
+
+fn save_error_message(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        "Settings were not saved because settings.txt is malformed".into()
+    } else {
+        format!("Settings were not saved: {error}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,5 +1000,25 @@ mod tests {
         // Going dark and back again keeps the colour.
         let dark = recolour(c, Slide::Light, 0.0);
         assert_eq!(recolour(dark, Slide::Light, 0.5).0, c.0);
+    }
+
+    #[test]
+    fn external_ai_edits_disconnect_disabled_tools_and_never_enable_hooks() {
+        let all_off = Config { hooked: false, logged: false, agent: false, ..Config::default() };
+        let all_on = Config { hooked: true, logged: true, agent: true, ..Config::default() };
+        assert_eq!(external_ai_disconnects(&all_off, &all_on), [false, false, false]);
+        assert_eq!(external_ai_disconnects(&all_on, &all_off), [true, true, true]);
+        assert_eq!(
+            external_ai_disconnects(&all_on, &Config { hooked: false, logged: true, agent: true, ..all_on.clone() }),
+            [true, false, false],
+        );
+    }
+
+    #[test]
+    fn save_error_messages_explain_malformed_and_io_failures() {
+        let bad = std::io::Error::new(std::io::ErrorKind::InvalidData, "bad");
+        assert!(save_error_message(&bad).contains("malformed"));
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(save_error_message(&denied).contains("denied"));
     }
 }

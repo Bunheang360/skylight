@@ -166,6 +166,9 @@ impl Desk {
                 let same = self.wishes.favourite.as_ref() == Some(&id);
                 self.wishes.favourite = (!same).then_some(id);
             }
+            Command::SetFavourite(id) => {
+                self.wishes.favourite = id;
+            }
             Command::ToggleIn(id) => {
                 if let Some((_, held)) = self.held.iter().find(|(i, _)| *i == id) {
                     let _ = control(&held.session, Command::Toggle);

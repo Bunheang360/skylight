@@ -46,16 +46,20 @@ impl SaveTracker {
         self.state().generation
     }
 
-    /// Marks `text` as the in-flight save and returns the previous marker so
-    /// a failed rename can roll it back.
-    fn begin_commit(&self, text: &str) -> Option<String> {
+    /// Marks `text` as the in-flight save and returns its generation and
+    /// previous marker so a failed rename can roll back only if no newer save
+    /// or external observation superseded it.
+    fn begin_commit(&self, text: &str) -> (u64, Option<String>) {
         let mut state = self.state();
         state.generation = state.generation.wrapping_add(1);
-        state.last_saved.replace(text.to_owned())
+        (state.generation, state.last_saved.replace(text.to_owned()))
     }
 
-    fn rollback(&self, previous: Option<String>) {
-        self.state().last_saved = previous;
+    fn rollback(&self, commit_gen: u64, committed: &str, previous: Option<String>) {
+        let mut state = self.state();
+        if state.generation == commit_gen && state.last_saved.as_deref() == Some(committed) {
+            state.last_saved = previous;
+        }
     }
 
     /// Returns true if `text` matches Skylight's last completed save. When it
@@ -271,7 +275,7 @@ impl Config {
     /// kept alive for watching to continue; dropping it stops the OS watch and
     /// joins the worker thread.
     #[must_use = "dropping ConfigWatch immediately stops watching settings.txt"]
-    pub fn watch() -> Option<ConfigWatch> {
+    pub fn watch() -> Result<ConfigWatch, String> {
         let tracker = Arc::clone(save_tracker());
         watch_at(Self::path(), tracker, |text, seen_gen| {
             crate::sources::post(crate::sources::Event::Config(text, seen_gen));
@@ -296,27 +300,78 @@ impl Config {
     fn save_changes_at(
         &self, before: &Self, path: &Path, tracker: &SaveTracker,
     ) -> std::io::Result<Option<Self>> {
+        self.save_changes_with_hook(before, path, tracker, || {})
+    }
+
+    /// Merges changes onto disk and re-checks the file before renaming so
+    /// concurrent external edits trigger a retry rather than being silently
+    /// overwritten. Because external editors do not share an advisory lock with
+    /// Skylight, a narrow check-to-rename race remains unavoidable.
+    fn save_changes_with_hook(
+        &self, before: &Self, path: &Path, tracker: &SaveTracker, mut before_commit: impl FnMut(),
+    ) -> std::io::Result<Option<Self>> {
+        const MAX_ATTEMPTS: usize = 3;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let _guard = tracker.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let before_text = before.text();
         let own_text = self.text();
-        let (text, merged_external) = match fs::read_to_string(path) {
-            Ok(latest) => {
-                let merged = merge_changes(&before_text, &own_text, &latest).ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file is malformed")
-                })?;
-                let had_external = Config::update(&latest, before).is_some_and(|disk| disk != *before);
-                (merged, had_external)
+        for _ in 0..MAX_ATTEMPTS {
+            let snapshot = match fs::read_to_string(path) {
+                Ok(latest) => Some(latest),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let (text, merged_external) = match &snapshot {
+                Some(latest) => {
+                    let merged = merge_changes(&before_text, &own_text, latest).ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file is malformed")
+                    })?;
+                    let had_external = Config::update(latest, before).is_some_and(|disk| disk != *before);
+                    (merged, had_external)
+                }
+                None => (own_text.clone(), false),
+            };
+            let seq = tracker.next_temp.fetch_add(1, Ordering::Relaxed);
+            let temporary = temp_path(path, seq);
+            let wrote = (|| -> std::io::Result<()> {
+                let mut file = fs::File::create(&temporary)?;
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })();
+            if let Err(error) = wrote {
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (own_text, false),
-            Err(error) => return Err(error),
-        };
-        Self::write_with_tracker(path, &text, tracker)?;
-        Ok(if merged_external { Self::update(&text, self) } else { None })
+            before_commit();
+            let current = match fs::read_to_string(path) {
+                Ok(latest) => Some(latest),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    let _ = fs::remove_file(&temporary);
+                    return Err(error);
+                }
+            };
+            if current != snapshot {
+                let _ = fs::remove_file(&temporary);
+                continue;
+            }
+            let (commit_gen, previous) = tracker.begin_commit(&text);
+            if let Err(error) = fs::rename(&temporary, path) {
+                tracker.rollback(commit_gen, &text, previous);
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+            return Ok(if merged_external { Self::update(&text, self) } else { None });
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "settings.txt changed while saving",
+        ))
     }
 
+    #[cfg(test)]
     fn write_with_tracker(path: &Path, text: &str, tracker: &SaveTracker) -> std::io::Result<()> {
         let seq = tracker.next_temp.fetch_add(1, Ordering::Relaxed);
         let temporary = temp_path(path, seq);
@@ -329,9 +384,9 @@ impl Config {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
-        let previous = tracker.begin_commit(text);
+        let (commit_gen, previous) = tracker.begin_commit(text);
         if let Err(error) = fs::rename(&temporary, path) {
-            tracker.rollback(previous);
+            tracker.rollback(commit_gen, text, previous);
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
@@ -563,13 +618,13 @@ impl Config {
              private = {}\n\
              # Open the island when you sign in to Windows.\n\
              start_with_windows = {}\n\
-             # Connect the other AI tool when the island opens, through its settings file.\n\
+             # Connect the other AI tool through its settings file (turn on in the settings window).\n\
              connect_ai_tool = {}\n\
              # Follow the AI tool that needs no connection.\n\
              logged_ai_tool = {}\n\
-             # Show the third AI tool, and connect to it.\n\
+             # Show the third AI tool, and connect to it (turn on in the settings window).\n\
              third_ai_tool = {}\n\
-             # Ask on the island before each of its commands, even ones it runs by itself.\n\
+             # Ask on the island before each of its commands (change in the settings window).\n\
              third_ai_tool_commands = {}\n\
              # Show AI usage in the bar. Finished work and requests still appear.\n\
              usage = {}\n\
@@ -695,9 +750,13 @@ fn watch_at(
     path: PathBuf,
     tracker: Arc<SaveTracker>,
     on_change: impl FnMut(String, u64) + Send + 'static,
-) -> Option<ConfigWatch> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())?;
-    fs::create_dir_all(parent).ok()?;
+) -> Result<ConfigWatch, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "settings path has no parent directory".to_owned())?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("could not create settings directory: {e}"))?;
     spawn_watcher(path, tracker, on_change)
 }
 
@@ -708,13 +767,22 @@ fn spawn_watcher(
     path: PathBuf,
     tracker: Arc<SaveTracker>,
     mut on_change: impl FnMut(String, u64) + Send + 'static,
-) -> Option<ConfigWatch> {
-    let raw_parent = path.parent()?.to_path_buf();
+) -> Result<ConfigWatch, String> {
+    let raw_parent = path
+        .parent()
+        .ok_or_else(|| "settings path has no parent directory".to_owned())?
+        .to_path_buf();
     let canon_parent = fs::canonicalize(&raw_parent).unwrap_or_else(|_| raw_parent.clone());
-    let target_name = path.file_name()?.to_os_string();
+    let target_name = path
+        .file_name()
+        .ok_or_else(|| "settings path has no file name".to_owned())?
+        .to_os_string();
     let (send, receive) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(send).ok()?;
-    watcher.watch(&canon_parent, RecursiveMode::NonRecursive).ok()?;
+    let mut watcher = notify::recommended_watcher(send)
+        .map_err(|e| format!("could not start filesystem watcher: {e}"))?;
+    watcher
+        .watch(&canon_parent, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("could not watch settings directory: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let thread = thread::Builder::new()
@@ -733,8 +801,8 @@ fn spawn_watcher(
                 &mut on_change,
             );
         })
-        .ok()?;
-    Some(ConfigWatch { watcher: Some(watcher), stop, thread: Some(thread) })
+        .map_err(|e| format!("could not spawn watcher thread: {e}"))?;
+    Ok(ConfigWatch { watcher: Some(watcher), stop, thread: Some(thread) })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1146,8 +1214,75 @@ mod tests {
         t2.join().unwrap();
 
         let final_text = fs::read_to_string(&target).unwrap();
-        assert!(Config::update(&final_text, &base).is_some());
+        let final_cfg = Config::update(&final_text, &base).unwrap();
+        // Both threads finish on i = 14: notch = true, wide = false.
+        assert!(final_cfg.notch);
+        assert!(!final_cfg.wide);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_does_not_resurrect_marker_after_external_observation() {
+        let tracker = SaveTracker::new();
+        let a = "wide = yes\n";
+        let b = "wide = no\n";
+        let c = "notch = yes\n";
+
+        let _ = tracker.begin_commit(a);
+        let (gen_b, prev) = tracker.begin_commit(b);
+        // Simulate watcher observing external edit C between failed rename and rollback.
+        assert!(!tracker.should_ignore(gen_b, c));
+        tracker.rollback(gen_b, b, prev);
+        // A later manual revert to A must not be swallowed.
+        assert!(!tracker.should_ignore(gen_b, a));
+    }
+
+    #[test]
+    fn save_changes_retries_on_external_conflict_and_errors_when_persistent() {
+        let dir = temp_dir("conflict");
+        let target = dir.join("settings.txt");
+        let tracker = SaveTracker::new();
+        let before = Config::default();
+        let own = Config { wide: false, ..before.clone() };
+        fs::write(&target, before.text()).unwrap();
+
+        // Inject one conflicting external edit between merge read and rename.
+        let mut injected = false;
+        let target_hook = target.clone();
+        let ext_text = before.text().replace("theme_snow = no", "theme_snow = yes");
+        let merged = own
+            .save_changes_with_hook(&before, &target, &tracker, || {
+                if !injected {
+                    injected = true;
+                    fs::write(&target_hook, &ext_text).unwrap();
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert!(merged.theme.snow);
+        assert!(!merged.wide);
+        let disk = Config::parse(&fs::read_to_string(&target).unwrap());
+        assert!(disk.theme.snow);
+        assert!(!disk.wide);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Persistent conflicts must fail instead of overwriting the external edit.
+        let mut attempt = 0u32;
+        let target_hook = target.clone();
+        let base_text = before.text();
+        let err = own
+            .save_changes_with_hook(&before, &target, &tracker, || {
+                attempt += 1;
+                let updated = base_text.replace("low_battery = 20", &format!("low_battery = {}", 20 + attempt));
+                fs::write(&target_hook, updated).unwrap();
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        let final_disk = Config::parse(&fs::read_to_string(&target).unwrap());
+        assert_eq!(final_disk.low, 20 + attempt);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1178,24 +1313,36 @@ mod tests {
                     &tracker_clone,
                     &stop,
                     Duration::from_millis(60),
-                    Duration::from_millis(120),
+                    Duration::from_millis(150),
                     &mut emit,
                 );
             }
         });
 
         send.send(Ok(notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(target.clone()))).unwrap();
-        // Send unrelated noise and a watcher error while settling; the loop must
-        // neither emit early before the settle window nor hang past max_settle.
-        let noise = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(dir.join("usage.json"));
-        send.send(Ok(noise.clone())).unwrap();
-        send.send(Err(notify::Error::generic("transient"))).unwrap();
-        assert!(done_rx.recv_timeout(Duration::from_millis(20)).is_err());
+        // Continuously send unrelated noise and transient errors; max_settle must
+        // still fire instead of starving indefinitely.
+        let noise_stop = Arc::new(AtomicBool::new(false));
+        let noise_thread = thread::spawn({
+            let send = send.clone();
+            let noise_path = dir.join("usage.json");
+            let noise_stop = Arc::clone(&noise_stop);
+            move || {
+                while !noise_stop.load(Ordering::Acquire) {
+                    let noise = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(noise_path.clone());
+                    if send.send(Ok(noise)).is_err() { break; }
+                    let _ = send.send(Err(notify::Error::generic("transient")));
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
 
         let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(text, "wide = no\n");
 
+        noise_stop.store(true, Ordering::Release);
         drop(send);
+        noise_thread.join().unwrap();
         handle.join().unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1213,14 +1360,15 @@ mod tests {
             let _ = seen_tx.send(text);
         }).unwrap();
 
-        // Rapid app saves must be suppressed.
+        // An isolated app save must stay silent past the settle window.
         let first = Config { notch: true, ..base.clone() };
-        let second = Config { wide: false, ..first.clone() };
         first.save_changes_at(&base, &target, &tracker).unwrap();
-        second.save_changes_at(&first, &target, &tracker).unwrap();
+        assert!(seen_rx.recv_timeout(SETTLE + Duration::from_millis(200)).is_err());
 
-        // An external atomic replace immediately after must still be delivered,
-        // and must be the first event observed.
+        // Rapid app save followed immediately by an external atomic replace must
+        // deliver the external edit as the first event observed.
+        let second = Config { wide: false, ..first.clone() };
+        second.save_changes_at(&first, &target, &tracker).unwrap();
         let external_tmp = dir.join("editor.tmp");
         let external_text = second.text().replace("theme_snow = no", "theme_snow = yes");
         fs::write(&external_tmp, &external_text).unwrap();
@@ -1238,10 +1386,18 @@ mod tests {
         let parsed2 = Config::update(&received2, &parsed).unwrap();
         assert!(!parsed2.theme.snow);
 
-        // Malformed or partial writes must leave active settings untouched.
+        // Malformed write must leave active settings untouched.
         fs::write(&target, "theme_snow = yes\nunfinished").unwrap();
         let broken = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(Config::update(&broken, &parsed2).is_none());
+
+        // Invalid UTF-8 bytes must be ignored without stopping the watcher, and a
+        // subsequent valid edit must still be delivered.
+        fs::write(&target, [0xff, 0xfe, 0xfd]).unwrap();
+        assert!(seen_rx.recv_timeout(SETTLE + Duration::from_millis(200)).is_err());
+        fs::write(&target, external_text.replace("theme_snow = no", "theme_snow = yes")).unwrap();
+        let recovered = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(Config::update(&recovered, &parsed2).unwrap().theme.snow);
 
         drop(watch);
         fs::remove_dir_all(&dir).unwrap();
@@ -1282,12 +1438,16 @@ mod tests {
     }
 
     #[test]
-    fn config_watch_returns_none_when_parent_cannot_be_created() {
+    fn config_watch_returns_error_when_parent_cannot_be_created() {
         let dir = temp_dir("init-fail");
         let blocker = dir.join("not-a-dir");
         fs::write(&blocker, "file").unwrap();
         let tracker = Arc::new(SaveTracker::new());
-        assert!(watch_at(blocker.join("settings.txt"), tracker, |_, _| {}).is_none());
+        let err = match watch_at(blocker.join("settings.txt"), tracker, |_, _| {}) {
+            Ok(_) => panic!("expected watcher initialization to fail"),
+            Err(err) => err,
+        };
+        assert!(!err.is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

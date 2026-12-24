@@ -82,6 +82,8 @@ pub enum Command {
     Show(String),
     /// Make this the favourite, or clear it when it already is.
     Favour(String),
+    /// Replace the favourite player without toggling (used after external settings edits).
+    SetFavourite(Option<String>),
     /// Something changed in the session with this number.
     Refresh(usize, What),
     /// A player appeared or went away.

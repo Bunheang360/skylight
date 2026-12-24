@@ -118,6 +118,7 @@ enum Timer {
 }
 
 pub struct App {
+    config_watch: Option<crate::config::ConfigWatch>,
     ui: Ui,
     windows: Windows,
     main: Shape,
@@ -200,7 +201,9 @@ pub struct App {
     geared: bool,
     /// The pointer is on it.
     lit: bool,
-    config_watch: Option<crate::config::ConfigWatch>,
+    pending_favourite: Option<Option<String>>,
+    save_trouble: Option<String>,
+    watch_trouble: Option<String>,
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
@@ -251,7 +254,23 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
     with(|a| {
-        a.config_watch = Config::watch();
+        match Config::watch() {
+            Ok(watch) => {
+                a.config_watch = Some(watch);
+                a.watch_trouble = None;
+            }
+            Err(reason) => {
+                eprintln!("skylight: live settings reload disabled: {reason}");
+                a.watch_trouble = Some(reason);
+            }
+        }
+        // Reconcile once after installing the watcher so edits made between
+        // Config::load() and watcher registration are not missed.
+        if let Ok(text) = std::fs::read_to_string(Config::path()) {
+            if let Some(config) = Config::update(&text, &a.config) {
+                let _ = a.sync_config(config);
+            }
+        }
         a.windows.hang(a.config.notch)?;
         a.dress()?;
         a.start(Timer::Minute, Duration::from_secs(60));
@@ -411,6 +430,9 @@ impl App {
             geared: false,
             lit: false,
             config_watch: None,
+            pending_favourite: None,
+            save_trouble: None,
+            watch_trouble: None,
             host,
         })
     }
@@ -785,8 +807,14 @@ impl App {
                         fresh
                     };
                     if let Some(config) = Config::update(&text, &self.config) {
-                        if self.sync_config(config)? {
+                        let had_save_trouble = self.save_trouble.take().is_some();
+                        if self.sync_config(config)? || had_save_trouble {
                             self.fill_settings(None, None)?;
+                            if self.state.view() == View::Expanded(Kind::Menu) {
+                                if let Some(page) = self.views.menu.as_ref().map(|m| m.page) {
+                                    self.fill_menu(page, None)?;
+                                }
+                            }
                             self.refresh()?;
                         }
                     }
@@ -1312,9 +1340,8 @@ impl App {
     fn media(
         &mut self, track: Option<media::Track>, players: Vec<media::Player>, favourite: Option<String>,
     ) -> Result<()> {
-        if self.config.favourite != favourite {
-            let before = self.config.clone();
-            self.config.favourite = favourite;
+        let before = self.config.clone();
+        if reconcile_media_favourite(&mut self.config.favourite, &mut self.pending_favourite, favourite) {
             self.save_config(&before);
         }
         let track = track.filter(|t| !t.title.is_empty());
@@ -1807,6 +1834,27 @@ fn moves(config: &Config) -> bool {
     }
 }
 
+/// Applies a media worker's reported favourite unless a newer external edit is
+/// still waiting to be acknowledged by the worker. Returns true when `config_fav`
+/// changed and should be persisted.
+fn reconcile_media_favourite(
+    config_fav: &mut Option<String>,
+    pending: &mut Option<Option<String>>,
+    reported: Option<String>,
+) -> bool {
+    if let Some(expected) = pending.as_ref() {
+        if *expected == reported {
+            *pending = None;
+        }
+        return false;
+    }
+    if *config_fav != reported {
+        *config_fav = reported;
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     /// The canvas of a Mac is the one made for a split bar.
@@ -1856,5 +1904,26 @@ mod tests {
         // The bubble beside the bar stays covered once the card is open.
         assert_eq!(cover(bar, card), (90.0, 550.0, 248.0));
         assert_eq!(cover(card, short), card);
+    }
+
+    #[test]
+    fn stale_media_event_does_not_revert_external_favourite_edit() {
+        // Initial favourite A, external edit to B, worker still reports stale A.
+        let mut config_fav = Some("A".to_owned());
+        assert_eq!(config_fav.as_deref(), Some("A"));
+        let mut pending = Some(Some("B".to_owned()));
+        config_fav = Some("B".to_owned());
+        assert!(!reconcile_media_favourite(&mut config_fav, &mut pending, Some("A".to_owned())));
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        assert_eq!(pending, Some(Some("B".to_owned())));
+
+        // Once the worker acknowledges B, pending clears without rewriting settings.txt.
+        assert!(!reconcile_media_favourite(&mut config_fav, &mut pending, Some("B".to_owned())));
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        assert_eq!(pending, None);
+
+        // Subsequent user selection C updates config and triggers a save.
+        assert!(reconcile_media_favourite(&mut config_fav, &mut pending, Some("C".to_owned())));
+        assert_eq!(config_fav.as_deref(), Some("C"));
     }
 }
