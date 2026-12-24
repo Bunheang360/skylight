@@ -21,6 +21,7 @@ use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
+use crate::views::todo::Todo;
 use crate::views::voice::Voice;
 use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
@@ -216,6 +217,7 @@ struct Views {
     voice: Option<Voice>,
     runs: Option<Runs>,
     focus: Option<Focus>,
+    todo: Option<Todo>,
     status: Option<StatusView>,
     memory: Option<Memory>,
     menu: Option<Menu>,
@@ -233,6 +235,7 @@ impl Views {
             },
             Kind::Run => self.runs.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
+            Kind::Todo => self.todo.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
@@ -262,6 +265,8 @@ pub fn run() -> Result<()> {
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
         a.state.set_ready(Kind::Focus, a.config.focus_card);
+        a.views.todo = Todo::new(&a.ui, &a.main, &a.bubble).ok();
+        a.state.set_ready(Kind::Todo, a.config.todo_card);
         // To see how a trouble looks without being in a call.
         if guide::pretended().is_some() {
             let found = sources::calls::running().into_iter().find(|p| sources::voice::is(&p.1));
@@ -602,7 +607,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -916,10 +921,19 @@ impl App {
     }
 
     fn typing(&self) -> bool {
-        self.views.ai.as_ref().is_some_and(Ai::typing)
+        self.views.ai.as_ref().is_some_and(Ai::typing) || self.views.todo.as_ref().is_some_and(Todo::typing)
     }
 
     fn typed(&mut self, unit: u16) -> Result<()> {
+        if let Some(view) = self.views.todo.as_mut().filter(|v| v.typing()) {
+            if view.key(&self.ui, unit)? {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    view.paste(&self.ui, &text)?;
+                }
+            }
+            // A task more makes the card taller.
+            return self.refresh();
+        }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
         let asked = view.has_asks();
         if view.key(&self.ui, unit)? {
@@ -936,8 +950,15 @@ impl App {
     /// The user went to another window. What was written stays.
     fn unfocused(&mut self) -> Result<()> {
         self.keys = None;
-        let Some(view) = self.views.ai.as_mut().filter(|v| v.typing()) else { return Ok(()) };
-        view.stop_typing(&self.ui)?;
+        if !self.typing() {
+            return Ok(());
+        }
+        if let Some(view) = self.views.ai.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
+        if let Some(view) = self.views.todo.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
         if !self.hover {
             self.start(Timer::Close, CLOSE);
         }
@@ -1721,6 +1742,9 @@ impl App {
                 view.expire(&self.ui)?;
             }
             self.sync_ai();
+            if let Some(view) = &mut self.views.todo {
+                view.roll(&self.ui)?;
+            }
             self.refresh()?;
             if id == Timer::Minute as usize {
                 self.save_memory();

@@ -192,6 +192,8 @@ pub const TIMER: Icon = Icon {
 };
 /// The island itself.
 pub const ISLAND: Icon = Icon { fill: "M8 9 L16 9 C20 9 20 15 16 15 L8 15 C4 15 4 9 8 9 Z", line: "", pen: (1.6, 0.0) };
+/// Two arrows going round, for what comes back every day.
+pub const REPEAT: Icon = Icon { fill: "", line: "M5 11.4 C5 8.6 6.8 7 9.4 7 L18 7 M15.4 4.4 L18 7 L15.4 9.6 M19 12.6 C19 15.4 17.2 17 14.6 17 L6 17 M8.6 14.4 L6 17 L8.6 19.6", pen: (0.0, 2.0) };
 pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
 /// The arrow of a mouse, its tip at the upper left.
 pub const POINTER: Icon = Icon { fill: "M5 3 L5 19 L9.4 15.2 L12.2 21 L14.8 19.8 L12 14.2 L18 13.8 Z", line: "", pen: (1.2, 0.0) };

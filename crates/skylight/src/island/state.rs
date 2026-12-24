@@ -14,6 +14,8 @@ pub enum Kind {
     Run,
     /// The focus timer.
     Focus,
+    /// Tasks for today.
+    Todo,
     /// Memory in use.
     Memory,
     /// Settings.
@@ -291,6 +293,23 @@ mod tests {
         s.expand(None);
         s.swipe(true);
         assert_eq!(s.view(), View::Idle);
+    }
+
+    #[test]
+    fn the_to_do_card_is_only_reached_when_open() {
+        let mut s = with(&[Music]);
+        s.set_ready(Todo, true);
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+        s.expand(None);
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Todo));
+        s.close();
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+        // Switched off, it closes.
+        s.open(Todo);
+        s.set_ready(Todo, false);
+        s.set_live(Todo, false);
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
     }
 
     #[test]
