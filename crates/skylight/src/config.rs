@@ -1,7 +1,10 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
 use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
-use std::{fs, path::{Path, PathBuf}};
+use notify::{EventKind, RecursiveMode, Watcher};
+use std::{fs, path::{Path, PathBuf}, sync::{mpsc, Mutex, OnceLock}, thread};
+
+static LAST_SAVE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -190,14 +193,91 @@ impl Config {
         fs::read_to_string(Self::path()).map(|s| Self::parse(&s)).unwrap_or_default()
     }
 
+    /// Watches the containing directory so atomic editor saves (rename over
+    /// the old file) are observed too. The thread sleeps in the OS-backed
+    /// notification receiver while the file is idle.
+    pub fn watch() {
+        let path = Self::path();
+        let Some(parent) = path.parent().map(Path::to_path_buf) else { return };
+        if fs::create_dir_all(&parent).is_err() { return; }
+        let target = path.clone();
+        thread::spawn(move || {
+            let (send, receive) = mpsc::channel();
+            let Ok(mut watcher) = notify::recommended_watcher(send) else { return };
+            if watcher.watch(&parent, RecursiveMode::NonRecursive).is_err() { return; }
+            // Keep the watcher alive for as long as this receiver is used.
+            let _watcher = watcher;
+            while let Ok(result) = receive.recv() {
+                let Ok(event) = result else { continue };
+                if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_))
+                    || !event.paths.iter().any(|p| p == &target) { continue; }
+                // Editors often write in several chunks. Wait for the burst
+                // of notifications to settle, without polling while idle.
+                while let Ok(Ok(next)) = receive.recv_timeout(std::time::Duration::from_millis(100)) {
+                    if !matches!(next.kind, EventKind::Create(_) | EventKind::Modify(_))
+                        || !next.paths.iter().any(|p| p == &target) { break; }
+                }
+                let Ok(text) = fs::read_to_string(&target) else { continue };
+                let last = LAST_SAVE.get_or_init(|| Mutex::new(None));
+                if last.lock().is_ok_and(|mut own| take_save_marker(&mut own, &text)) {
+                    continue;
+                }
+                crate::sources::post(crate::sources::Event::Config(text));
+            }
+        });
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(path, self.text())
+        Self::write(&path, &self.text())
+    }
+
+    /// Saves only the settings changed since `before`, keeping any external
+    /// edits that arrived before the watcher event was handled.
+    pub fn save_changes(&self, before: &Self) -> std::io::Result<()> {
+        let path = Self::path();
+        fs::create_dir_all(path.parent().unwrap())?;
+        let before_text = before.text();
+        let own_text = self.text();
+        let text = match fs::read_to_string(&path) {
+            Ok(latest) => merge_changes(&before_text, &own_text, &latest).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file is malformed")
+            })?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => own_text,
+            Err(error) => return Err(error),
+        };
+        Self::write(&path, &text)
+    }
+
+    fn write(path: &Path, text: &str) -> std::io::Result<()> {
+        let temporary = path.with_extension(format!("txt.{}.tmp", std::process::id()));
+        fs::write(&temporary, text)?;
+        *LAST_SAVE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(text.to_owned());
+        fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// Parses a file as an update to the live settings. Older files may omit
+    /// newer keys, so those retain their current values. A malformed line
+    /// rejects the whole update instead of applying a partial prefix.
+    pub fn update(text: &str, current: &Self) -> Option<Self> {
+        if text.lines().any(|line| {
+            let line = line.trim();
+            !line.is_empty() && !line.starts_with('#') && !line.contains('=')
+        }) || !text.lines().any(|line| line.contains('='))
+            || text.lines().filter(|line| !line.trim_start().starts_with('#')).any(|line| {
+                let Some((key, value)) = line.split_once('=') else { return true };
+                !valid_value(key.trim(), value.trim())
+            }) { return None; }
+        Some(Self::parse_over(text, current.clone()))
     }
 
     fn parse(text: &str) -> Self {
-        let mut c = Self::default();
+        Self::parse_over(text, Self::default())
+    }
+
+    fn parse_over(text: &str, mut c: Self) -> Self {
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
@@ -312,7 +392,6 @@ impl Config {
         }).collect();
         let looks = format!(
             "# Skylight settings. The settings window changes all of these.\n\
-             # Restart the app after editing them here.\n\
              # solid, glass or picture, and its colour.\n\
              theme = {}\n\
              theme_colour = {}\n\
@@ -456,6 +535,68 @@ impl Config {
     }
 }
 
+fn values(text: &str) -> std::collections::HashMap<&str, &str> {
+    text.lines().filter_map(|line| {
+        if line.trim_start().starts_with('#') { return None; }
+        let (key, value) = line.split_once('=')?;
+        Some((key.trim(), value.trim()))
+    }).collect()
+}
+
+fn take_save_marker(own: &mut Option<String>, text: &str) -> bool {
+    if own.as_deref() == Some(text) {
+        *own = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn valid_value(key: &str, value: &str) -> bool {
+    const BOOLS: &[&str] = &[
+        "theme_snow", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
+        "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics",
+        "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
+        "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island", "shortcuts",
+    ];
+    if BOOLS.contains(&key) { return matches!(value, "yes" | "true" | "on" | "1" | "no" | "false" | "off" | "0"); }
+    match key {
+        "theme" => matches!(value, "solid" | "glass" | "picture"),
+        "theme_colour" | "theme_line_colour" => unhex(value).is_some(),
+        "theme_cover" | "theme_blur" | "theme_vivid" | "theme_edge" | "theme_shine" | "theme_corners" | "theme_line_width" => value.parse::<u32>().is_ok(),
+        "theme_corner_style" => corner(value).is_some(),
+        "theme_corners_before" => value.is_empty() || value.split_once(' ').is_some_and(|(style, size)| corner(style).is_some() && size.parse::<u32>().is_ok()),
+        "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
+        "auto_hide" => matches!(value, "off" | "apps" | "always"),
+        "animations" => matches!(value, "windows" | "on" | "off"),
+        "low_battery" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
+        "memory" => matches!(value, "off" | "open" | "bar"),
+        "discord_app" => value.is_empty() || discord_id(value).is_some(),
+        _ => match slot(key) {
+            Some((_, "_place")) => value.split_whitespace().count() == 3 && value.split_whitespace().all(|v| v.parse::<u32>().is_ok()),
+            Some((_, "")) => true,
+            _ => true,
+        },
+    }
+}
+
+fn merge_changes(before: &str, own: &str, latest: &str) -> Option<String> {
+    Config::update(latest, &Config::parse(before))?;
+    let mut lines = latest.lines().map(str::to_owned).collect::<Vec<_>>();
+    let old = values(before);
+    for line in own.lines().filter(|line| !line.trim_start().starts_with('#')) {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim();
+        if old.get(key).is_some_and(|old| *old == value.trim()) { continue; }
+        if let Some(existing) = lines.iter_mut().find(|candidate| candidate.split_once('=').is_some_and(|(k, _)| k.trim() == key)) {
+            *existing = line.to_owned();
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    Some(lines.join("\n") + "\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,5 +695,49 @@ mod tests {
     #[test]
     fn ignores_junk() {
         assert_eq!(Config::parse("hello\n=\nunknown = 1\n# lyrics = no"), Config::default());
+    }
+
+    #[test]
+    fn external_settings_update_the_live_config_without_resetting_omitted_keys() {
+        let current = Config { notch: true, wide: false, ..Config::default() };
+        let updated = Config::update("wide = yes\n", &current).unwrap();
+        assert!(updated.wide);
+        assert!(updated.notch);
+    }
+
+    #[test]
+    fn malformed_and_partial_lines_reject_the_whole_update() {
+        let current = Config { notch: true, ..Config::default() };
+        assert!(Config::update("notch = no\nwide", &current).is_none());
+        assert!(Config::update("notch = no\nthis line is half-written", &current).is_none());
+        assert!(Config::update("notch = perhaps\n", &current).is_none());
+        assert!(Config::update("", &current).is_none());
+        assert!(current.notch);
+    }
+
+    #[test]
+    fn settings_window_save_keeps_an_external_edit() {
+        let before = Config::default();
+        let changed = Config { wide: false, ..before.clone() };
+        let latest = before.text().replace("theme_snow = no", "theme_snow = yes");
+        let merged = merge_changes(&before.text(), &changed.text(), &latest).unwrap();
+        let result = Config::parse(&merged);
+        assert!(!result.wide);
+        assert!(result.theme.snow);
+    }
+
+    #[test]
+    fn malformed_external_file_is_not_overwritten_by_a_settings_save() {
+        let before = Config::default();
+        assert!(merge_changes(&before.text(), &before.text(), "notch = yes\nunfinished").is_none());
+    }
+
+    #[test]
+    fn own_save_text_is_recorded_for_the_watcher_to_ignore() {
+        let saved = Config::default().text();
+        let mut own = Some(saved.clone());
+        assert!(take_save_marker(&mut own, &saved));
+        assert!(own.is_none());
+        assert!(!take_save_marker(&mut own, &saved));
     }
 }

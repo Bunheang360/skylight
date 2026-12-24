@@ -249,6 +249,7 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 pub fn run() -> Result<()> {
     APP.set(Some(App::new()?));
+    Config::watch();
     with(|a| {
         a.windows.hang(a.config.notch)?;
         a.dress()?;
@@ -770,6 +771,23 @@ impl App {
     fn drain(&mut self) -> Result<()> {
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Config(text) => {
+                    if let Some(config) = Config::update(&text, &self.config) {
+                        let before = self.config.clone();
+                        if config != before {
+                            self.config = config;
+                            self.follow(&before)?;
+                            self.state.wide = self.config.wide;
+                            self.state.quiet = self.config.hide_when_idle && self.settings.is_none();
+                            self.state.no_ai = !self.config.usage;
+                            self.notices.allow(self.config.notify.clone());
+                            self.set_keys();
+                            ai::follow(self.config.logged);
+                            self.fill_settings(None, None)?;
+                            self.refresh()?;
+                        }
+                    }
+                }
                 Event::Media(track, players, favourite) => self.media(track.map(|t| *t), players, favourite)?,
                 Event::Levels(levels) => {
                     if let Some(m) = &self.views.music {

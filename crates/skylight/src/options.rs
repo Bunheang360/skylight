@@ -705,7 +705,7 @@ impl App {
         self.follow(&before)?;
         // Leaves edits made in the file alone unless something changed here.
         if let_go || (save && self.config != before) {
-            let _ = self.config.save();
+            let _ = self.config.save_changes(&before);
         }
         self.follow_link()?;
         if window {
@@ -718,7 +718,7 @@ impl App {
     }
 
     /// Applies what is different from `before`.
-    fn follow(&mut self, before: &Config) -> Result<()> {
+    pub(super) fn follow(&mut self, before: &Config) -> Result<()> {
         let now = self.config.clone();
         if let Some(chat) = self.chat.as_ref().filter(|_| now.discord_app != before.discord_app) {
             chat.use_app(&now.discord_app);

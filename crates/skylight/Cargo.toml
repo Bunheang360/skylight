@@ -9,6 +9,7 @@ description = "A lightweight, native island for the top of the desktop."
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+notify = "8"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
