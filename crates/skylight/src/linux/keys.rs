@@ -107,6 +107,19 @@ pub fn clear(_: u32, count: usize) {
     if kde::session() {
         return kde::clear_keys(count);
     }
+    clear_gnome(count);
+}
+
+/// Takes them out of every desktop, as Skylight is removed. The user may have
+/// had it on GNOME before. KDE has none left once the island is gone.
+pub fn forget(count: usize) {
+    if kde::session() {
+        kde::clear_keys(count);
+    }
+    clear_gnome(count);
+}
+
+fn clear_gnome(count: usize) {
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else { return };
     let mine: Vec<String> = (1..=count).map(ours).collect();
     let mut all = paths(&list);
