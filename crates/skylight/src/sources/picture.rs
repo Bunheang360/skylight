@@ -32,6 +32,7 @@ fn packed(kit: Kit) -> &'static [u8] {
     match kit {
         Kit::Edgerunners => include_bytes!("../../assets/themes/edgerunners.jpg"),
         Kit::Spider => include_bytes!("../../assets/themes/spider.jpg"),
+        Kit::Hunter => include_bytes!("../../assets/themes/hunter.jpg"),
     }
 }
 
@@ -80,6 +81,7 @@ fn folder(slot: usize) -> PathBuf {
     match Kit::ALL.get(slot.wrapping_sub(1)) {
         Some(Kit::Edgerunners) => all.join("edgerunners"),
         Some(Kit::Spider) => all.join("spider"),
+        Some(Kit::Hunter) => all.join("hunter"),
         None => all,
     }
 }
@@ -113,6 +115,7 @@ pub fn sample(kit: Kit) -> Option<(Vec<u8>, u32)> {
     let at = match kit {
         Kit::Edgerunners => (30, 40),
         Kit::Spider => (52, 0),
+        Kit::Hunter => (55, 0),
     };
     let (pixels, size) = decode(packed(kit), SIDE).ok()?;
     Some(square(&pixels, size, at))

@@ -39,7 +39,7 @@ Open the island and click the gear beside it. Everything you change shows on the
 
 - **Themes:** plain colours, three kinds of glass, or your own picture. Each has its own
   colour, blur, tint, outline and light to adjust.
-- **Edgerunners and Spider-Man:** themes with a picture, an outline and corners of their own. With
+- **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
   **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
   brings the first one back. Your own corners return when you choose another theme.
 - **Corners:** round, cut straight across, or **Slash**, which cuts two opposite ones. The size goes

@@ -23,16 +23,18 @@ pub enum Corner {
 pub enum Kit {
     Edgerunners,
     Spider,
+    Hunter,
 }
 
 impl Kit {
-    pub const ALL: [Self; 2] = [Self::Edgerunners, Self::Spider];
+    pub const ALL: [Self; 3] = [Self::Edgerunners, Self::Spider, Self::Hunter];
 
     /// Where its own picture looks best.
     fn spot(self) -> Spot {
         match self {
             Self::Edgerunners => Spot { zoom: 125, across: 4, down: 35 },
             Self::Spider => Spot { zoom: 100, across: 50, down: 30 },
+            Self::Hunter => Spot { zoom: 130, across: 0, down: 35 },
         }
     }
 }
@@ -132,7 +134,7 @@ const fn plain(
     Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None }
 }
 
-pub const PRESETS: [Preset; 12] = [
+pub const PRESETS: [Preset; 13] = [
     plain("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
     plain("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
     plain("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
@@ -151,6 +153,10 @@ pub const PRESETS: [Preset; 12] = [
         name: "Spider-Man", back: Back::Picture, tint: [6, 3, 18], cover: 48, blur: 0, vivid: 120, edge: 100, shine: 0,
         line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider),
     },
+    Preset {
+        name: "Hunter x Hunter", back: Back::Picture, tint: [4, 14, 5], cover: 54, blur: 0, vivid: 115, edge: 100, shine: 0,
+        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter),
+    },
 ];
 
 impl Default for Theme {
@@ -160,7 +166,7 @@ impl Default for Theme {
             back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
             line: p.line, pen: p.pen, corner: Corner::Round, round: 42, kept: None, kit: None,
             pictures: Default::default(),
-            spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot()],
+            spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot()],
         }
     }
 }
@@ -297,7 +303,7 @@ mod tests {
     #[test]
     fn presets_know_themselves_and_are_in_range() {
         for (i, p) in PRESETS.iter().enumerate() {
-            let mut t = Theme { pictures: [Some("a.png".into()), None, None], ..Default::default() };
+            let mut t = Theme { pictures: [Some("a.png".into()), None, None, None], ..Default::default() };
             t.apply(i);
             assert_eq!((t.preset(), t.pictures[0].as_deref()), (Some(i), Some("a.png")));
             assert_eq!(t.clone().tidy(), t, "{}", p.name);
@@ -331,6 +337,7 @@ mod tests {
             t.apply(PRESETS.iter().position(|p| p.kit == Some(kit)).unwrap());
             assert_eq!((t.slot(), t.art(), t.spot()), (n + 1, Some(Art::Own(kit)), kit.spot()));
         }
+        t.apply(11);
         t.pictures[2] = Some("b.png".into());
         t.centre(2);
         assert_eq!((t.art(), t.spot()), (Some(Art::File("b.png".into())), Spot::default()));

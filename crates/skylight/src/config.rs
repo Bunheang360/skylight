@@ -151,6 +151,7 @@ fn kit_name(kit: Kit) -> &'static str {
     match kit {
         Kit::Edgerunners => "edgerunners",
         Kit::Spider => "spider",
+        Kit::Hunter => "hunter",
     }
 }
 
@@ -326,8 +327,8 @@ impl Config {
              # Size of the corners, and their style: round, cut or slash.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
-             # A theme with a picture and corners of its own: edgerunners or spider, and\n\
-             # the corners to go back to after it.\n\
+             # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
+             # and the corners to go back to after it.\n\
              theme_kit = {}\n\
              theme_corners_before = {}\n\
              # Your picture for each theme that has one, and how it sits: zoom, from the\n\
@@ -462,8 +463,8 @@ mod tests {
             theme: Theme {
                 back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, corner: Corner::Slash, round: 8,
                 kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
-                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into())],
-                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default()],
+                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
+                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],
                 ..Default::default()
             },
             notch: true,

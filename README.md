@@ -29,7 +29,7 @@ when you point at it, and gets out of the way of your windows.
 - **Calls:** time, volume and mute while your microphone is in use, and who is talking.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
-- **Your look:** twelve themes, a floating island or a notch, round or cut corners, and your own background picture.
+- **Your look:** thirteen themes, a floating island or a notch, round or cut corners, and your own background picture.
 
 It is written in Rust and small: about 5 MB of memory at rest on Windows, and 10 to 20 MB while you use it.
 macOS and Linux need [a little](docs/macos.md#what-is-different) [more](docs/linux.md#what-is-different).
@@ -170,8 +170,8 @@ security problems privately, as [SECURITY.md](SECURITY.md) describes.
 [MIT](LICENSE). The fonts, Inter and Noto Sans Khmer, are under the SIL Open Font License, whose text is
 beside them in `crates/skylight/assets`.
 
-The pictures of the Edgerunners and Spider-Man themes, in `crates/skylight/assets/themes`, are not under the
-MIT License. They belong to their owners.
+The pictures of the Edgerunners, Spider-Man and Hunter x Hunter themes, in `crates/skylight/assets/themes`,
+are not under the MIT License. They belong to their owners.
 
 Names and marks of other products belong to their owners. Skylight is not made or endorsed by them.
 
