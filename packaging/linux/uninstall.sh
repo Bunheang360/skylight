@@ -25,7 +25,10 @@ if [ -d "$place" ]; then
 fi
 for f in skylight skylight-hook sky logo.svg; do rm -f "$to/$f"; done
 rmdir "$to" 2>/dev/null || true
+# What an update downloaded.
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/Skylight/update"
+rmdir "${XDG_CACHE_HOME:-$HOME/.cache}/Skylight" 2>/dev/null || true
 if [ "${1:-}" = "--settings" ]; then
-    for f in settings.txt usage.json; do rm -f "$config/Skylight/$f"; done
+    for f in settings.txt usage.json update.txt; do rm -f "$config/Skylight/$f"; done
 fi
 echo Removed.

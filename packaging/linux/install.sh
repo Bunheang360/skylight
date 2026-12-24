@@ -30,14 +30,28 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 to=$data/Skylight
 autostart=$config/autostart/skylight.desktop
 mkdir -p "$to" "$data/applications" "$HOME/.local/bin"
+# What went wrong before the end leaves an island that was open closed.
+quit=no
+ended() {
+    for f in skylight skylight-hook sky; do rm -f "$to/$f.new"; done
+    if [ $quit = yes ] && [ $launch = yes ] && [ -x "$to/skylight" ]; then
+        open
+    fi
+}
+open() {
+    # On its own, so closing this terminal does not close the island.
+    systemd-run --user --quiet --collect --slice=app.slice -p KillMode=process "$to/skylight" 2>/dev/null ||
+        nohup "$to/skylight" >/dev/null 2>&1 &
+}
+trap ended EXIT
+# All of it is there before anything is replaced.
+for f in skylight skylight-hook sky; do cp "$from/$f" "$to/$f.new"; done
 # Ask a running island to leave, so it starts again as the new one.
 "$from/skylight" --quit || true
+quit=yes
 sleep 1
-for f in skylight skylight-hook sky; do
-    # Replaced, not written over: an old copy may still be running.
-    rm -f "$to/$f"
-    cp "$from/$f" "$to/$f"
-done
+# Replaced, not written over: an old copy may still be running.
+for f in skylight skylight-hook sky; do mv -f "$to/$f.new" "$to/$f"; done
 # The drawing, as many desktops cannot read the Windows icon.
 icon=$here/logo.svg
 [ -f "$icon" ] || icon=$here/../../crates/skylight/assets/logo.svg
@@ -75,11 +89,8 @@ if [ $extension = yes ] && [ "${release:-0}" -ge 45 ] && [ -d "$source" ] && com
         *) gsettings set org.gnome.shell enabled-extensions "['$id']"; again=yes ;;
     esac
 fi
-if [ $launch = yes ]; then
-    # On its own, so closing this terminal does not close the island.
-    systemd-run --user --quiet --collect --slice=app.slice -p KillMode=process "$to/skylight" 2>/dev/null ||
-        nohup "$to/skylight" >/dev/null 2>&1 &
-fi
+quit=no
+[ $launch = no ] || open
 echo "It connects to your AI tools through their settings files. Turn that off under AI tools."
 echo "Installed to $to. The sky command is in ~/.local/bin."
 [ $startup = no ] || echo "It opens when you sign in. Turn that off in its settings, under General."

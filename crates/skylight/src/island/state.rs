@@ -17,7 +17,7 @@ pub enum Kind {
     /// Memory in use.
     Memory,
     /// A newer version of this app.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     Update,
     /// Settings.
     Menu,

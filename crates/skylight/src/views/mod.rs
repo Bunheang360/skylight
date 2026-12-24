@@ -17,8 +17,7 @@ pub mod run;
 pub mod status;
 pub mod tick;
 pub mod touch;
-#[cfg(windows)]
-#[path = "../windows/views/update.rs"]
+#[cfg(not(target_os = "macos"))]
 pub mod update;
 pub mod voice;
 

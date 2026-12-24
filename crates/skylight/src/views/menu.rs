@@ -14,8 +14,8 @@ const HEAD: f32 = 50.0;
 const ROW: f32 = 42.0;
 const FOOT: f32 = 14.0;
 /// More rows than this scroll.
-/// On Windows the first page has one more when there is an update.
-const SHOWN: usize = if cfg!(windows) { 9 } else { 8 };
+/// The first page has one more when there is an update, which a Mac never says.
+const SHOWN: usize = if cfg!(target_os = "macos") { 8 } else { 9 };
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
@@ -136,13 +136,13 @@ pub enum Pick {
     AppPage,
     Start,
     /// Get the newer version, or look for one.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     Update,
     /// Not now.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     Later,
     /// Look for newer versions at all.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     Updates,
     Quit,
     /// Where the system lets an app notify without a pop-up.

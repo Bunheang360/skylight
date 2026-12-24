@@ -150,7 +150,7 @@ notifications that Windows keeps points to. Nothing is sent anywhere.
 service. Turn them off in settings. Titles from a web
 browser are not sent unless you made the browser your favourite player.
 
-**Updates.** On Windows, the island asks GitHub after it opens, and then once a day, which release is the newest. The request
+**Updates.** On Windows and Linux, the island asks GitHub after it opens, and then once a day, which release is the newest. The request
 says nothing about you or your version. A new version is only downloaded and installed when you click
 **Update**. Turn the question off with **Check for updates**, under **General** in the settings.
 

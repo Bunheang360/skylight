@@ -156,7 +156,7 @@ impl App {
     /// The first page of the quick menu.
     fn first_rows(&self) -> Vec<Row> {
         let more = |label, page| Row::new(label, End::More, Pick::Page(page));
-        #[cfg_attr(not(windows), allow(unused_mut))]
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut rows = vec![
             self.timing(),
             more("Themes", Page::Look),
@@ -167,7 +167,7 @@ impl App {
             Row::new("All settings", End::More, Pick::Window),
             Row::new("Quit", End::Nothing, Pick::Quit),
         ];
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         rows.splice(0..0, self.update_row());
         rows
     }
@@ -354,12 +354,12 @@ impl App {
                     at: FONTS.iter().position(|f| f.1 == c.font.as_deref()), what: Which::Font,
                 });
                 items.push(Item::Head(""));
-                #[cfg(windows)]
+                #[cfg(not(target_os = "macos"))]
                 {
                     items.push(Item::Row(self.version_row()));
                     items.push(on("Check for updates", c.updates, Pick::Updates, "Asks GitHub once a day. Installs nothing without your click"));
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
                 {
                     let version = End::Word(env!("CARGO_PKG_VERSION"));
                     items.push(Item::Row(Row { label: "Version".into(), note: String::new(), end: version, pick: None }));
@@ -719,11 +719,11 @@ impl App {
                 c.startup = !autostart::enabled();
                 autostart::set(c.startup);
             }
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             Pick::Update => self.update_now()?,
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             Pick::Later => self.leave_update()?,
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             Pick::Updates => c.updates ^= true,
             Pick::Quit => os::quit(),
         }

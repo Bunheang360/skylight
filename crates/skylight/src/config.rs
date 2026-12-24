@@ -70,7 +70,7 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
-    /// Look for newer versions of this app. Only on Windows so far.
+    /// Look for newer versions of this app. Not on a Mac so far.
     pub updates: bool,
     /// Connect to the AI tool that needs it when the island opens.
     pub hooked: bool,
@@ -457,7 +457,7 @@ impl Config {
             self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
             self.discord_app,
-            if cfg!(windows) {
+            if !cfg!(target_os = "macos") {
                 format!("# Look for a newer version once a day. It is only installed after a click.\nlook_for_updates = {}\n", yes(self.updates))
             } else {
                 String::new()
@@ -499,8 +499,8 @@ mod tests {
             lyrics: false,
             replies: false,
             private: true,
-            // Elsewhere the file does not have it.
-            updates: !cfg!(windows),
+            // On a Mac the file does not have it.
+            updates: cfg!(target_os = "macos"),
             calls: false,
             numbers: false,
             hooked: false,

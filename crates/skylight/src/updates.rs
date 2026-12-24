@@ -23,7 +23,7 @@ impl App {
             return Ok(());
         }
         if self.updates.next.is_none() {
-            // The setup is done with its files by now.
+            // The setup or installer is done with its files by now.
             update::clean();
         }
         let now = Instant::now();

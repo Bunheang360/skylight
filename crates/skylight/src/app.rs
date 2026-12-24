@@ -33,8 +33,8 @@ use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
 #[path = "options.rs"]
 mod options;
-#[cfg(windows)]
-#[path = "windows/updates.rs"]
+#[cfg(not(target_os = "macos"))]
+#[path = "updates.rs"]
 mod updates;
 // A Mac offers the calls of Windows, so it runs the same file.
 #[cfg_attr(any(windows, target_os = "macos"), path = "windows/app.rs")]
@@ -57,7 +57,7 @@ const REST: Duration = Duration::from_secs(90);
 const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
 /// A new version is worth a longer look, as it has a question.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 const OFFER: Duration = Duration::from_secs(10);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
@@ -188,7 +188,7 @@ pub struct App {
     tight: bool,
     beat: u32,
     settings: Option<Settings>,
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     updates: updates::Updates,
     /// Colours of the theme as the sliders have them. Black alone would forget
     /// its hue.
@@ -227,7 +227,7 @@ struct Views {
     status: Option<StatusView>,
     memory: Option<Memory>,
     menu: Option<Menu>,
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     update: Option<crate::views::update::UpdateView>,
 }
 
@@ -246,7 +246,7 @@ impl Views {
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             Kind::Update => self.update.as_mut().map(|v| v as _),
         }
     }
@@ -402,7 +402,7 @@ impl App {
             tight: false,
             beat: 0,
             settings: None,
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             updates: Default::default(),
             seen: None,
             behind: None,
@@ -601,7 +601,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu, #[cfg(windows)] Kind::Update] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu, #[cfg(not(target_os = "macos"))] Kind::Update] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -837,7 +837,7 @@ impl App {
                         self.bubble.seen(shot.real)?;
                     }
                 }
-                #[cfg(windows)]
+                #[cfg(not(target_os = "macos"))]
                 Event::Update(news) => self.update_news(news)?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
@@ -1294,7 +1294,7 @@ impl App {
             let current = match kind {
                 Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
                 Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
-                #[cfg(windows)]
+                #[cfg(not(target_os = "macos"))]
                 Kind::Update => self.updates.state.offers().is_some(),
                 _ => true,
             };
@@ -1429,7 +1429,7 @@ impl App {
         self.press = os::pointer().filter(|_| !self.spent);
         self.focus_changed();
         let link = self.views.call.as_mut().and_then(Call::take);
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         let link = link.or_else(|| self.views.update.as_mut().and_then(|v| v.take()));
         if let Some(pick) = link.or_else(|| self.views.menu.as_mut().and_then(Menu::take)) {
             return self.picked(pick, false);
@@ -1726,7 +1726,7 @@ impl App {
             self.sync_ai();
             self.refresh()?;
             if id == Timer::Minute as usize {
-                #[cfg(windows)]
+                #[cfg(not(target_os = "macos"))]
                 self.look_for_updates()?;
                 self.save_memory();
             }
@@ -1757,7 +1757,7 @@ impl App {
         self.state.alert(kind);
         self.start(Timer::Alert, match kind {
             Kind::Status => BRIEF,
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             Kind::Update => {
                 self.mentioned();
                 OFFER

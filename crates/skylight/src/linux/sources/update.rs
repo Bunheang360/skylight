@@ -1,0 +1,118 @@
+//! Installing a newer version with the installer in its package.
+
+use super::Version;
+use crate::{autostart, boot};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Error, Read, Result};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const SETUP: &str = "skylight-linux-x86_64.tar.gz";
+/// The folder in it.
+const INSIDE: &str = "skylight-linux-x86_64";
+
+/// False for a copy that no installer put there, such as one just built, and
+/// where the package would not run.
+pub fn installed() -> bool {
+    let own = std::env::current_exe().and_then(fs::canonicalize);
+    cfg!(target_arch = "x86_64") && own.is_ok_and(|exe| fs::canonicalize(home()).is_ok_and(|at| exe.parent() == Some(&at)))
+}
+
+fn data() -> PathBuf {
+    boot::folder("XDG_DATA_HOME", ".local/share")
+}
+
+fn home() -> PathBuf {
+    data().join("Skylight")
+}
+
+/// The user's own, as others can write to the one for temporary files.
+pub fn folder() -> PathBuf {
+    boot::folder("XDG_CACHE_HOME", ".cache").join("Skylight/update")
+}
+
+pub fn sum(file: &Path) -> Result<String> {
+    let mut file = fs::File::open(file)?;
+    let mut part = vec![0u8; 64 << 10];
+    let mut hash = Sha256::new();
+    loop {
+        let read = file.read(&mut part)?;
+        if read == 0 {
+            return Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect());
+        }
+        hash.update(&part[..read]);
+    }
+}
+
+/// Unpacks the package and runs its installer. That ends this program, so
+/// coming back from here means that it did not get that far.
+pub fn run(package: &Path, version: Version) -> Result<()> {
+    let to = package.with_file_name("new");
+    fs::create_dir(&to)?;
+    let done = quiet("tar").arg("-xzf").arg(package).arg("-C").arg(&to).arg("--no-same-owner").status()?;
+    let from = to.join(INSIDE);
+    // It may need a newer system than this one, which has to show before
+    // anything is replaced.
+    if !done.success() || !answers(&from.join("skylight"), version) {
+        return Err(Error::other("does not run here"));
+    }
+    let extension = data().join("gnome-shell/extensions/skylight@coppsary.github.io").exists();
+    let status = quiet("sh")
+        .arg(from.join("install.sh"))
+        .args(choices(autostart::enabled(), extension))
+        // Goes on when this program ends, however it was started.
+        .process_group(0)
+        .status()?;
+    Err(Error::other(format!("the installer ended with {status}")))
+}
+
+fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(program);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
+}
+
+/// True if this program starts and is the version it should be.
+fn answers(program: &Path, version: Version) -> bool {
+    let said = quiet(program).arg("--version").stdout(Stdio::piped()).output();
+    said.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == version.to_string())
+}
+
+/// What the user has now, so an update changes neither.
+fn choices(startup: bool, extension: bool) -> Vec<&'static str> {
+    let all = [("--no-startup", startup), ("--no-extension", extension)];
+    all.iter().filter(|c| !c.1).map(|c| c.0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_users_choices_are_kept() {
+        assert!(choices(true, true).is_empty());
+        assert_eq!(choices(false, true), ["--no-startup"]);
+        assert_eq!(choices(false, false), ["--no-startup", "--no-extension"]);
+    }
+
+    #[test]
+    fn only_the_right_program_is_installed() {
+        let own = Version::own();
+        // Says something else, does not say it is fine, or is not there.
+        for program in ["/bin/echo", "/bin/false", "/nowhere/skylight"] {
+            assert!(!answers(Path::new(program), own), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_package_that_is_none_is_left_alone() {
+        let at = std::env::temp_dir().join(format!("skylight-test-package-{}", std::process::id()));
+        fs::create_dir(&at).unwrap();
+        let package = at.join(SETUP);
+        fs::write(&package, "<html>").unwrap();
+        assert!(run(&package, Version::own()).is_err());
+        fs::remove_dir_all(&at).unwrap();
+    }
+}

@@ -20,8 +20,7 @@ pub mod notices;
 pub mod picture;
 pub mod power;
 pub mod run;
-#[cfg(windows)]
-#[path = "../windows/sources/update.rs"]
+#[cfg(not(target_os = "macos"))]
 pub mod update;
 pub mod voice;
 #[cfg_attr(windows, path = "../windows/sources/volume.rs")]
@@ -69,7 +68,7 @@ pub enum Event {
     Linked(Option<voice::Trouble>),
     Notice(Box<notices::Notice>),
     /// About a newer version of this app.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     Update(update::News),
     /// Master volume or output device changed.
     Volume,
