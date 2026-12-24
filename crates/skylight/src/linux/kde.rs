@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::Duration;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::zvariant::OwnedValue;
 use zbus::MatchRule;
 
 /// Whether this is a Plasma session.
@@ -119,7 +120,12 @@ pub fn watch(keep: fn(Option<Vec<Told>>)) {
         let load = |owner: String| {
             let there = !owner.is_empty();
             *OWNER.lock().unwrap() = owner;
-            if !there || run(asked, SCRIPT, &code).is_none() {
+            // KWin can be too busy to answer while the user signs in.
+            let done = there && (0..5).any(|again| {
+                std::thread::sleep(Duration::from_secs(again));
+                run(asked, SCRIPT, &code).is_some()
+            });
+            if !done {
                 keep(None);
             }
         };
@@ -270,9 +276,33 @@ fn values<'a>(text: &'a str, key: &str) -> HashMap<&'a str, &'a str> {
     all
 }
 
+/// How the connected touchpads scroll, as KWin has it. None without one, or
+/// if KWin does not say, as on X11.
+fn touchpads() -> Option<bool> {
+    const DEVICES: &str = "/org/kde/KWin/InputDevice";
+    let link = link()?;
+    let all = |path: &str, face: &str| -> Option<HashMap<String, OwnedValue>> {
+        let face = &(face,);
+        link.call_method(Some(KWIN), path, Some("org.freedesktop.DBus.Properties"), "GetAll", face).ok()?.body().deserialize().ok()
+    };
+    let names = all(DEVICES, "org.kde.KWin.InputDeviceManager")?.remove("devicesSysNames")?;
+    let mut natural = None;
+    for name in Vec::<String>::try_from(names).ok()? {
+        let device = all(&format!("{DEVICES}/{name}"), "org.kde.KWin.InputDevice")?;
+        let is = |what: &str| device.get(what).and_then(bus::yes) == Some(true);
+        if is("touchpad") {
+            natural = Some(natural == Some(true) || is("naturalScroll"));
+        }
+    }
+    natural
+}
+
 /// Plasma starts out without natural scrolling, and keeps what each touchpad
 /// is set to.
 pub fn natural_scroll() -> bool {
+    if let Some(natural) = touchpads() {
+        return natural;
+    }
     let touchpad = |group: &str| group.to_lowercase().contains("touchpad");
     values(&file("kcminputrc"), "NaturalScroll").iter().any(|(g, v)| touchpad(g) && *v == "true")
 }
