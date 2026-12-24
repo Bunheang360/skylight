@@ -327,7 +327,7 @@ impl Voice {
         let y = self.foot();
         let switch = |x: f32, on: bool, glyphs: [&icons::Icon; 2], word: &str| -> Result<()> {
             c.pill((x, y, BUTTON.0, BUTTON.1), &if on { c.white(0.95)? } else { c.white(0.16)? });
-            let ink = if on { RED } else { (1.0, 1.0, 1.0) };
+            let ink = if on { RED } else { crate::theme::ink() };
             tinted(c, glyphs[on as usize], (x + 22.0, y + BUTTON.1 / 2.0), 19.0, ink, 1.0)?;
             let area = (x + 37.0, y, BUTTON.0 - 40.0, BUTTON.1);
             c.text.draw(c.dc, word, style(14.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)
@@ -335,7 +335,7 @@ impl Voice {
         switch(PAD, room.muted || room.deaf, [&icons::MIC, &icons::MIC_OFF], "Mute")?;
         switch(DEAFEN_X, room.deaf, [&icons::HEADPHONES, &icons::HEADPHONES_OFF], "Deafen")?;
         if self.sound.is_some() {
-            tinted(c, &icons::SPEAKER, (self.loud_x() - 17.0, y + BUTTON.1 / 2.0), 19.0, (1.0, 1.0, 1.0), 0.6)?;
+            tinted(c, &icons::SPEAKER, (self.loud_x() - 17.0, y + BUTTON.1 / 2.0), 19.0, crate::theme::ink(), 0.6)?;
         }
         Ok(())
     }
@@ -356,7 +356,7 @@ fn face(ui: &Ui, c: &Canvas, p: &Person, at: (f32, f32), radius: f32) -> Result<
     c.disc(at, radius, &c.color(tint, 1.0)?);
     let letter: String = p.name.chars().find(|l| l.is_alphanumeric()).into_iter().flat_map(char::to_uppercase).collect();
     let area = (at.0 - radius, at.1 - radius, radius * 2.0, radius * 2.0);
-    c.text.draw(c.dc, &letter, style(radius * 1.05, 650.0, Align::Center), area, &c.white(1.0)?)
+    c.text.draw(c.dc, &letter, style(radius * 1.05, 650.0, Align::Center), area, &c.color((1.0, 1.0, 1.0), 1.0)?)
 }
 
 impl Activity for Voice {

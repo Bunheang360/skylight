@@ -42,6 +42,8 @@ mod os;
 
 /// Argument that lets a new process wait for the old one.
 pub const AGAIN: &str = "--again";
+/// And the one that has it show the settings, where the user was.
+const SHOW: &str = "--settings";
 const IDLE: (f32, f32) = (126.0, PILL);
 const GAP: f32 = 8.0;
 /// Canvas below the island, for springs that overshoot.
@@ -208,6 +210,8 @@ pub struct App {
     /// second holds those right of a camera.
     extras: Extras,
     extras_right: Extras,
+    /// The island has had a look once.
+    dressed: bool,
     battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
@@ -269,6 +273,10 @@ pub fn run() -> Result<()> {
     with(|a| {
         a.windows.hang(a.config.notch)?;
         a.dress()?;
+        a.dressed = true;
+        if std::env::args().any(|arg| arg == SHOW) {
+            a.open_settings(Page::Look)?;
+        }
         a.start(Timer::Minute, Duration::from_secs(60));
         a.start(Timer::Look, LOOK);
         let _ = power::start(a.windows.input);
@@ -370,7 +378,13 @@ impl App {
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;
         let (windows, compositor, host) = os::open()?;
-        let ui = Ui::new(compositor, windows.scale, moves(&config), config.font.as_deref())?;
+        // Before anything is drawn.
+        crate::theme::set_paper(config.theme.paper() && windows.camera().is_none());
+        crate::theme::set_cute(config.theme.ribbon);
+        crate::theme::set_accent(config.theme.line);
+        // The theme's rounded font, where the system has it.
+        let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
+        let ui = Ui::new(compositor, windows.scale, moves(&config), rounded.or(config.font.as_deref()))?;
         let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
         screen.SetStretch(CompositionStretch::Fill)?;
         picture.SetStretch(CompositionStretch::UniformToFill)?;
@@ -392,6 +406,7 @@ impl App {
         Ok(Self {
             extras,
             extras_right,
+            dressed: false,
             battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),

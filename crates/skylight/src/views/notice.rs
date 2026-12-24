@@ -61,7 +61,7 @@ impl Notice {
             match &d.icon {
                 Some(i) if d.round => ui.gpu.circle(c.dc, &i.pixels, i.side, middle, ICON / 2.0)?,
                 Some(i) => ui.gpu.rounded(c.dc, &i.pixels, i.side, middle, ICON, 10.0)?,
-                None => tinted(c, &icons::BELL, middle, 28.0, (1.0, 1.0, 1.0), 0.9)?,
+                None => tinted(c, &icons::BELL, middle, 28.0, crate::theme::ink(), 0.9)?,
             }
             let top = (height - 22.0 - lines as f32 * LINE) / 2.0;
             let title = style(16.0, 620.0, Align::Left);

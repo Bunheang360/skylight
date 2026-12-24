@@ -164,7 +164,7 @@ impl Call {
                 c.text.draw(c.dc, &time, style(20.0, 600.0, Align::Right), area, &c.white(1.0)?)?;
                 if self.mic.found() {
                     c.pill(MUTE, &if muted { c.white(0.95)? } else { c.white(0.16)? });
-                    let ink = if muted { RED } else { (1.0, 1.0, 1.0) };
+                    let ink = if muted { RED } else { crate::theme::ink() };
                     let y = MUTE.1 + MUTE.3 / 2.0;
                     tinted(c, glyph, (MUTE.0 + 38.0, y), 20.0, ink, 1.0)?;
                     let word = "Mute";
@@ -183,10 +183,10 @@ impl Call {
                     let room = area.0 - x - 10.0;
                     c.text.draw(c.dc, &text, style(14.0, 540.0, Align::Left), (x, LINK_Y, room, LINK_H), &c.white(0.85)?)?;
                     c.pill(area, &if button.main { c.color(BLUE, 1.0)? } else { c.white(0.16)? });
-                    c.text.draw(c.dc, &button.text, style(14.0, 640.0, Align::Center), area, &c.white(1.0)?)?;
+                    c.text.draw(c.dc, &button.text, style(14.0, 640.0, Align::Center), area, &if button.main { c.color((1.0, 1.0, 1.0), 1.0)? } else { c.white(1.0)? })?;
                 }
                 if self.sound.is_some() {
-                    tinted(c, &icons::SPEAKER, (self.loud_x() - 18.0, LOUD_Y), 20.0, (1.0, 1.0, 1.0), 0.6)?;
+                    tinted(c, &icons::SPEAKER, (self.loud_x() - 18.0, LOUD_Y), 20.0, crate::theme::ink(), 0.6)?;
                 }
                 Ok(())
             }),

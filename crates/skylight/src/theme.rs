@@ -1,6 +1,8 @@
 //! What the island is made of: a plain colour, glass, or a picture. What is on
 //! it is white, so no setting may make it bright. Only its outline may be.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Back {
     Solid,
@@ -87,6 +89,8 @@ pub struct Theme {
     pub snow: bool,
     /// Christmas trees and a string of lights, likewise.
     pub tree: bool,
+    /// A bow on the corner, with a pattern inside.
+    pub ribbon: bool,
     /// Corners of the open island, and their size in DIPs.
     pub corner: Corner,
     pub round: u32,
@@ -109,6 +113,71 @@ pub const ZOOM: (u32, u32) = (100, 300);
 /// Brightest colour, for the same reason.
 pub const LIGHT: f32 = 0.45;
 
+/// The white of a paper island, which has dark writing instead of white.
+pub const PAPER: [u8; 3] = [255, 250, 250];
+
+/// Whether what is drawn now goes on paper.
+static ON_PAPER: AtomicBool = AtomicBool::new(false);
+
+/// Whether the Ribbon theme's own icons take the place of the usual ones.
+static CUTE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_cute(on: bool) {
+    CUTE.store(on, Relaxed);
+}
+
+pub fn cute() -> bool {
+    CUTE.load(Relaxed)
+}
+
+/// The Ribbon theme's colour, which is that of its outline.
+static ACCENT: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_accent([r, g, b]: [u8; 3]) {
+    ACCENT.store(u32::from_be_bytes([0, r, g, b]), Relaxed);
+}
+
+pub fn set_paper(on: bool) {
+    ON_PAPER.store(on, Relaxed);
+}
+
+pub fn on_paper() -> bool {
+    ON_PAPER.load(Relaxed)
+}
+
+/// Draws for a dark background, such as the settings window, whatever the
+/// island is made of.
+pub fn in_the_dark<T>(draw: impl FnOnce() -> T) -> T {
+    let was = (ON_PAPER.swap(false, Relaxed), CUTE.swap(false, Relaxed));
+    let out = draw();
+    ON_PAPER.store(was.0, Relaxed);
+    CUTE.store(was.1, Relaxed);
+    out
+}
+
+/// What text and icons are drawn with.
+pub fn ink() -> (f32, f32, f32) {
+    if on_paper() { (0.17, 0.09, 0.11) } else { (1.0, 1.0, 1.0) }
+}
+
+/// What is drawn on a patch of ink.
+pub fn inverse() -> (f32, f32, f32) {
+    if on_paper() { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) }
+}
+
+/// A colour taken from a cover, which is too bright to read on paper.
+pub fn accent(of: (f32, f32, f32)) -> (f32, f32, f32) {
+    if !on_paper() {
+        return of;
+    }
+    let [_, r, g, b] = ACCENT.load(Relaxed).to_be_bytes();
+    let (r, g, b) = rgb([r, g, b]);
+    // A pale one is deepened, to stay legible.
+    let light = 0.3 * r + 0.6 * g + 0.1 * b;
+    let part = (0.4 / light.max(0.01)).min(1.0);
+    (r * part, g * part, b * part)
+}
+
 pub struct Preset {
     pub name: &'static str,
     pub back: Back,
@@ -118,6 +187,7 @@ pub struct Preset {
     pub kit: Option<Kit>,
     pub snow: bool,
     pub tree: bool,
+    pub ribbon: bool,
     blur: u32,
     vivid: u32,
     edge: u32,
@@ -137,10 +207,10 @@ impl Preset {
 const fn plain(
     name: &'static str, back: Back, tint: [u8; 3], cover: u32, blur: u32, vivid: u32, edge: u32, shine: u32,
 ) -> Preset {
-    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false, tree: false }
+    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false, tree: false, ribbon: false }
 }
 
-pub const PRESETS: [Preset; 14] = [
+pub const PRESETS: [Preset; 15] = [
     plain("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
     plain("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
     plain("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
@@ -153,19 +223,23 @@ pub const PRESETS: [Preset; 14] = [
     plain("Picture", Back::Picture, [0, 0, 0], 38, 0, 100, 24, 0),
     Preset {
         name: "Edgerunners", back: Back::Picture, tint: [36, 13, 3], cover: 60, blur: 0, vivid: 125, edge: 100, shine: 0,
-        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false, tree: false,
+        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false, tree: false, ribbon: false,
     },
     Preset {
         name: "Spider-Man", back: Back::Picture, tint: [6, 3, 18], cover: 48, blur: 0, vivid: 120, edge: 100, shine: 0,
-        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false, tree: false,
+        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false, tree: false, ribbon: false,
     },
     Preset {
         name: "Hunter x Hunter", back: Back::Picture, tint: [4, 14, 5], cover: 54, blur: 0, vivid: 115, edge: 100, shine: 0,
-        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false, tree: false,
+        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false, tree: false, ribbon: false,
     },
     Preset {
         name: "Christmas", back: Back::Solid, tint: [98, 10, 22], cover: 100, blur: 0, vivid: 100, edge: 70, shine: 22,
-        line: [255, 205, 110], pen: 1, corners: None, kit: None, snow: true, tree: true,
+        line: [255, 205, 110], pen: 1, corners: None, kit: None, snow: true, tree: true, ribbon: false,
+    },
+    Preset {
+        name: "Ribbon", back: Back::Solid, tint: PAPER, cover: 100, blur: 0, vivid: 100, edge: 100, shine: 0,
+        line: [218, 16, 40], pen: 3, corners: None, kit: None, snow: false, tree: false, ribbon: true,
     },
 ];
 
@@ -174,7 +248,7 @@ impl Default for Theme {
         let p = &PRESETS[0];
         Self {
             back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
-            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, corner: Corner::Round, round: 42, kept: None, kit: None,
+            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, corner: Corner::Round, round: 42, kept: None, kit: None,
             pictures: Default::default(),
             spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot()],
         }
@@ -195,17 +269,24 @@ impl Theme {
         self.kept = kept;
         (self.back, self.tint, self.cover, self.blur, self.vivid) = (p.back, p.tint, p.cover, p.blur, p.vivid);
         (self.edge, self.shine, self.line, self.pen, self.kit) = (p.edge, p.shine, p.line, p.pen, p.kit);
-        (self.snow, self.tree) = (p.snow, p.tree);
+        (self.snow, self.tree, self.ribbon) = (p.snow, p.tree, p.ribbon);
+    }
+
+    /// White, with dark writing.
+    pub fn paper(&self) -> bool {
+        self.back == Back::Solid && self.tint == PAPER
     }
 
     /// The preset this still is, if nothing was changed since. A kit stays
     /// itself, as its picture does.
     pub fn preset(&self) -> Option<usize> {
         PRESETS.iter().position(|p| {
+            // The Ribbon theme stays itself in any colour.
+            let line = if p.ribbon { self.line } else { p.line };
             p.kit == self.kit
                 && (p.kit.is_some()
-                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, p.line, p.pen, p.snow, p.tree)
-                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen, self.snow, self.tree))
+                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, line, p.pen, (p.snow, p.tree, p.ribbon))
+                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen, (self.snow, self.tree, self.ribbon)))
         })
     }
 
@@ -258,7 +339,7 @@ impl Theme {
             *s = Spot { zoom: within(s.zoom, ZOOM), across: s.across.min(100), down: s.down.min(100) };
         }
         let (h, s, v) = to_hsv(self.tint);
-        if v > LIGHT + 0.01 {
+        if v > LIGHT + 0.01 && !self.paper() {
             self.tint = from_hsv(h, s, LIGHT);
         }
         self

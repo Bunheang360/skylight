@@ -19,7 +19,6 @@ const TEXT: Style = style(13.5, 600.0, Align::Left);
 const EMOJI: Style = style(16.0, 500.0, Align::Left);
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
-const WHITE: (f32, f32, f32) = (1.0, 1.0, 1.0);
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Part {
@@ -164,7 +163,7 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
             let tint = match (plugged, level) {
                 (true, _) => GREEN,
                 (false, 0..=20) => RED,
-                _ => WHITE,
+                _ => crate::theme::ink(),
             };
             let top = middle - CELL.1 / 2.0;
             // The case, its tip, and how full it is.

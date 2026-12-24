@@ -63,7 +63,7 @@ impl Sheet {
         let roll = ui.c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&roll)?;
         put.InsertAtTop(&root)?;
-        Ok(Self { root, roll, rows: vec![], width, high: 0.0, total: 0.0, now: None, from: 0.0, browsing: None, accent: (1.0, 1.0, 1.0) })
+        Ok(Self { root, roll, rows: vec![], width, high: 0.0, total: 0.0, now: None, from: 0.0, browsing: None, accent: crate::theme::ink() })
     }
 
     /// Moves to another column. The lines have to be filled in again.
@@ -216,7 +216,7 @@ impl Sheet {
             }
             let size = (self.width + EDGE * 2.0, row.h);
             let lit = self.now == Some(i);
-            let ink = if lit { self.accent } else { (1.0, 1.0, 1.0) };
+            let ink = if lit { self.accent } else { crate::theme::ink() };
             let layer = ui.layer(size, |c| write(c, &row.text, self.width, row.h, ink))?;
             // Lines grow from their first letters.
             layer.visual.SetCenterPoint(ui.v3((EDGE, row.h / 2.0)))?;
@@ -261,7 +261,7 @@ impl Sheet {
             let row = &mut self.rows[i];
             let Some((_, layer)) = &row.drawn else { continue };
             if row.lit != lit {
-                let ink = if lit { accent } else { (1.0, 1.0, 1.0) };
+                let ink = if lit { accent } else { crate::theme::ink() };
                 layer.redraw(ui, |c| write(c, &row.text, width, row.h, ink))?;
                 row.lit = lit;
             }

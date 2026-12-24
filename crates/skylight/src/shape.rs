@@ -2,6 +2,7 @@
 
 use crate::island::pull::Bend;
 use crate::render::{blur, path};
+use crate::ribbon::Ribbon;
 use crate::snow::Snow;
 use crate::tree::Tree;
 use crate::theme::{rgb, Back, Corner, Theme};
@@ -102,6 +103,7 @@ struct Paint {
     lines: Vec<ShapeVisual>,
     snow: Option<Snow>,
     tree: Option<Tree>,
+    ribbon: Option<Ribbon>,
 }
 
 /// Size of a corner. In a low body it is half the height.
@@ -313,8 +315,8 @@ impl Shape {
         };
         // The brush stays the same when its picture changes.
         let same = self.paint.as_ref().is_some_and(|p| {
-            (p.back, p.notch, p.corner, p.camera, p.snow.is_some(), p.tree.is_some())
-                == (back, notch, self.corner, self.camera, theme.snow, theme.tree)
+            (p.back, p.notch, p.corner, p.camera, p.snow.is_some(), p.tree.is_some(), p.ribbon.is_some())
+                == (back, notch, self.corner, self.camera, theme.snow, theme.tree, theme.ribbon)
         });
         if !same {
             self.skin.Children()?.RemoveAll()?;
@@ -334,6 +336,9 @@ impl Shape {
         let (size, open) = (self.rest, !self.sealed);
         if let Some(tree) = self.paint.as_mut().and_then(|p| p.tree.as_mut()) {
             tree.fit(ui, open)?;
+        }
+        if let Some(ribbon) = self.paint.as_mut().and_then(|p| p.ribbon.as_mut()) {
+            ribbon.fit(ui, open)?;
         }
         self.snow().map_or(Ok(()), |s| s.fit(ui, size, open))
     }
@@ -469,6 +474,7 @@ impl Shape {
             camera: self.camera, black: vec![], lines: vec![],
             snow: if theme.snow { Some(Snow::new(ui)?) } else { None },
             tree: if theme.tree { Some(Tree::new(ui)?) } else { None },
+            ribbon: if theme.ribbon { Some(Ribbon::new(ui, notch, theme.line)?) } else { None },
         };
         let put = self.skin.Children()?;
         let fill = c.CreateContainerVisual()?;
@@ -502,6 +508,10 @@ impl Shape {
         }
         put.InsertAtTop(&outline)?;
         paint.lines.push(outline.clone());
+        if let Some(ribbon) = &paint.ribbon {
+            self.follow(ui, &ribbon.bow, "Offset", "Vector3(p.x - b.Size.X / 2, 0, 0)")?;
+            put.InsertAtTop(&ribbon.bow)?;
+        }
         if !notch {
             return Ok(paint);
         }
@@ -623,6 +633,10 @@ impl Shape {
             self.follow(ui, &tree.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
             put.InsertAtTop(&tree.root)?;
         }
+        if let Some(ribbon) = paint.ribbon.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &ribbon.middle, "Offset", "Vector3(p.x, 0, 0)")?;
+            put.InsertAtTop(&ribbon.inside)?;
+        }
         if let Some(snow) = paint.snow.as_ref().filter(|_| part == Part::Body) {
             self.follow(ui, &snow.sky, "Offset", "Vector3(p.x, 0, 0)")?;
             self.follow(ui, &snow.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
@@ -686,6 +700,9 @@ impl Paint {
     }
 
     fn tune(&self, ui: &Ui, theme: &Theme) -> Result<()> {
+        if let Some(ribbon) = &self.ribbon {
+            ribbon.recolour(ui, theme.line)?;
+        }
         let cover = if self.back == Back::Solid { 1.0 } else { theme.cover as f32 / 100.0 };
         for brush in &self.tints {
             brush.SetColor(color(rgb(theme.tint), cover))?;
