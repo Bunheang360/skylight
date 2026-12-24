@@ -32,6 +32,7 @@ mod render;
 mod settings;
 mod shape;
 mod snow;
+mod ribbon;
 mod tree;
 mod sources;
 mod theme;

@@ -189,7 +189,7 @@ impl Canvas<'_> {
         self.dc.pixels.borrow_mut().fill(Color::from_rgba(r, g, b, 1.0).unwrap_or(Color::BLACK));
     }
     pub fn white(&self, a: f32) -> Result<Brush> {
-        self.color((1.0, 1.0, 1.0), a)
+        self.color(crate::theme::ink(), a)
     }
     /// A spot of colour that fades out towards `radius`.
     pub fn glow(&self, at: (f32, f32), radius: f32, (r, g, b): (f32, f32, f32), a: f32) -> Result<Brush> {

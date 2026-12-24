@@ -94,7 +94,7 @@ impl Memory {
             Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
                 c.arc(small, 12.5, 2.4, 1.0, &c.color(tint, 0.25)?)?;
                 c.arc(small, 12.5, 2.4, part, &c.color(tint, 1.0)?)?;
-                tinted(c, &icons::MEMORY, small, 15.0, (1.0, 1.0, 1.0), 0.95)?;
+                tinted(c, &icons::MEMORY, small, 15.0, crate::theme::ink(), 0.95)?;
                 let area = (PILL - 3.0, 0.0, BALL - PILL - 2.0, PILL);
                 c.text.draw(c.dc, &format!("{number}%"), style(13.0, 650.0, Align::Center), area, &c.white(1.0)?)
             }),

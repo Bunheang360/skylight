@@ -4,6 +4,7 @@ use super::draft::{self, Draft, Key, FIELD};
 use super::mascot::{self, Mascot};
 use super::parts::tinted;
 use super::tick::Tick;
+use crate::theme::ink;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons;
@@ -70,7 +71,6 @@ type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
 const ORANGE: Rgb = (1.0, 0.62, 0.04);
 const RED: Rgb = (1.0, 0.27, 0.23);
-const WHITE: Rgb = (1.0, 1.0, 1.0);
 
 struct Session {
     id: String,
@@ -779,7 +779,7 @@ impl Ai {
                 let used = if numbers { self.model.tools[front].used(now) } else { used };
                 self.ring.redraw(ui, |c| match used {
                     Some(used) if numbers => {
-                        let tint = if used >= 0.7 { strain(used) } else { WHITE };
+                        let tint = if used >= 0.7 { strain(used) } else { ink() };
                         let area = (0.0, 0.0, PILL, PILL);
                         c.text.draw(c.dc, &percent(used), PERCENT, area, &c.color(tint, 1.0)?)
                     }
@@ -821,8 +821,8 @@ impl Ai {
             };
             // Under what the tool is doing, when the limit starts over.
             let below = busy.as_ref().and(resets.clone());
-            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), WHITE));
-            let alpha = if tint == WHITE { 0.6 } else { 1.0 };
+            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), ink()));
+            let alpha = if tint == ink() { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
             if let Some(text) = below {
                 c.text.draw(c.dc, &text, style(12.0, 500.0, Align::Left), (PAD, y + 55.0, wide, 18.0), &c.white(0.4)?)?;
@@ -836,17 +836,17 @@ impl Ai {
             let (what, tint) = match s.phase {
                 Phase::Waiting => ("Needs you".into(), ORANGE),
                 Phase::Working => (format!("Working {}", span(now - s.began)), GREEN),
-                Phase::Done => (format!("Finished {} ago", span(now - s.at)), WHITE),
-                _ => ("Open".into(), WHITE),
+                Phase::Done => (format!("Finished {} ago", span(now - s.at)), ink()),
+                _ => ("Open".into(), ink()),
             };
-            let alpha = if tint == WHITE { 0.5 } else { 1.0 };
+            let alpha = if tint == ink() { 0.5 } else { 1.0 };
             c.disc((PAD + 5.0, y), 3.5, &c.color(tint, alpha)?);
             let (x, mid) = (PAD + 20.0, w - PAD - 150.0);
             let name = if s.folder.is_empty() { label(tool) } else { s.folder.clone() };
             c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0, mid - x, 22.0), &c.white(0.95)?)?;
             c.text.draw(c.dc, &what, style(12.5, 500.0, Align::Right), (mid, y - 11.0, 126.0, 22.0), &c.color(tint, alpha)?)?;
             let mark = if s.reply.is_some() { &icons::MORE } else { &icons::GO };
-            tinted(c, mark, (w - PAD - 8.0, y), 16.0, WHITE, 0.45)?;
+            tinted(c, mark, (w - PAD - 8.0, y), 16.0, ink(), 0.45)?;
         }
         Ok(())
     }
@@ -854,8 +854,8 @@ impl Ai {
     fn draw_reply(&self, c: &Canvas) -> Result<()> {
         let Some((tool, s, reply, from)) = self.open_reply() else { return Ok(()) };
         let w = self.col.width;
-        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, WHITE, 0.8)?;
-        tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
+        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, ink(), 0.8)?;
+        tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, ink(), 0.8)?;
         let title = if self.failed { "That did not arrive. Try again".into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, w - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
         let h = self.page();
@@ -1197,7 +1197,7 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
     if !numbers && i != AGENT {
         ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
     }
-    let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
+    let tint = used.filter(|u| *u >= 0.7).map_or(ink(), strain);
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
     c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
 }
@@ -1220,7 +1220,7 @@ fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -
         }
     };
     c.text.draw(c.dc, &(what + &more), style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
-    tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, WHITE, 0.8)?;
+    tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, ink(), 0.8)?;
     let h = card.page();
     c.text.page(c.dc, card.text(), BODY, (PAD, ASK_TOP, width - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
     thumb(c, ASK_TOP, h, card.long, card.from, width)?;
@@ -1239,7 +1239,7 @@ fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -
     c.text.draw(c.dc, if plan { "Keep planning" } else { "Deny" }, bold, deny, &c.white(1.0)?)?;
     let allow = (PAD + wide + 10.0, top, wide, BUTTON);
     let (text, back, front) = match (card.can_allow(), whole) {
-        (true, _) => (if plan { "Start" } else { "Allow" }, 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
+        (true, _) => (if plan { "Start" } else { "Allow" }, 0.95, c.color(crate::theme::inverse(), 1.0)?),
         (_, true) => (if plan { "Scroll to start" } else { "Scroll to allow" }, 0.1, c.white(0.5)?),
         _ => (if plan { "Too long to start here" } else { "Too long to allow" }, 0.1, c.white(0.5)?),
     };
@@ -1265,7 +1265,7 @@ fn draw_options(c: &Canvas, card: &Card, q: &Question, typing: bool, width: f32)
             let at = (PAD + wide - 20.0, y + tall / 2.0);
             c.disc(at, 9.0, &c.white(if on { 0.95 } else { 0.14 })?);
             if on {
-                tinted(c, &icons::CHECK, at, 13.0, (0.0, 0.0, 0.0), 1.0)?;
+                tinted(c, &icons::CHECK, at, 13.0, crate::theme::inverse(), 1.0)?;
             }
         }
     }

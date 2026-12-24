@@ -6,7 +6,7 @@ use crate::guide::Step;
 use crate::settings::Item;
 use crate::sources::voice::BACK;
 use crate::sources::picture::{self, Picture};
-use crate::theme::{from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
+use crate::theme::{set_accent, cute, set_cute, on_paper, set_paper, from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
 use crate::render::text::Text;
 use crate::shape::Under;
 use crate::views::menu::{End, Pick, Row, Slide, Which};
@@ -287,6 +287,8 @@ impl App {
                 items.push(Item::Head("Christmas"));
                 items.push(on("Snow globe", t.snow, Pick::Snow, "With any theme. Open, swipe or pull the island to shake it"));
                 items.push(on("Tree and lights", t.tree, Pick::Tree, "With any theme. The trees show while the island is open"));
+                items.push(Item::Head("Ribbon"));
+                items.push(on("Bow and pattern", t.ribbon, Pick::Ribbon, "With any theme. Takes the colour of the outline"));
                 items.push(Item::Head("Background picture"));
                 let own = &t.pictures[t.slot()];
                 let name = own.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
@@ -693,6 +695,7 @@ impl App {
             Pick::LyricsBeside => c.lyrics_beside ^= true,
             Pick::Snow => c.theme.snow ^= true,
             Pick::Tree => c.theme.tree ^= true,
+            Pick::Ribbon => c.theme.ribbon ^= true,
             Pick::Wide => {
                 c.wide ^= true;
                 self.state.wide = c.wide;
@@ -911,7 +914,24 @@ impl App {
 
     /// Gives the island the look from the settings.
     pub(super) fn dress(&mut self) -> Result<()> {
-        let theme = self.config.theme.clone();
+        let mut theme = self.config.theme.clone();
+        // A camera is black, so a white island cannot join it.
+        if theme.paper() && self.windows.camera().is_some() {
+            theme.tint = [98, 10, 22];
+        }
+        // Much is drawn only once, so a change of ink or icons starts afresh.
+        if self.dressed && (theme.paper(), theme.ribbon) != (on_paper(), cute()) {
+            let _ = self.config.save();
+            if let Ok(exe) = std::env::current_exe() {
+                if std::process::Command::new(exe).args([AGAIN, SHOW]).spawn().is_ok() {
+                    os::quit();
+                    return Ok(());
+                }
+            }
+        }
+        set_paper(theme.paper());
+        set_cute(theme.ribbon);
+        set_accent(theme.line);
         let glass = theme.back == Back::Glass;
         // Glass must not see itself where it looks at the whole screen.
         self.windows.private(self.config.private || (glass && behind::hides()));
@@ -928,8 +948,8 @@ impl App {
             _ => Under::Nothing,
         };
         self.main.dress(&self.ui, &theme, self.config.notch, under)?;
-        // Too small for snow and trees.
-        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ..theme }, false, under)?;
+        // Too small for decorations.
+        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, ..theme }, false, under)?;
         if let Some(size) = self.seen {
             self.main.seen(size)?;
             self.bubble.seen(size)?;

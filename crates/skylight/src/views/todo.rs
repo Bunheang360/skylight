@@ -372,7 +372,14 @@ impl Todo {
         let first = (self.from / ROW).round() as usize;
         let (going, undo) = (self.going, self.gone.is_some());
         self.card.redraw(ui, |c| {
-            c.text.draw(c.dc, "To-do", style(14.0, 650.0, Align::Left), (PAD, 14.0, 160.0, 20.0), &c.white(0.95)?)?;
+            // A theme with marks of its own has a bolder title too.
+            let themed = crate::theme::cute();
+            let (size, heavy, title) = if themed {
+                (16.5, 800.0, c.color(crate::theme::accent((1.0, 1.0, 1.0)), 1.0)?)
+            } else {
+                (14.0, 650.0, c.white(0.95)?)
+            };
+            c.text.draw(c.dc, "To-do", style(size, heavy, Align::Left), (PAD, 14.0, 160.0, 20.0), &title)?;
             let note = match list.left() {
                 0 if count > 0 => "All done".into(),
                 0 => String::new(),
@@ -470,7 +477,16 @@ impl Todo {
 
 fn draw_task(c: &Canvas, task: &Task, width: f32, y: f32) -> Result<()> {
     let (repeat, cross) = (repeat_x(width), cross_x(width));
-    if task.done {
+    if crate::theme::cute() {
+        // The Ribbon theme's hearts: an outline, then a full one with its tick.
+        let colour = crate::theme::accent((1.0, 1.0, 1.0));
+        if task.done {
+            tinted(c, &icons::HEART, (CHECK_X, y), 22.0, colour, 1.0)?;
+            tinted(c, &icons::CHECK, (CHECK_X, y - 0.5), 10.0, (1.0, 1.0, 1.0), 1.0)?;
+        } else {
+            tinted(c, &icons::HEART_LINE, (CHECK_X, y), 19.0, colour, 0.85)?;
+        }
+    } else if task.done {
         c.disc((CHECK_X, y), 9.0, &c.color(GREEN, 1.0)?);
         tinted(c, &icons::CHECK, (CHECK_X, y), 14.0, (1.0, 1.0, 1.0), 1.0)?;
     } else {
@@ -479,7 +495,7 @@ fn draw_task(c: &Canvas, task: &Task, width: f32, y: f32) -> Result<()> {
     let area = (TEXT_X, y - 10.0, repeat - NEAR - TEXT_X, 20.0);
     let ink = c.white(if task.done { 0.4 } else { 0.95 })?;
     c.text.draw(c.dc, &task.text, style(13.5, 520.0, Align::Left), area, &ink)?;
-    let (tint, alpha) = if task.daily { (BLUE, 1.0) } else { ((1.0, 1.0, 1.0), 0.25) };
+    let (tint, alpha) = if task.daily { (BLUE, 1.0) } else { (crate::theme::ink(), 0.25) };
     tinted(c, &icons::REPEAT, (repeat, y), 17.0, tint, alpha)?;
     icon(c, &icons::CROSS, (cross, y), 15.0, 0.4)
 }

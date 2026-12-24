@@ -116,6 +116,7 @@ pub enum Pick {
     Wide,
     Snow,
     Tree,
+    Ribbon,
     Idle,
     Lyrics,
     /// The full lyrics beside the player, or over it.
@@ -287,7 +288,7 @@ impl Menu {
                 let x = width - PAD - sw;
                 c.pill((x, middle - sh / 2.0, sw, sh), &if on { c.color(GREEN, 1.0)? } else { c.white(0.22)? });
                 let knob = if on { x + sw - sh / 2.0 } else { x + sh / 2.0 };
-                c.disc((knob, middle), sh / 2.0 - 2.0, &c.white(1.0)?);
+                c.disc((knob, middle), sh / 2.0 - 2.0, &c.color((1.0, 1.0, 1.0), 1.0)?);
                 Ok(())
             }
             End::More => icon(c, &icons::MORE, (width - PAD - 6.0, middle), 18.0, 0.45),

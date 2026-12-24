@@ -44,6 +44,10 @@ Open the island and click the gear beside it. Everything you change shows on the
 - **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
   **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
   brings the first one back. Your own corners return when you choose another theme.
+- **Ribbon:** a white theme with red edges, a bow on the corner of the island, and a faint pattern of bows, cats,
+  hearts and paws. **Hue** and **Richness** under **Outline** turn it any colour. It has icons of its own, and on Linux
+  a rounded font, Quicksand, if that is installed, whichever font you chose. The tasks of your to-do have hearts to tick. Under **Ribbon** you can have the bow
+  and pattern with any other theme. A screen with a camera shows it in red.
 - **Christmas:** a red snow globe with a string of lights along the top and Christmas trees in the snow. The snow
   lies in a pile until you open the island, swipe to another card or pull it. Then it swirls up, falls and piles up
   again. More falls while the island is open, and the pile grows up to a limit. Under **Christmas** you can have the
