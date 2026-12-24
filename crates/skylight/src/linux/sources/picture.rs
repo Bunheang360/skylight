@@ -13,9 +13,9 @@ pub(super) fn ready(_: bool) {}
 pub(super) fn ask() -> Result<PathBuf> {
     const KINDS: &str = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico";
     let mut zenity = Command::new("zenity");
-    zenity.args(["--file-selection", "--title=Choose a background", &format!("--file-filter=Pictures | {KINDS}")]);
+    zenity.args(["--file-selection", "--title=Choose a picture", &format!("--file-filter=Pictures | {KINDS}")]);
     let mut other = Command::new("kdialog");
-    other.args(["--title", "Choose a background", "--getopenfilename", ".", &format!("{KINDS}|Pictures")]);
+    other.args(["--title", "Choose a picture", "--getopenfilename", ".", &format!("{KINDS}|Pictures")]);
     // Whichever of them the desktop comes with.
     let (first, then) = if crate::kde::session() { (&mut other, &mut zenity) } else { (&mut zenity, &mut other) };
     let done = first.output().or_else(|_| then.output())?;

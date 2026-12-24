@@ -34,6 +34,11 @@ pub(super) fn day(at: i64) -> String {
     format(at, "%Y-%m-%d")
 }
 
+/// The weekday and the day of the month.
+pub(super) fn date(at: i64) -> String {
+    format(at, "%a %-d")
+}
+
 /// Local clock time, with the weekday when it is not soon.
 pub(super) fn moment(at: i64, now: i64) -> String {
     let time = format(at, if twelve_hours() { "%l:%M %p" } else { "%H:%M" });

@@ -20,7 +20,7 @@ pub(super) fn ask() -> Result<PathBuf> {
             pszName: w!("Pictures"),
             pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif"),
         }])?;
-        dialog.SetTitle(w!("Choose a background"))?;
+        dialog.SetTitle(w!("Choose a picture"))?;
         dialog.Show(None)?;
         let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = PathBuf::from(name.to_string()?);

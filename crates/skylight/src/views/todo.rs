@@ -222,6 +222,11 @@ impl Todo {
         Ok(true)
     }
 
+    /// Tasks still to be done.
+    pub fn left(&self) -> usize {
+        self.list.left()
+    }
+
     pub fn typing(&self) -> bool {
         self.typing
     }

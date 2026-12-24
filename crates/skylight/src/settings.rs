@@ -64,9 +64,10 @@ const LINK: f32 = 68.0;
 const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
-const TABS: [Tab; 10] = [
+const TABS: [Tab; 11] = [
     (Page::Look, "Appearance", &icons::DROP, (0.35, 0.34, 0.84)),
     (Page::Island, "Island", &icons::ISLAND, (0.3, 0.3, 0.33)),
+    (Page::Bar, "Bar", &icons::STAR, (0.93, 0.42, 0.62)),
     (Page::Notices, "Alerts", &icons::BELL, (1.0, 0.27, 0.23)),
     (Page::Music, "Music", &icons::NOTE, (0.98, 0.18, 0.38)),
     (Page::Ai, "AI tools", &icons::PROMPT, (0.85, 0.47, 0.2)),

@@ -28,6 +28,7 @@ pub enum Page {
     Island,
     Focus,
     Todo,
+    Bar,
     Keys,
     Music,
     Ai,
@@ -63,6 +64,7 @@ pub enum Slide {
 /// Settings with a few values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
+    BarIcon,
     Style,
     Corner,
     Animations,
@@ -100,6 +102,16 @@ pub enum Pick {
     Page(Page),
     Focus,
     Todo,
+    BarClock,
+    BarDate,
+    BarAi,
+    BarBattery,
+    BarTasks,
+    /// Take the icon for the bar from the clipboard, choose a picture for it,
+    /// or do without.
+    PasteIcon,
+    IconPicture,
+    NoIcon,
     Hush,
     Wide,
     Snow,

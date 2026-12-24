@@ -12,6 +12,7 @@
 - [Memory](#memory)
 - [Focus timer](#focus-timer)
 - [To-do](#to-do)
+- [Your own things on the bar](#your-own-things-on-the-bar)
 - [Builds and tests](#builds-and-tests)
 - [Shortcuts](#shortcuts)
 - [Settings](#settings)
@@ -134,6 +135,17 @@ done, and it is removed. The cross removes it too. Five tasks show at once, and 
 The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
 Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.
 
+## Your own things on the bar
+
+Under **Bar** in settings you can put the time, the date, the battery, the number of tasks left and an
+icon of your own left of the music. Click the number of tasks to open the list.
+Switch off **AI tools** there to keep usage off the bar. You can still open the island and swipe to it. For the icon, pick an emoji, or copy your own emoji or emoticon and click
+**Paste emoji or emoticon**, or choose a picture such as a PNG, which is cut to a square. Your own things are all off at first and need the wide bar.
+If the bar gets too long, as can happen with music and several AI tools on it, the last of them are left out until there is room.
+
+On a bar split round a Mac's camera they are shared between the two outer ends, as evenly as they can be, and both sides grow to hold them.
+If there is no room, as can happen with long sides and several AI tools, they are not shown.
+
 ## Builds and tests
 
 Put `sky` in front of a command:
@@ -169,5 +181,6 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
 | **To-do** | Its card |
+| **Bar** | Time, date, battery, tasks left and your own icon |
 | **Shortcuts** | On or off, and which keys |
 | **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |

@@ -27,6 +27,17 @@ fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
 }
 
+/// Offered for the icon on the bar.
+const EMOJI: [&str; 6] = ["\u{1f338}", "\u{2b50}", "\u{1f525}", "\u{1f319}", "\u{1f431}", "\u{1f340}"];
+
+/// Copied text that is short enough to be an icon.
+fn short(text: &str) -> Option<String> {
+    let text = text.trim();
+    let fits = (1..=16).contains(&text.chars().count()) && !text.contains(|c: char| c.is_control() || c.is_whitespace());
+    // A path would be taken for a picture.
+    (fits && !std::path::Path::new(text).is_absolute()).then(|| text.into())
+}
+
 /// Brings up the chat app, where the question appears.
 fn show_chat() {
     let all = sources::calls::running();
@@ -371,6 +382,37 @@ impl App {
                 let card = switch(add, c.todo_card, Pick::Todo);
                 items.push(Item::Row(card.note("Swipe sideways on the open card to find it, then type a task".into())));
             }
+            Page::Bar => {
+                // Split round a camera, it is always the wide bar.
+                let room = if c.notch_split && self.windows.camera().is_some() {
+                    "On both sides of the camera"
+                } else if c.wide {
+                    "Left of the music"
+                } else {
+                    "Needs Wide bar, under Island"
+                };
+                items.push(on("Time", c.bar_clock, Pick::BarClock, room));
+                items.push(on("Date", c.bar_date, Pick::BarDate, "The weekday and the day"));
+                items.push(on("Battery", c.bar_battery, Pick::BarBattery, "On a computer that has one"));
+                items.push(on("Tasks left", c.bar_tasks, Pick::BarTasks, "Needs the to-do list"));
+                items.push(on("AI tools", c.bar_ai, Pick::BarAi, "Usage and work in progress. Requests still pop up"));
+                items.push(Item::Head("Your icon"));
+                let picture = std::path::Path::new(&c.bar_icon).is_absolute();
+                let note = match &trouble {
+                    Some(trouble) => trouble.clone(),
+                    None if picture => "Using your picture".into(),
+                    None => "Or copy your own and paste it below".into(),
+                };
+                items.push(Item::Choice {
+                    label: "Emoji", note, options: EMOJI.to_vec(),
+                    at: EMOJI.iter().position(|e| *e == c.bar_icon), what: Which::BarIcon,
+                });
+                items.push(Item::Row(Row::new("Paste emoji or emoticon", End::Nothing, Pick::PasteIcon)));
+                items.push(Item::Row(Row::new("Choose a picture", End::More, Pick::IconPicture).note("Such as a PNG".into())));
+                if !c.bar_icon.is_empty() {
+                    items.push(Item::Row(Row::new("Remove the icon", End::Nothing, Pick::NoIcon)));
+                }
+            }
             Page::Keys => {
                 let note = if self.taken.is_empty() { String::new() } else { format!("{} in use elsewhere", self.taken.join(", ")) };
                 items.push(on("Keyboard shortcuts", c.shortcuts, Pick::Keys, &note));
@@ -629,6 +671,21 @@ impl App {
             Pick::Devices => c.devices ^= true,
             Pick::Focus => c.focus_card ^= true,
             Pick::Todo => c.todo_card ^= true,
+            Pick::BarClock => c.bar_clock ^= true,
+            Pick::BarDate => c.bar_date ^= true,
+            Pick::BarAi => {
+                c.bar_ai ^= true;
+                self.state.ai_off_bar = !c.bar_ai;
+            }
+            Pick::BarBattery => c.bar_battery ^= true,
+            Pick::BarTasks => c.bar_tasks ^= true,
+            Pick::Choose(Which::BarIcon, i) => c.bar_icon = EMOJI.get(i).copied().unwrap_or_default().into(),
+            Pick::PasteIcon => match window::clipboard(self.windows.input).as_deref().and_then(short) {
+                Some(text) => c.bar_icon = text,
+                None => trouble = Some("Copy one first: up to 16 characters, no spaces".into()),
+            },
+            Pick::IconPicture => picture::choose_icon(),
+            Pick::NoIcon => c.bar_icon.clear(),
             Pick::Hush => c.quiet_break ^= true,
             Pick::Lyrics => c.lyrics ^= true,
             Pick::LyricsBeside => c.lyrics_beside ^= true,
@@ -834,6 +891,13 @@ impl App {
             // Closes it, should it be open.
             self.state.set_live(Kind::Todo, false);
         }
+        if now.bar_icon != before.bar_icon {
+            picture::forget_icon(&before.bar_icon);
+            self.load_icon();
+        }
+        if (now.bar_clock, now.bar_date) != (before.bar_clock, before.bar_date) {
+            self.clock();
+        }
         if (now.focus, now.rest) != (before.focus, before.rest) {
             if let Some(view) = &mut self.views.focus {
                 view.lengths(&self.ui, now.focus, now.rest)?;
@@ -877,6 +941,25 @@ impl App {
         let seen = self.config.theme.back == Back::Glass && self.drawn.2 > 0.0 && !self.unseen();
         // A little more than the island, for springs that overshoot.
         behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
+    }
+
+    /// The user chose a picture for the icon on the bar.
+    pub(super) fn icon_chosen(&mut self, chosen: std::result::Result<String, String>) -> Result<()> {
+        let trouble = match chosen {
+            Ok(path) => {
+                let old = std::mem::replace(&mut self.config.bar_icon, path);
+                if old != self.config.bar_icon {
+                    picture::forget_icon(&old);
+                }
+                let _ = self.config.save();
+                // Also when a file of the same name took its place.
+                self.load_icon();
+                self.refresh()?;
+                None
+            }
+            Err(trouble) => Some(trouble),
+        };
+        self.fill_settings(Some(Page::Bar), trouble)
     }
 
     /// A picture was read, or could not be.
@@ -936,6 +1019,16 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emoji_or_emoticon_can_be_the_icon() {
+        for text in ["\u{1f98a}", ":)", "=)", r"¯\_(ツ)_/¯", " ^_^\n"] {
+            assert_eq!(short(text).as_deref(), Some(text.trim()), "{text}");
+        }
+        for text in ["", "two words", "abcdefghijklmnopq"] {
+            assert_eq!(short(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn the_calls_page_asks_for_one_thing_at_a_time() {
