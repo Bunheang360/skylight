@@ -663,6 +663,13 @@ impl Settings {
                     c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.white(0.5)?);
                 }
             }
+            if p.snow {
+                c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.color(rgb(p.line), 0.8)?);
+                for (i, side) in [1.0, 1.6, 1.2, 1.8, 1.1, 1.5, 1.0].into_iter().enumerate() {
+                    let at = (body.0 + 12.0 + i as f32 * (body.2 - 24.0) / 6.0, body.1 + 6.0 + (i * 5 % 8) as f32 * 2.1);
+                    c.disc(at, side, &c.white(0.9)?);
+                }
+            }
             if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
             }

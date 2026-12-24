@@ -272,8 +272,8 @@ impl App {
 
     /// How often to draw what moves now, in frames of the display.
     fn pace(&self, screens: &Screens, frame: Duration) -> u32 {
-        // Half of a fast display is plenty for a slow turn.
-        let calm = if frame < Duration::from_millis(12) { 2 } else { 1 };
+        // About thirty a second is plenty for a slow turn, and for snow.
+        let calm = (Duration::from_millis(33).as_secs_f32() / frame.as_secs_f32()).round().max(1.0) as u32;
         match (screens.island.same.min(screens.settings.same) > STILL, self.host.c.lively()) {
             // Moving where nobody sees it, until something else happens.
             (true, _) if screens.drawn == self.host.c.clock() => 6,

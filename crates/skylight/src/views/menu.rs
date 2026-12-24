@@ -100,6 +100,7 @@ pub enum Pick {
     Focus,
     Hush,
     Wide,
+    Snow,
     Idle,
     Lyrics,
     /// Show or leave out this AI tool.

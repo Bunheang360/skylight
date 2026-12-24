@@ -224,6 +224,7 @@ impl Config {
                 }
                 "theme_line_colour" => c.theme.line = unhex(value).unwrap_or(c.theme.line),
                 "theme_line_width" => c.theme.pen = number(c.theme.pen),
+                "theme_snow" => c.theme.snow = on,
                 "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
                 "notch" => c.notch = on,
                 "notch_split" => c.notch_split = on,
@@ -324,6 +325,8 @@ impl Config {
              theme_shine = {}\n\
              theme_line_colour = {}\n\
              theme_line_width = {}\n\
+             # Snow inside the island, with any theme.\n\
+             theme_snow = {}\n\
              # Size of the corners, and their style: round, cut or slash.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
@@ -362,7 +365,7 @@ impl Config {
                 Back::Glass => "glass",
                 Back::Picture => "picture",
             },
-            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, t.round, corner_name(t.corner),
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), t.round, corner_name(t.corner),
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
@@ -461,7 +464,7 @@ mod tests {
     fn survives_a_round_trip() {
         let c = Config {
             theme: Theme {
-                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, corner: Corner::Slash, round: 8,
+                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, corner: Corner::Slash, round: 8,
                 kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
                 pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
                 spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],

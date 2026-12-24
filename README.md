@@ -12,9 +12,7 @@
 
 [Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing)
 
-<img src="docs/images/bar.png" alt="The closed bar with a song" width="252"><br><br>
-
-<img src="docs/images/player.png" alt="The open island with a song, its controls and the volume" width="520">
+<img src="docs/images/desktop.jpg" alt="A desktop with the open island at the top, showing a song, its controls and the volume" width="820">
 
 </div>
 
@@ -29,9 +27,9 @@ when you point at it, and gets out of the way of your windows.
 - **Calls:** time, volume and mute while your microphone is in use, and who is talking.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
-- **Your look:** thirteen themes, among them Edgerunners, Spider-Man and Hunter x Hunter, each with a picture of
-  its own. Choose a floating island or a notch, round or cut corners, the colour and width of the outline, and
-  your own picture, zoomed and placed as you like.
+- **Your look:** fourteen themes, among them Christmas with falling snow, and Edgerunners, Spider-Man and
+  Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
+  the colour and width of the outline, and your own picture, zoomed and placed as you like.
 - **Out of the way:** it can hide while an app window is where it sits, and comes back when that is gone.
 
 | Edgerunners | Spider-Man | Hunter x Hunter |
@@ -101,7 +99,7 @@ over any window, blur what is behind its glass, and bring your player to the fro
 The [user guide](docs/guide.md) has the rest.
 
 <div align="center">
-<img src="docs/images/settings.png" alt="The settings window with thirteen themes and colour sliders" width="640">
+<img src="docs/images/settings.png" alt="The settings window with fourteen themes and colour sliders" width="640">
 </div>
 
 ## Documentation

@@ -2,6 +2,7 @@
 
 use crate::island::pull::Bend;
 use crate::render::{blur, path};
+use crate::snow::{Snow, DEEP};
 use crate::theme::{rgb, Back, Corner, Theme};
 use crate::ui::Ui;
 use crate::views::parts::color;
@@ -55,6 +56,8 @@ pub struct Shape {
     /// all over to match, as it is while closed.
     camera: Option<f32>,
     sealed: bool,
+    /// Size it was last asked to take, for the snow.
+    rest: (f32, f32),
 }
 
 /// What lies under the colour, if anything does.
@@ -96,6 +99,9 @@ struct Paint {
     camera: Option<f32>,
     black: Vec<SpriteVisual>,
     lines: Vec<ShapeVisual>,
+    /// And the size and state it falls for.
+    snow: Option<Snow>,
+    falls: Option<((f32, f32), bool)>,
 }
 
 /// Size of a corner. In a low body it is half the height.
@@ -158,7 +164,7 @@ impl Shape {
         let haze = ui.haze()?;
         let me = Self {
             size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, layer, haze, content, pinned,
-            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false,
+            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size,
         };
 
         // Everything follows the animated values every frame.
@@ -195,7 +201,9 @@ impl Shape {
         self.root.SetSize(ui.v2(canvas))
     }
 
-    pub fn morph(&self, ui: &Ui, size: (f32, f32)) -> Result<()> {
+    pub fn morph(&mut self, ui: &Ui, size: (f32, f32)) -> Result<()> {
+        self.rest = size;
+        self.fall(ui)?;
         ui.spring_v2(&self.size, "to", ui.v2(size))
     }
 
@@ -294,17 +302,30 @@ impl Shape {
         };
         // The brush stays the same when its picture changes.
         let same = self.paint.as_ref().is_some_and(|p| {
-            (p.back, p.notch, p.corner, p.camera) == (back, notch, self.corner, self.camera)
+            (p.back, p.notch, p.corner, p.camera, p.snow.is_some()) == (back, notch, self.corner, self.camera, theme.snow)
         });
         if !same {
             self.skin.Children()?.RemoveAll()?;
-            let paint = self.build(ui, back, notch, under)?;
+            let paint = self.build(ui, back, notch, theme.snow, under)?;
             paint.seal(ui, self.sealed, None)?;
             self.paint = Some(paint);
+            self.fall(ui)?;
         }
         match &self.paint {
             Some(paint) => paint.tune(ui, theme),
             None => Ok(()),
+        }
+    }
+
+    /// Starts the snow over when the island opens, closes or changes its size.
+    fn fall(&mut self, ui: &Ui) -> Result<()> {
+        let now = (self.rest, !self.sealed);
+        match &mut self.paint {
+            Some(Paint { snow: Some(snow), falls, .. }) if *falls != Some(now) => {
+                *falls = Some(now);
+                snow.fall(ui, now.0, now.1)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -419,7 +440,7 @@ impl Shape {
         Ok(())
     }
 
-    fn build(&self, ui: &Ui, back: Back, notch: bool, under: Under) -> Result<Paint> {
+    fn build(&self, ui: &Ui, back: Back, notch: bool, snow: bool, under: Under) -> Result<Paint> {
         let c = &ui.c;
         let behind = match under {
             Under::Nothing => None,
@@ -433,6 +454,7 @@ impl Shape {
             wire: [stop(0.0)?, stop(1.0)?], strokes: vec![], curves: vec![],
             edge: [stop(0.0)?, stop(1.0)?],
             camera: self.camera, black: vec![], lines: vec![],
+            snow: if snow { Some(Snow::new(ui)?) } else { None }, falls: None,
         };
         let put = self.skin.Children()?;
         let fill = c.CreateContainerVisual()?;
@@ -582,6 +604,12 @@ impl Shape {
         }
         put.InsertAtTop(&light)?;
         paint.shine.push(light);
+        if let Some(snow) = paint.snow.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &snow.sky, "Offset", "Vector3(p.x, 0, 0)")?;
+            let (half, deep) = (Snow::half() * ui.scale, DEEP * ui.scale);
+            self.follow(ui, &snow.ground, "Offset", &format!("Vector3(p.x - {half}, b.Size.Y - p.up - {deep}, 0)"))?;
+            put.InsertAtTop(&snow.root)?;
+        }
 
         let Some(camera) = paint.camera else { return Ok(()) };
         let black = |alpha| color((0.0, 0.0, 0.0), alpha);

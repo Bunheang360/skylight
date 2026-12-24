@@ -6,7 +6,7 @@ use crate::guide::Step;
 use crate::settings::Item;
 use crate::sources::voice::BACK;
 use crate::sources::picture::{self, Picture};
-use crate::theme::{from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM};
+use crate::theme::{from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
 use crate::render::text::Text;
 use crate::shape::Under;
 use crate::views::menu::{End, Pick, Row, Slide, Which};
@@ -226,6 +226,8 @@ impl App {
                 items.push(slide("Hue", "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
                 items.push(slide("Richness", "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
                 items.push(slide("Light from above", "%", (0, 100), t.shine, Slide::Shine));
+                items.push(Item::Head("Snow"));
+                items.push(on("Falling snow", t.snow, Pick::Snow, "With any theme. It falls while the island is open"));
                 items.push(Item::Head("Background picture"));
                 let own = &t.pictures[t.slot()];
                 let name = own.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
@@ -574,6 +576,7 @@ impl App {
             Pick::Focus => c.focus_card ^= true,
             Pick::Hush => c.quiet_break ^= true,
             Pick::Lyrics => c.lyrics ^= true,
+            Pick::Snow => c.theme.snow ^= true,
             Pick::Wide => {
                 c.wide ^= true;
                 self.state.wide = c.wide;
@@ -781,7 +784,8 @@ impl App {
             _ => Under::Nothing,
         };
         self.main.dress(&self.ui, &theme, self.config.notch, under)?;
-        self.bubble.dress(&self.ui, &theme, false, under)?;
+        // Too small for snow.
+        self.bubble.dress(&self.ui, &Theme { snow: false, ..theme }, false, under)?;
         if let Some(size) = self.seen {
             self.main.seen(size)?;
             self.bubble.seen(size)?;

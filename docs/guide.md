@@ -42,6 +42,8 @@ Open the island and click the gear beside it. Everything you change shows on the
 - **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
   **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
   brings the first one back. Your own corners return when you choose another theme.
+- **Christmas:** a red theme with snow. Under **Snow** you can let it snow in any other theme too, until you
+  choose another one. It falls while the island is open, and lies still while it is closed.
 - **Corners:** round, cut straight across, or **Slash**, which cuts two opposite ones. The size goes
   from square to 42 pixels.
 - **Outline:** its strength, width and colour. The light from above takes the same colour.
@@ -57,7 +59,7 @@ and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).
 
-![The settings window with thirteen themes and colour sliders](images/settings.png)
+![The settings window with fourteen themes and colour sliders](images/settings.png)
 
 ## Players and sound
 
