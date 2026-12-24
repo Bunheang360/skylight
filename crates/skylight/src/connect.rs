@@ -150,20 +150,21 @@ fn installed_commands_in(text: &str) -> Option<bool> {
 pub fn renew(tool: usize, commands: bool) -> io::Result<()> {
     let path = settings(tool);
     let exe = target().to_string_lossy().replace('\\', "/");
-    let changed = renew_at(&path, &exe, tool, commands)?;
-    // Elsewhere an installer brings a newer hook program; on a Mac the app does.
-    #[cfg(target_os = "macos")]
-    let _ = changed;
-    #[cfg(target_os = "macos")]
-    place()?;
-    #[cfg(not(target_os = "macos"))]
-    if changed {
-        place()?;
-    }
+    renew_at(&path, &exe, tool, commands, |current| {
+        // Elsewhere an installer brings a newer hook program; on a Mac the app does.
+        if cfg!(target_os = "macos") || !current || !target().exists() {
+            place()?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
-fn renew_at(path: &Path, exe: &str, tool: usize, fallback_commands: bool) -> io::Result<bool> {
+/// `place` is told whether the entries are current. It comes before the tool is
+/// pointed at the hook program, so one that fails is tried again the next time.
+fn renew_at(
+    path: &Path, exe: &str, tool: usize, fallback_commands: bool, place: impl FnOnce(bool) -> io::Result<()>,
+) -> io::Result<bool> {
     let text = fs::read_to_string(path).unwrap_or_default();
     let effective_commands = if tool == 2 {
         // Only preserve command interception when positively established from
@@ -178,6 +179,7 @@ fn renew_at(path: &Path, exe: &str, tool: usize, fallback_commands: bool) -> io:
         remove(&mut new);
         add(&mut new, exe, tool, effective_commands).is_ok() && new == now
     });
+    place(current)?;
     if !current {
         write(path, Some(exe), tool, effective_commands)?;
         return Ok(true);
@@ -540,19 +542,39 @@ mod tests {
 
         // Even if settings.txt was externally edited to third_ai_tool_commands = no
         // while Skylight was closed, renew_at must preserve commands = true.
-        let changed = renew_at(&file, "C:/new/skylight-hook.exe", 2, false).unwrap();
+        let changed = renew_at(&file, "C:/new/skylight-hook.exe", 2, false, |_| Ok(())).unwrap();
         assert!(changed);
         let after = fs::read_to_string(&file).unwrap();
         assert_eq!(installed_commands_in(&after), Some(true));
         assert!(after.contains("C:/new/skylight-hook.exe"));
-        assert!(!renew_at(&file, "C:/new/skylight-hook.exe", 2, false).unwrap());
+        assert!(!renew_at(&file, "C:/new/skylight-hook.exe", 2, false, |_| Ok(())).unwrap());
 
         // Same invariant in reverse: authorized commands = false must not become true.
         write(&file, Some("C:/new/skylight-hook.exe"), 2, false).unwrap();
         assert_eq!(installed_commands_in(&fs::read_to_string(&file).unwrap()), Some(false));
-        assert!(!renew_at(&file, "C:/new/skylight-hook.exe", 2, true).unwrap());
+        assert!(!renew_at(&file, "C:/new/skylight-hook.exe", 2, true, |_| Ok(())).unwrap());
         assert_eq!(installed_commands_in(&fs::read_to_string(&file).unwrap()), Some(false));
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_tool_is_not_pointed_at_a_hook_program_that_could_not_be_placed() {
+        let dir = std::env::temp_dir().join(format!("skylight-renew-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        write(&file, Some("C:/old/skylight-hook.exe"), 0, false).unwrap();
+        let before = fs::read_to_string(&file).unwrap();
+
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 0, false, |_| Err(io::Error::other("disk full"))).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+        // The next start still sees that there is something to do.
+        let mut told = None;
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 0, false, |current| { told = Some(current); Ok(()) }).unwrap());
+        assert_eq!(told, Some(false));
+        assert!(fs::read_to_string(&file).unwrap().contains("C:/new/skylight-hook.exe"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -573,7 +595,7 @@ mod tests {
         fs::write(&file, serde_json::to_string_pretty(&missing_pre_tool_use).unwrap()).unwrap();
         assert!(has_skylight_entry(&fs::read_to_string(&file).unwrap(), 2, true));
         assert_eq!(installed_commands_in(&fs::read_to_string(&file).unwrap()), None);
-        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 2, true).unwrap());
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 2, true, |_| Ok(())).unwrap());
         assert_eq!(installed_commands_in(&fs::read_to_string(&file).unwrap()), Some(false));
 
         // Case 2: PreToolUse exists with an unrecognized matcher.
@@ -587,13 +609,13 @@ mod tests {
         });
         fs::write(&file, serde_json::to_string_pretty(&unrecognized).unwrap()).unwrap();
         assert_eq!(installed_commands_in(&fs::read_to_string(&file).unwrap()), None);
-        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 2, true).unwrap());
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 2, true, |_| Ok(())).unwrap());
         assert_eq!(installed_commands_in(&fs::read_to_string(&file).unwrap()), Some(false));
 
         // Case 3: malformed JSON fails safely without overwriting the file.
         let broken = "{ // broken";
         fs::write(&file, broken).unwrap();
-        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 2, true).is_err());
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 2, true, |_| Ok(())).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), broken);
 
         fs::remove_dir_all(&dir).unwrap();
