@@ -193,7 +193,28 @@ impl App {
             Desktop::Key(id) => self.key(id),
             Desktop::Again => self.open_settings(crate::views::menu::Page::Look),
             Desktop::Power => self.powered(),
+            Desktop::Windows => match self.front_fills() {
+                Some(full) => self.filled(full),
+                None => Ok(()),
+            },
         }
+    }
+
+    /// Whether the window in front, where the island is, fills the screen.
+    fn front_fills(&self) -> Option<bool> {
+        crate::desk::full(&self.windows.whole(self.windows.on_screen(0.0, CANVAS.0, crate::views::PILL)))
+    }
+
+    /// A window that fills the screen came to the front, or left.
+    fn filled(&mut self, full: bool) -> Result<()> {
+        if full == self.fullscreen {
+            return Ok(());
+        }
+        self.fullscreen = full;
+        self.windows.show(!self.unseen());
+        self.follow_music();
+        self.look()?;
+        self.refresh()
     }
 
     /// Pointer x inside the input area in DIPs, if it is over it.
@@ -399,8 +420,6 @@ fn scrolled(known: &mut Vec<Axis>, mask: &[u32], values: &[xinput::Fp3232]) -> V
 struct Loop {
     x: Arc<X>,
     devices: HashMap<u16, Vec<Axis>>,
-    /// The window in front fills the screen.
-    fullscreen: bool,
     board: Board,
     typing: Window,
     /// The helper window has the keyboard.
@@ -470,11 +489,12 @@ impl Loop {
                 live(|a| { let (x, y) = a.at(parts(e.event_x, e.event_y)); a.up(x, y) })
             }
             Event::XinputButtonRelease(e) if e.detail == 3 => live(App::settings),
-            Event::XinputEnter(e) => {
-                seen(e.root_x, e.root_y);
+            // Not a move yet: when the island comes back, XWayland has the pointer
+            // enter where it last saw it. A real one moves right after.
+            Event::XinputEnter(_) => {
                 // Scrolling elsewhere moved the axes meanwhile.
                 self.devices.values_mut().flatten().for_each(|a| a.last = None);
-                live(|a| { let (x, y) = a.at(parts(e.event_x, e.event_y)); a.moved(x, y) })
+                None
             }
             Event::XinputLeave(e) if e.mode == xinput::NotifyMode::NORMAL => {
                 POINTER.set(None);
@@ -581,25 +601,18 @@ impl Loop {
         }
     }
 
-    /// Notes whether the window in front fills the screen. Only windows of X
-    /// programs can be seen from here.
+    /// Notes whether the window in front fills the screen, where the desktop
+    /// does not tell. Only windows of X programs can be seen from here.
     fn watch_fullscreen(&mut self) -> Option<Result<()>> {
+        if crate::desk::sees() {
+            return None;
+        }
         let full = crate::launch::front().is_some_and(|w| {
             let states = self.x.conn.get_property(false, w, self.x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 32);
             let states = states.ok().and_then(|c| c.reply().ok());
             states.is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|a| a == self.x.atoms._NET_WM_STATE_FULLSCREEN)))
         });
-        if full == self.fullscreen {
-            return None;
-        }
-        self.fullscreen = full;
-        with(|a| {
-            a.fullscreen = full;
-            a.windows.show(!a.unseen());
-            a.follow_music();
-            a.look()?;
-            a.refresh()
-        })
+        with(|a| a.filled(full))
     }
 }
 
@@ -640,6 +653,7 @@ fn sleep(x: i32, news: i32, time: Option<Duration>) {
 }
 
 pub(super) fn listen() -> Result<()> {
+    crate::desk::start();
     let Some((x, typing)) = with(|a| (a.windows.x.clone(), a.host.typing)) else { return Ok(()) };
     let mut screens = Screens { island: Screen::new()?, settings: Screen::new()?, moving: false, drawn: 0 };
     let mut frame = with(|a| a.windows.frame()).unwrap_or(Duration::from_millis(16));
@@ -648,7 +662,7 @@ pub(super) fn listen() -> Result<()> {
     // When the last one was drawn.
     let mut last = due_at;
     let mut state = Loop {
-        x: x.clone(), devices: HashMap::new(), fullscreen: false, board: Board::read(&x), typing, focused: false, over: None,
+        x: x.clone(), devices: HashMap::new(), board: Board::read(&x), typing, focused: false, over: None,
     };
     while !QUIT.load(Relaxed) && !boot::asked_to_quit() {
         if screens.island.again {

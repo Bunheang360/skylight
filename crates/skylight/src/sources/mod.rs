@@ -33,7 +33,7 @@ pub mod web;
 mod pipewire;
 #[cfg(target_os = "linux")]
 #[path = "../linux/sources/bus.rs"]
-mod bus;
+pub mod bus;
 
 /// The Core Audio calls that several Mac sources share.
 #[cfg(target_os = "macos")]
@@ -76,7 +76,7 @@ pub enum Event {
     /// A picture for the background was chosen, or why that failed.
     Picture(std::result::Result<Box<picture::Picture>, String>),
     /// The screen behind the island changed.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),
     /// What Windows sends to a window arrives this way.
     #[cfg(target_os = "linux")]
@@ -91,6 +91,8 @@ pub enum Desktop {
     Again,
     /// The charger or the battery changed.
     Power,
+    /// Windows moved, opened or closed.
+    Windows,
 }
 
 /// Tells the UI thread that events are waiting.

@@ -29,8 +29,8 @@
 
 The island hides while an app window is where it sits, such as a maximized browser, and
 clicks go to the app. To call it back, rest the pointer on the middle of the top edge for a moment, or
-press Ctrl+Alt+I. On Linux it can only do this
-[for some apps](linux.md#what-is-different), and on a Mac it is off at first. Under Island in the settings you can turn this off, keep it hidden
+press Ctrl+Alt+I. On Linux this needs
+[its GNOME extension](linux.md#the-gnome-extension), and on a Mac it is off at first. Under Island in the settings you can turn this off, keep it hidden
 always, use only the shortcut, or silence alerts while it is hidden.
 
 ## Look
@@ -52,7 +52,7 @@ Open the island and click the gear beside it. Everything you change shows on the
   off in Windows, turn them on here for the island only.
 
 Glass blurs what is behind the island. To see that without seeing itself, the island is
-left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#what-is-different)
+left out of screenshots and screen sharing while a glass theme is on. [Linux](linux.md#the-gnome-extension)
 and [macOS](macos.md#what-is-different) do this differently.
 
 On a Mac with a notch there is [more to choose](macos.md#on-a-mac-with-a-notch).

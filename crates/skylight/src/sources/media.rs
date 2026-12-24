@@ -11,7 +11,7 @@ pub use sys::{decode, start};
 #[cfg(target_os = "macos")]
 pub use sys::wake;
 #[cfg(target_os = "linux")]
-pub use sys::{art, raise};
+pub use sys::{art, pid, raise};
 
 #[derive(Clone)]
 pub struct Art {

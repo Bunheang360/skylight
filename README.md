@@ -131,7 +131,8 @@ While the second step of its setup guide is open, coming back to the settings wi
 clipboard once for an app ID, which is a long number. Anything else is ignored and never kept.
 
 **Glass.** The island looks at the part of the screen behind it. That picture is blurred, kept
-in memory only, and replaced many times a second. On Linux and macOS it does not look at the screen.
+in memory only, and replaced many times a second. On Linux its GNOME extension hands it that
+picture, and gives it to no other program. On macOS it does not look at the screen.
 
 **Chat messages.** The text of a chat message is dropped as its notification is read, and is neither shown nor saved.
 The photo of who wrote comes from a file of the chat app on this PC, which the list of

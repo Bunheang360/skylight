@@ -264,8 +264,12 @@ impl App {
                     items.push(on("Wide bar", c.wide, Pick::Wide, "Music and AI usage side by side"));
                 }
                 items.push(Item::Head("When it shows"));
+                #[cfg(target_os = "linux")]
+                let hiding = if crate::desk::missing() { "Sees all apps once its GNOME extension runs. Sign out and in" } else { "Over apps, or until you call it" };
+                #[cfg(not(target_os = "linux"))]
+                let hiding = "Over apps, or until you call it";
                 items.push(Item::Choice {
-                    label: "Auto hide", note: "Over apps, or until you call it".into(),
+                    label: "Auto hide", note: hiding.into(),
                     options: vec!["Off", "Over apps", "Always"], at: HIDING.iter().position(|h| *h == c.hide), what: Which::Hide,
                 });
                 if c.hide != Hide::Off {
