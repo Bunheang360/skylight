@@ -22,6 +22,11 @@ pub const LOGO: Icon = Icon {
            M2.5 21.5 L2.5 17.625 C2.5 15.14 4.515 13.125 7 13.125 L21.5 13.125 C21.5 17.751 17.471 21.5 12.5 21.5 Z",
     line: "", pen: (0.0, 0.0),
 };
+/// An arrow that turns back.
+pub const UNDO: Icon = Icon {
+    fill: "", line: "M9 5.5 L4 10.5 L9 15.5 M4 10.5 L14.5 10.5 C18 10.5 20 12.7 20 15.5 C20 17 19.5 18 18.8 19",
+    pen: (0.0, 1.9),
+};
 pub const PLAY: Icon = Icon { fill: "M7.5 5 L19 12 L7.5 19 Z", line: "", pen: (2.6, 0.0) };
 pub const PAUSE: Icon = Icon {
     fill: "M7.2 5.2 L8.8 5.2 L8.8 18.8 L7.2 18.8 Z M15.2 5.2 L16.8 5.2 L16.8 18.8 L15.2 18.8 Z",
