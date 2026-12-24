@@ -59,6 +59,8 @@ pub struct State {
     pub no_ai: bool,
     /// Music and AI open together as one card.
     pub paired: bool,
+    /// The user's own things are on the wide bar.
+    pub extra: bool,
 }
 
 impl State {
@@ -82,7 +84,7 @@ impl State {
         if self.wide {
             let (music, ai) = self.sides();
             let bubble = self.live.iter().copied().find(|k| !matches!(k, Kind::Music | Kind::Ai));
-            if music || ai || bubble.is_some() {
+            if music || ai || bubble.is_some() || self.extra {
                 return View::Bar { music, ai, bubble };
             }
             return View::Idle;
@@ -139,7 +141,8 @@ impl State {
             View::Compact { main, .. } => self.expanded = under.or(Some(main)),
             View::Bar { music, ai, bubble } => {
                 let first = if music { Some(Kind::Music) } else if ai { Some(Kind::Ai) } else { bubble };
-                self.expanded = under.or(first);
+                // With only the user's own things on it, what is ready.
+                self.expanded = under.or(first).or_else(|| self.seen(&self.ready).next());
             }
             View::Idle => self.expanded = self.seen(&self.ready).next(),
             _ => {}
@@ -310,6 +313,16 @@ mod tests {
         s.set_ready(Todo, false);
         s.set_live(Todo, false);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+    }
+
+    #[test]
+    fn the_users_own_things_keep_the_bar_up() {
+        let mut s = State::new(true, false);
+        s.extra = true;
+        s.set_ready(Todo, true);
+        assert_eq!(s.view(), View::Bar { music: false, ai: false, bubble: None });
+        s.expand(None);
+        assert_eq!(s.view(), View::Expanded(Todo));
     }
 
     #[test]

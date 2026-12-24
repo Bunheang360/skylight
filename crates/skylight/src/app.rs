@@ -22,6 +22,7 @@ use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::todo::Todo;
+use crate::views::extras::{Extras, Part};
 use crate::views::voice::Voice;
 use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
@@ -66,7 +67,7 @@ fn row(camera: f32) -> f32 {
 }
 /// What was last laid out: the view, the widths of the bar's parts, the camera,
 /// whether the bar is split round it and the card that opened from it.
-type Laid = (View, (f32, f32), Option<Camera>, bool, Option<Opened>);
+type Laid = (View, (f32, f32), f32, Option<Camera>, bool, Option<Opened>);
 /// Least width of one side of the card that opens from a split bar.
 const SIDE: f32 = 310.0;
 /// Length of each side of the short split bar, with one thing on it, and with
@@ -116,6 +117,8 @@ enum Timer {
     Look,
     /// Reads memory use.
     Memory,
+    /// The next minute, for the time on the bar.
+    Clock,
 }
 
 pub struct App {
@@ -195,6 +198,9 @@ pub struct App {
     loaded: Option<(crate::theme::Art, f32)>,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
+    /// The user's own things on the bar, and the battery as last read.
+    extras: Extras,
+    battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
     ruled: f32,
@@ -267,6 +273,9 @@ pub fn run() -> Result<()> {
         a.state.set_ready(Kind::Focus, a.config.focus_card);
         a.views.todo = Todo::new(&a.ui, &a.main, &a.bubble).ok();
         a.state.set_ready(Kind::Todo, a.config.todo_card);
+        a.battery = power::read().map(power::Reading::level);
+        a.load_icon();
+        a.clock();
         // To see how a trouble looks without being in a call.
         if guide::pretended().is_some() {
             let found = sources::calls::running().into_iter().find(|p| sources::voice::is(&p.1));
@@ -367,7 +376,10 @@ impl App {
         bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
         let seam = ui.layer((1.0, 1.0), |_| Ok(()))?;
         main.content.Children()?.InsertAtTop(&seam.visual)?;
+        let extras = Extras::new(&ui, &main)?;
         Ok(Self {
+            extras,
+            battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             chat: sources::voice::start((26.0 * windows.scale) as u32, &config.discord_app).ok(),
@@ -419,6 +431,45 @@ impl App {
             lit: false,
             host,
         })
+    }
+
+    /// Reads the picture for the bar, if the icon is one.
+    fn load_icon(&mut self) {
+        self.extras.set_picture(None);
+        if std::path::Path::new(&self.config.bar_icon).is_absolute() {
+            sources::picture::open_icon(self.config.bar_icon.clone());
+        }
+    }
+
+    /// Wakes at the next minute, only while the time is on the bar.
+    fn clock(&self) {
+        if self.config.bar_clock {
+            self.start(Timer::Clock, Duration::from_secs(60 - ai::now().rem_euclid(60) as u64));
+        } else {
+            self.stop(Timer::Clock);
+        }
+    }
+
+    /// Brings the user's own things up to date.
+    fn extras(&mut self) -> Result<()> {
+        let c = &self.config;
+        let mut parts = vec![];
+        if std::path::Path::new(&c.bar_icon).is_absolute() {
+            parts.extend(self.extras.picture());
+        } else if !c.bar_icon.is_empty() {
+            parts.push(Part::Text(c.bar_icon.clone()));
+        }
+        if c.bar_clock {
+            parts.push(Part::Time(crate::views::time()));
+        }
+        if let Some((level, plugged)) = self.battery.filter(|_| c.bar_battery) {
+            parts.push(Part::Battery { level, plugged });
+        }
+        let todo = self.views.todo.as_ref().filter(|_| c.bar_tasks && c.todo_card);
+        if let Some(left) = todo.map(Todo::left).filter(|left| *left > 0) {
+            parts.push(Part::Tasks(left));
+        }
+        self.extras.set(&self.ui, parts)
     }
 
     /// Widths of the music and AI parts of the wide bar.
@@ -538,7 +589,9 @@ impl App {
             View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
             View::Bar { .. } => {
                 let (music, ai) = self.parts(view);
-                if music + ai > 0.0 { (music + ai, PILL) } else { IDLE }
+                // Split round a camera, there is no room for the user's own.
+                let own = if self.split() { 0.0 } else { self.extras.width() };
+                if own + music + ai > 0.0 { (own + music + ai, PILL) } else { IDLE }
             }
             View::Expanded(kind) => {
                 let (w, h) = self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded));
@@ -567,6 +620,9 @@ impl App {
         // A question or a piece of news takes the whole card.
         let news = self.views.ai.as_ref().is_some_and(Ai::has_news);
         self.state.paired = split && self.state.sides() == (true, true) && !news;
+        self.extras()?;
+        let own = if split { 0.0 } else { self.extras.width() };
+        self.state.extra = own > 0.0;
         let view = self.state.view();
         self.opened = self.lay_out(view)?;
         let card = self.opened;
@@ -575,17 +631,20 @@ impl App {
         let parts = self.parts(view);
         // Where the two parts of the wide bar start, and how far the middle of
         // the island is from the middle of the screen.
+        let own = if matches!(view, View::Bar { .. }) { own } else { 0.0 };
         let (first, second, shift) = match self.camera {
             Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.wings(view), c.width),
             // Under a camera, the two may be narrower than what they hang from.
             _ => {
-                let start = left(if parts.0 + parts.1 > 0.0 { parts.0 + parts.1 } else { size.0 });
+                let whole = own + parts.0 + parts.1;
+                let start = left(if whole > 0.0 { whole } else { size.0 }) + own;
                 (start, start + parts.0, 0.0)
             }
         };
-        let changed = self.shown != Some((view, parts, self.camera, split, card));
+        let changed = self.shown != Some((view, parts, own, self.camera, split, card));
         if changed {
-            self.shown = Some((view, parts, self.camera, split, card));
+            self.shown = Some((view, parts, own, self.camera, split, card));
+            self.extras.arrange(&self.ui, (own > 0.0).then(|| first - own))?;
             let (shown, bubble) = match view {
                 View::Hidden | View::Idle => (None, None),
                 View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
@@ -833,6 +892,11 @@ impl App {
                         view.list(&self.ui, apps)?;
                     }
                 }
+                Event::Icon(picture) => {
+                    self.extras.set_picture(picture);
+                    self.refresh()?;
+                }
+                Event::IconChosen(chosen) => self.icon_chosen(chosen)?,
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
@@ -1162,6 +1226,9 @@ impl App {
     /// The charger or the battery may have changed.
     fn powered(&mut self) -> Result<()> {
         let Some(now) = power::read() else { return Ok(()) };
+        if self.battery.replace(now.level()) != Some(now.level()) && self.config.bar_battery {
+            self.refresh()?;
+        }
         match self.power.look(now, self.config.low, Instant::now()) {
             Some(change) if self.config.power => self.status(Status::Power(change)),
             _ => Ok(()),
@@ -1405,7 +1472,8 @@ impl App {
                     // Centred, should the body be wider than the two.
                     None => {
                         let (first, second) = self.parts(view);
-                        first + (self.size(view).0 - first - second).max(0.0) / 2.0
+                        let own = self.extras.width();
+                        own + first + (self.size(view).0 - own - first - second).max(0.0) / 2.0
                     }
                 };
                 if music && (x < edge || !ai) { Some(Kind::Music) } else { ai.then_some(Kind::Ai) }
@@ -1719,6 +1787,9 @@ impl App {
                 self.start(Timer::Trim, Duration::from_secs(3));
             }
             self.look()?;
+        } else if id == Timer::Clock as usize {
+            self.clock();
+            self.refresh()?;
         } else if id == Timer::Memory as usize {
             self.measure()?;
         } else if id == Timer::Second as usize {
@@ -1745,6 +1816,7 @@ impl App {
             if let Some(view) = &mut self.views.todo {
                 view.roll(&self.ui)?;
             }
+            self.battery = power::read().map(power::Reading::level);
             self.refresh()?;
             if id == Timer::Minute as usize {
                 self.save_memory();

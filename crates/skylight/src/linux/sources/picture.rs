@@ -13,9 +13,9 @@ pub(super) fn ready(_: bool) {}
 pub(super) fn ask() -> Result<PathBuf> {
     const KINDS: &str = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico";
     let mut zenity = Command::new("zenity");
-    zenity.args(["--file-selection", "--title=Choose a background", &format!("--file-filter=Pictures | {KINDS}")]);
+    zenity.args(["--file-selection", "--title=Choose a picture", &format!("--file-filter=Pictures | {KINDS}")]);
     let mut other = Command::new("kdialog");
-    other.args(["--title", "Choose a background", "--getopenfilename", ".", &format!("{KINDS}|Pictures")]);
+    other.args(["--title", "Choose a picture", "--getopenfilename", ".", &format!("{KINDS}|Pictures")]);
     // Whichever of them the desktop comes with.
     let done = zenity.output().or_else(|_| other.output())?;
     let path = String::from_utf8_lossy(&done.stdout).trim_end_matches('\n').to_string();

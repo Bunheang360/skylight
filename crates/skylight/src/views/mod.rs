@@ -8,6 +8,7 @@ pub mod call;
 #[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
 mod clock;
 pub mod draft;
+pub mod extras;
 pub mod focus;
 pub mod guide;
 pub mod lyrics;
@@ -27,6 +28,12 @@ pub mod voice;
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;
 use windows::core::Result;
+
+/// The time now, as the desktop writes it.
+pub fn time() -> String {
+    let now = crate::sources::ai::now();
+    clock::moment(now, now)
+}
 
 /// A camera housing at the top of the screen, which the island hangs from.
 #[derive(Clone, Copy, PartialEq, Debug)]

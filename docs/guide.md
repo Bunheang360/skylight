@@ -12,6 +12,7 @@
 - [Memory](#memory)
 - [Focus timer](#focus-timer)
 - [To-do](#to-do)
+- [Your own things on the bar](#your-own-things-on-the-bar)
 - [Builds and tests](#builds-and-tests)
 - [Shortcuts](#shortcuts)
 - [Settings](#settings)
@@ -134,6 +135,13 @@ done, and it is removed. The cross removes it too. Five tasks show at once, and 
 The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
 Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.
 
+## Your own things on the bar
+
+Under **Bar** in settings you can put the time, the battery, the number of tasks left and an icon of
+your own left of the music. For the icon, pick an emoji, copy any other and click **Use the copied
+emoji**, or choose a picture such as a PNG. All are off at first. They need the wide bar, and are not
+shown on a bar split round a Mac's camera.
+
 ## Builds and tests
 
 Put `sky` in front of a command:
@@ -169,5 +177,6 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
 | **To-do** | Its card |
+| **Bar** | Time, battery, tasks left and your own icon |
 | **Shortcuts** | On or off, and which keys |
 | **General** | Opening at sign-in, screenshots (not on Linux), font, version, quit |

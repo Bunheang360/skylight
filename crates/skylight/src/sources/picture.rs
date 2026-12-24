@@ -74,6 +74,61 @@ pub fn choose(slot: usize) {
     });
 }
 
+/// Pixels on a side of the icon on the bar.
+const ICON: u32 = 64;
+
+/// Reads the icon for the bar in the background and posts it.
+pub fn open_icon(path: String) {
+    std::thread::spawn(move || {
+        os::ready(false);
+        post(Event::Icon(load_icon(Path::new(&path))));
+    });
+}
+
+/// Lets the user choose an icon, keeps a copy and posts where it is.
+pub fn choose_icon() {
+    std::thread::spawn(move || {
+        os::ready(true);
+        let Ok(file) = ask() else { return };
+        let kept = match load_icon(&file) {
+            Some(_) => keep_in(&icons(), &file),
+            None => Err("This picture could not be opened".into()),
+        };
+        post(Event::IconChosen(kept));
+    });
+}
+
+/// Deletes the copy of an icon that is not used any more.
+pub fn forget_icon(path: &str) {
+    if Path::new(path).parent() == Some(&icons()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn icons() -> PathBuf {
+    Config::path().with_file_name("icon")
+}
+
+fn load_icon(path: &Path) -> Option<(Vec<u8>, u32)> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
+        return None;
+    }
+    let (pixels, size) = decode(&std::fs::read(path).ok()?, ICON).ok()?;
+    Some(pad(&pixels, size))
+}
+
+/// Puts a picture of any shape in the middle of a clear square.
+fn pad(pixels: &[u8], (w, h): (u32, u32)) -> (Vec<u8>, u32) {
+    let side = w.max(h);
+    let mut square = vec![0; (side * side * 4) as usize];
+    let (left, top) = ((side - w) / 2, (side - h) / 2);
+    for (y, row) in pixels.chunks_exact((w * 4).max(4) as usize).enumerate().take(h as usize) {
+        let at = (((top + y as u32) * side + left) * 4) as usize;
+        square[at..at + row.len()].copy_from_slice(row);
+    }
+    (square, side)
+}
+
 /// Where copies of pictures are, by slot. Files with the same name must not
 /// replace each other's.
 fn folder(slot: usize) -> PathBuf {
@@ -88,9 +143,12 @@ fn folder(slot: usize) -> PathBuf {
 
 /// Copies the file beside the settings, so moving the original changes nothing.
 fn keep(file: &Path, slot: usize) -> Result<String, String> {
+    keep_in(&folder(slot), file)
+}
+
+fn keep_in(folder: &Path, file: &Path) -> Result<String, String> {
     let copy = || -> std::io::Result<PathBuf> {
-        let folder = folder(slot);
-        std::fs::create_dir_all(&folder)?;
+        std::fs::create_dir_all(folder)?;
         let to = folder.join(file.file_name().unwrap_or_default());
         if to != file {
             std::fs::copy(file, &to)?;
@@ -192,6 +250,13 @@ mod tests {
         assert_eq!(firsts(square(&wide, (4, 2), (0, 0))), (vec![0, 1, 4, 5], 2));
         assert_eq!(firsts(square(&wide, (4, 2), (100, 50))), (vec![2, 3, 6, 7], 2));
         assert_eq!(firsts(square(&wide, (2, 4), (0, 50))), (vec![2, 3, 4, 5], 2));
+    }
+
+    #[test]
+    fn a_narrow_icon_is_put_in_the_middle_of_a_square() {
+        let (pixels, side) = pad(&[7; 8], (1, 2));
+        assert_eq!((side, pixels.len()), (2, 16));
+        assert_eq!(pixels, [7, 7, 7, 7, 0, 0, 0, 0, 7, 7, 7, 7, 0, 0, 0, 0]);
     }
 
     #[test]
