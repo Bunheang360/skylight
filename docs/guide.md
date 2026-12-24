@@ -138,8 +138,8 @@ Tasks you have not ticked stay until you do. Turning the list off keeps the task
 ## Your own things on the bar
 
 Under **Bar** in settings you can put the time, the battery, the number of tasks left and an icon of
-your own left of the music. For the icon, pick an emoji, copy any other and click **Use the copied
-emoji**, or choose a picture such as a PNG. All are off at first. They need the wide bar, and are not
+your own left of the music. For the icon, pick an emoji, or copy your own emoji or emoticon and click
+**Paste emoji or emoticon**, or choose a picture such as a PNG. All are off at first. They need the wide bar, and are not
 shown on a bar split round a Mac's camera.
 
 ## Builds and tests

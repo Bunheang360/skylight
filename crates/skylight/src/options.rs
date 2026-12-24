@@ -33,7 +33,7 @@ const EMOJI: [&str; 6] = ["\u{1f338}", "\u{2b50}", "\u{1f525}", "\u{1f319}", "\u
 /// Copied text that is short enough to be an icon.
 fn short(text: &str) -> Option<String> {
     let text = text.trim();
-    let fits = (1..=8).contains(&text.chars().count()) && !text.contains(|c: char| c.is_control() || c.is_whitespace());
+    let fits = (1..=16).contains(&text.chars().count()) && !text.contains(|c: char| c.is_control() || c.is_whitespace());
     // A path would be taken for a picture.
     (fits && !std::path::Path::new(text).is_absolute()).then(|| text.into())
 }
@@ -392,13 +392,13 @@ impl App {
                 let note = match &trouble {
                     Some(trouble) => trouble.clone(),
                     None if picture => "Using your picture".into(),
-                    None => "Or copy any emoji and use it below".into(),
+                    None => "Or copy your own and paste it below".into(),
                 };
                 items.push(Item::Choice {
                     label: "Emoji", note, options: EMOJI.to_vec(),
                     at: EMOJI.iter().position(|e| *e == c.bar_icon), what: Which::BarIcon,
                 });
-                items.push(Item::Row(Row::new("Use the copied emoji", End::Nothing, Pick::PasteIcon)));
+                items.push(Item::Row(Row::new("Paste emoji or emoticon", End::Nothing, Pick::PasteIcon)));
                 items.push(Item::Row(Row::new("Choose a picture", End::More, Pick::IconPicture).note("Such as a PNG".into())));
                 if !c.bar_icon.is_empty() {
                     items.push(Item::Row(Row::new("Remove the icon", End::Nothing, Pick::NoIcon)));
@@ -668,7 +668,7 @@ impl App {
             Pick::Choose(Which::BarIcon, i) => c.bar_icon = EMOJI.get(i).copied().unwrap_or_default().into(),
             Pick::PasteIcon => match window::clipboard(self.windows.input).as_deref().and_then(short) {
                 Some(text) => c.bar_icon = text,
-                None => trouble = Some("Copy one emoji first".into()),
+                None => trouble = Some("Copy one first: up to 16 characters, no spaces".into()),
             },
             Pick::IconPicture => picture::choose_icon(),
             Pick::NoIcon => c.bar_icon.clear(),
@@ -1005,6 +1005,16 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emoji_or_emoticon_can_be_the_icon() {
+        for text in ["\u{1f98a}", ":)", "=)", r"¯\_(ツ)_/¯", " ^_^\n"] {
+            assert_eq!(short(text).as_deref(), Some(text.trim()), "{text}");
+        }
+        for text in ["", "two words", "abcdefghijklmnopq"] {
+            assert_eq!(short(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn the_calls_page_asks_for_one_thing_at_a_time() {
