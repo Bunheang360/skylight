@@ -93,7 +93,12 @@ impl App {
                         (_, true, false) => "On. Appears after your next message in a terminal",
                         (_, true, true) => "On",
                     };
-                    let note = trouble.clone().filter(|t| t.contains(&ai::name(tool))).unwrap_or(note.into());
+                    let note = ai_row_note(
+                        trouble.as_deref(),
+                        self.disconnect_trouble[i].as_deref(),
+                        &ai::name(tool),
+                        note,
+                    );
                     let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
                     row.pick = row.pick.filter(|_| found);
                     rows.push(row);
@@ -470,7 +475,7 @@ impl App {
         if let Some(id) = copied.filter(|id| *id != before.discord_app) {
             self.adopt(id);
             self.follow(&before)?;
-            self.save_config(&before);
+            self.save_config();
             self.follow_link()?;
         }
         if self.step == at {
@@ -644,6 +649,7 @@ impl App {
                 let failed = connect::set(i, on, c.commands).err();
                 trouble = failed.map(|e| format!("{} was not changed: {e}", ai::name(ai::TOOLS[i])));
                 if trouble.is_none() {
+                    self.disconnect_trouble[i] = None;
                     match i {
                         0 => c.hooked = on,
                         1 => c.logged = on,
@@ -726,8 +732,8 @@ impl App {
         }
         self.follow(&before)?;
         // Leaves edits made in the file alone unless something changed here.
-        if let_go || (save && self.config != before) {
-            self.save_config(&before);
+        if let_go || (save && (self.config != before || self.save_trouble.is_some())) {
+            self.save_config();
         }
         self.follow_link()?;
         if window {
@@ -788,8 +794,11 @@ impl App {
 
     /// Applies `config` if it differs from the current one, returning whether
     /// anything changed.
-    pub(super) fn sync_config(&mut self, config: Config) -> Result<bool> {
+    pub(super) fn sync_config(&mut self, mut config: Config) -> Result<bool> {
         let before = self.config.clone();
+        // Never allow an external settings edit to enable AI-tool hooks or
+        // silently alter command approval prompts.
+        apply_external_ai_consent(&before, &mut config);
         if config == before {
             return Ok(false);
         }
@@ -822,13 +831,24 @@ impl App {
         if self.config.logged != before.logged {
             ai::follow(self.config.logged);
         }
-        // Never auto-enable AI-tool hooks or modify external tool settings from
-        // a file edit; connecting still requires a click in settings. Disabling
-        // a tool in settings.txt does disconnect its live view on the island.
         let disconnects = external_ai_disconnects(&before, &self.config);
         let mut disconnected_any = false;
         for (i, off) in disconnects.into_iter().enumerate() {
             if off {
+                if i == 0 || i == 2 {
+                    // External edits may revoke access by removing the hook,
+                    // even though they can never grant consent to install one.
+                    // Store errors per tool so a follow-up fill_settings(None, None)
+                    // refresh preserves every failure until resolved.
+                    match connect::set(i, false, false) {
+                        Ok(()) => self.disconnect_trouble[i] = None,
+                        Err(err) => {
+                            let message = disconnect_error_message(i, &err);
+                            eprintln!("skylight: {message}");
+                            self.disconnect_trouble[i] = Some(message);
+                        }
+                    }
+                }
                 if let Some(view) = self.views.ai.as_mut() {
                     view.disconnect(&self.ui, i)?;
                     disconnected_any = true;
@@ -842,17 +862,18 @@ impl App {
             autostart::set(self.config.startup);
         }
         if self.config.favourite != before.favourite {
-            self.pending_favourite = Some(self.config.favourite.clone());
-            let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone()));
+            let seq = self.fav_sync.begin_external();
+            let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone(), seq));
         }
         Ok(true)
     }
 
-    pub(super) fn save_config(&mut self, before: &Config) {
-        match self.config.save_changes(before) {
+    pub(super) fn save_config(&mut self) {
+        match self.config.save_pending(&mut self.saved_config) {
             Ok(Some(merged)) => {
                 self.save_trouble = None;
                 let _ = self.sync_config(merged);
+                self.saved_config = self.config.clone();
             }
             Ok(None) => {
                 self.save_trouble = None;
@@ -910,7 +931,6 @@ impl App {
             Ok(picture) => picture,
             Err(trouble) => return self.fill_settings(Some(Page::Look), Some(trouble)),
         };
-        let before = self.config.clone();
         let theme = &mut self.config.theme;
         if let (Some(slot), Art::File(path)) = (picture.chosen, &picture.art) {
             if let Some(old) = theme.pictures[slot].replace(path.clone()).filter(|old| old != path) {
@@ -921,7 +941,7 @@ impl App {
                 theme.apply(PRESETS.iter().position(|p| p.back == Back::Picture).unwrap_or(0));
                 self.shades = theme.shades();
             }
-            self.save_config(&before);
+            self.save_config();
         }
         // The theme may be another one by now.
         if self.config.theme.art().as_ref() == Some(&picture.art) {
@@ -959,6 +979,17 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
     }
 }
 
+fn apply_external_ai_consent(before: &Config, incoming: &mut Config) {
+    if !before.hooked && incoming.hooked {
+        incoming.hooked = false;
+    }
+    if !before.agent && incoming.agent {
+        incoming.agent = false;
+    }
+    // Command approval prompts may only be changed explicitly in the settings window.
+    incoming.commands = before.commands;
+}
+
 fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 3] {
     [
         before.hooked && !now.hooked,
@@ -973,6 +1004,23 @@ fn save_error_message(error: &std::io::Error) -> String {
     } else {
         format!("Settings were not saved: {error}")
     }
+}
+
+fn disconnect_error_message(tool: usize, error: &std::io::Error) -> String {
+    format!("{} was not disconnected: {error}", ai::name(ai::TOOLS[tool]))
+}
+
+fn ai_row_note(
+    trouble: Option<&str>,
+    disconnect_trouble: Option<&str>,
+    tool_name: &str,
+    default_note: &str,
+) -> String {
+    trouble
+        .filter(|t| t.contains(tool_name))
+        .or(disconnect_trouble)
+        .unwrap_or(default_note)
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -1004,10 +1052,19 @@ mod tests {
 
     #[test]
     fn external_ai_edits_disconnect_disabled_tools_and_never_enable_hooks() {
-        let all_off = Config { hooked: false, logged: false, agent: false, ..Config::default() };
-        let all_on = Config { hooked: true, logged: true, agent: true, ..Config::default() };
-        assert_eq!(external_ai_disconnects(&all_off, &all_on), [false, false, false]);
-        assert_eq!(external_ai_disconnects(&all_on, &all_off), [true, true, true]);
+        let all_off = Config { hooked: false, logged: false, agent: false, commands: true, ..Config::default() };
+        let mut incoming_on = Config { hooked: true, logged: true, agent: true, commands: false, ..Config::default() };
+        apply_external_ai_consent(&all_off, &mut incoming_on);
+        assert!(!incoming_on.hooked);
+        assert!(!incoming_on.agent);
+        assert!(incoming_on.commands);
+        assert!(incoming_on.logged);
+        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false, false, false]);
+
+        let all_on = Config { hooked: true, logged: true, agent: true, commands: true, ..Config::default() };
+        let mut incoming_off = all_off.clone();
+        apply_external_ai_consent(&all_on, &mut incoming_off);
+        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true, true, true]);
         assert_eq!(
             external_ai_disconnects(&all_on, &Config { hooked: false, logged: true, agent: true, ..all_on.clone() }),
             [true, false, false],
@@ -1020,5 +1077,39 @@ mod tests {
         assert!(save_error_message(&bad).contains("malformed"));
         let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
         assert!(save_error_message(&denied).contains("denied"));
+        let msg = disconnect_error_message(0, &denied);
+        assert!(msg.contains(&ai::name(ai::TOOLS[0])));
+        assert!(msg.contains("denied"));
+    }
+
+    #[test]
+    fn disconnect_trouble_persists_through_config_refresh_for_all_tools() {
+        let err0 = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied0");
+        let err2 = std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed2");
+        let name0 = ai::name(ai::TOOLS[0]);
+        let name2 = ai::name(ai::TOOLS[2]);
+
+        let mut disconnect_trouble = [
+            Some(disconnect_error_message(0, &err0)),
+            None,
+            Some(disconnect_error_message(2, &err2)),
+        ];
+
+        // Subsequent Event::Config calls fill_settings(None, None), passing trouble = None.
+        // Both tool 0 and tool 2 failures must remain visible without discarding either one.
+        let note0 = ai_row_note(None, disconnect_trouble[0].as_deref(), &name0, "Off");
+        let note2 = ai_row_note(None, disconnect_trouble[2].as_deref(), &name2, "Off");
+        assert!(note0.contains(&name0) && note0.contains("denied0"));
+        assert!(note2.contains(&name2) && note2.contains("malformed2"));
+
+        // A transient trouble for tool 0 overrides only tool 0, leaving tool 2 intact.
+        let fresh0 = format!("{name0} was not changed: busy");
+        assert_eq!(ai_row_note(Some(&fresh0), disconnect_trouble[0].as_deref(), &name0, "Off"), fresh0);
+        assert_eq!(ai_row_note(Some(&fresh0), disconnect_trouble[2].as_deref(), &name2, "Off"), note2);
+
+        // Once resolved, the row reverts to its normal note.
+        disconnect_trouble[0] = None;
+        assert_eq!(ai_row_note(None, disconnect_trouble[0].as_deref(), &name0, "Off"), "Off");
+        assert_eq!(ai_row_note(None, disconnect_trouble[2].as_deref(), &name2, "Off"), note2);
     }
 }

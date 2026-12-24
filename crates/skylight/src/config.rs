@@ -290,11 +290,19 @@ impl Config {
         save_tracker().should_ignore(seen_gen, text)
     }
 
-    /// Saves only the settings changed since `before`, keeping any external
-    /// edits that arrived before the watcher event was handled. Returns the
-    /// merged config when disk contained external edits not yet in `before`.
-    pub fn save_changes(&self, before: &Self) -> std::io::Result<Option<Self>> {
-        self.save_changes_at(before, &Self::path(), save_tracker())
+    /// Saves all settings changed since `saved` and advances `saved` only when
+    /// the write succeeds, so previously failed changes remain pending until
+    /// persisted.
+    pub fn save_pending(&self, saved: &mut Self) -> std::io::Result<Option<Self>> {
+        self.save_pending_at(saved, &Self::path(), save_tracker())
+    }
+
+    fn save_pending_at(
+        &self, saved: &mut Self, path: &Path, tracker: &SaveTracker,
+    ) -> std::io::Result<Option<Self>> {
+        let merged = self.save_changes_at(saved, path, tracker)?;
+        *saved = merged.clone().unwrap_or_else(|| self.clone());
+        Ok(merged)
     }
 
     fn save_changes_at(
@@ -726,10 +734,45 @@ fn is_relevant_event(
     }
 }
 
+fn is_parent_event(
+    event: &notify::Event,
+    grandparent: &Path,
+    raw_parent: &Path,
+    canon_parent: &Path,
+    parent_name: &OsStr,
+) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
+    if !matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) | EventKind::Any
+    ) {
+        return false;
+    }
+    event.paths.iter().any(|p| {
+        if path_eq(p, raw_parent) || path_eq(p, canon_parent) {
+            return true;
+        }
+        let name_ok = p.file_name().is_some_and(|n| {
+            #[cfg(windows)]
+            {
+                n.to_string_lossy().eq_ignore_ascii_case(&parent_name.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                n == parent_name
+            }
+        });
+        let gp_ok = p.parent().is_some_and(|gp| path_eq(gp, grandparent));
+        name_ok && gp_ok
+    })
+}
+
 /// Owns the OS settings-file watcher and its worker thread. Dropping it stops
 /// the OS watch and joins the thread cleanly.
 pub struct ConfigWatch {
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -739,7 +782,7 @@ impl Drop for ConfigWatch {
         self.stop.store(true, Ordering::Release);
         // Dropping the OS watcher closes its event sender, waking watch_loop
         // promptly without polling.
-        self.watcher.take();
+        self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -761,8 +804,9 @@ fn watch_at(
 }
 
 /// Starts watching `path`'s parent directory on a dedicated thread and invokes
-/// `on_change(text, seen_gen)` after a settled external update. Dropping the
-/// returned [`ConfigWatch`] stops the OS watch and joins the worker thread.
+/// `on_change(text, seen_gen)` after a settled external update. Also watches
+/// the grandparent directory non-recursively (best effort) so removing and
+/// recreating the parent directory re-attaches automatically without polling.
 fn spawn_watcher(
     path: PathBuf,
     tracker: Arc<SaveTracker>,
@@ -783,6 +827,15 @@ fn spawn_watcher(
     watcher
         .watch(&canon_parent, RecursiveMode::NonRecursive)
         .map_err(|e| format!("could not watch settings directory: {e}"))?;
+    // Best-effort watch on the grandparent directory so removing and recreating
+    // `Skylight/` is detected via OS notifications instead of polling.
+    let parent_watch = canon_parent.parent().and_then(|gp| {
+        let parent_name = canon_parent.file_name()?.to_os_string();
+        watcher.watch(gp, RecursiveMode::NonRecursive).ok()?;
+        Some((gp.to_path_buf(), parent_name))
+    });
+    let watcher = Arc::new(Mutex::new(Some(watcher)));
+    let thread_watcher = Arc::clone(&watcher);
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let thread = thread::Builder::new()
@@ -792,8 +845,10 @@ fn spawn_watcher(
                 receive,
                 &path,
                 &raw_parent,
-                &canon_parent,
+                canon_parent,
                 &target_name,
+                parent_watch.as_ref().map(|(gp, name)| (gp.as_path(), name.as_os_str())),
+                thread_watcher.as_ref(),
                 &tracker,
                 &thread_stop,
                 SETTLE,
@@ -801,8 +856,57 @@ fn spawn_watcher(
                 &mut on_change,
             );
         })
-        .map_err(|e| format!("could not spawn watcher thread: {e}"))?;
-    Ok(ConfigWatch { watcher: Some(watcher), stop, thread: Some(thread) })
+        .map_err(|e| {
+            watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+            format!("could not spawn watcher thread: {e}")
+        })?;
+    Ok(ConfigWatch { watcher, stop, thread: Some(thread) })
+}
+
+trait DirWatch {
+    fn watch_dir(&self, path: &Path) -> notify::Result<()>;
+    fn unwatch_dir(&self, path: &Path);
+}
+
+impl DirWatch for Mutex<Option<notify::RecommendedWatcher>> {
+    fn watch_dir(&self, path: &Path) -> notify::Result<()> {
+        let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = guard.as_mut() else {
+            return Err(notify::Error::generic("watcher stopped"));
+        };
+        w.watch(path, RecursiveMode::NonRecursive)
+    }
+
+    fn unwatch_dir(&self, path: &Path) {
+        if let Some(w) = self.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let _ = w.unwatch(path);
+        }
+    }
+}
+
+fn try_reattach(
+    watcher: &impl DirWatch,
+    raw_parent: &Path,
+    attached_parent: &mut PathBuf,
+    parent_attached: &mut bool,
+    force: bool,
+) -> bool {
+    if !raw_parent.is_dir() || (*parent_attached && !force) {
+        return false;
+    }
+    let new_canon = fs::canonicalize(raw_parent).unwrap_or_else(|_| raw_parent.to_path_buf());
+    match watcher.watch_dir(&new_canon) {
+        Ok(()) => {
+            *attached_parent = new_canon;
+            *parent_attached = true;
+            true
+        }
+        Err(err) => {
+            *parent_attached = false;
+            eprintln!("skylight: could not re-watch settings directory: {err}");
+            false
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -810,18 +914,63 @@ fn watch_loop(
     receive: mpsc::Receiver<notify::Result<notify::Event>>,
     target: &Path,
     raw_parent: &Path,
-    canon_parent: &Path,
+    initial_canon_parent: PathBuf,
     target_name: &OsStr,
+    parent_watch: Option<(&Path, &OsStr)>,
+    watcher: &impl DirWatch,
     tracker: &SaveTracker,
     stop: &AtomicBool,
     settle: Duration,
     max_settle: Duration,
     on_change: &mut impl FnMut(String, u64),
 ) {
+    let mut attached_parent = initial_canon_parent;
+    let mut parent_attached = true;
     while let Ok(result) = receive.recv() {
         if stop.load(Ordering::Acquire) { return; }
-        let Ok(event) = result else { continue };
-        if !is_relevant_event(&event, raw_parent, canon_parent, target_name) { continue; }
+        let target_changed = match result {
+            Ok(event) => {
+                let parent_changed = parent_watch.is_some_and(|(gp, name)| {
+                    is_parent_event(&event, gp, raw_parent, &attached_parent, name)
+                });
+                let mut target_changed = is_relevant_event(&event, raw_parent, &attached_parent, target_name);
+                if parent_changed {
+                    let needs_reattach = matches!(
+                        event.kind,
+                        EventKind::Remove(_)
+                            | EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Any
+                    );
+                    if needs_reattach || event.need_rescan() {
+                        watcher.unwatch_dir(&attached_parent);
+                        parent_attached = false;
+                    }
+                    if try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, event.need_rescan()) {
+                        target_changed = true;
+                    }
+                } else if !parent_attached
+                    && try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, false)
+                {
+                    target_changed = true;
+                }
+                target_changed
+            }
+            Err(_) => {
+                // Retry reattachment on watcher error events while detached,
+                // then fall through to the normal settle window before reading.
+                if !parent_attached
+                    && try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, false)
+                {
+                    true
+                } else {
+                    continue;
+                }
+            }
+        };
+        if !target_changed {
+            continue;
+        }
         // Editors often write in several chunks. Wait for relevant events to
         // settle, without letting unrelated directory noise break early or
         // starve the reload, and without polling while idle.
@@ -832,10 +981,36 @@ fn watch_loop(
             let wait = deadline.saturating_duration_since(Instant::now());
             if wait.is_zero() { break; }
             match receive.recv_timeout(wait) {
-                Ok(Ok(next)) if is_relevant_event(&next, raw_parent, canon_parent, target_name) => {
+                Ok(Ok(next)) if is_relevant_event(&next, raw_parent, &attached_parent, target_name) => {
                     deadline = (Instant::now() + settle).min(max_deadline);
                 }
-                Ok(Ok(_)) | Ok(Err(_)) => continue,
+                Ok(Ok(next))
+                    if parent_watch.is_some_and(|(gp, name)| {
+                        is_parent_event(&next, gp, raw_parent, &attached_parent, name)
+                    }) =>
+                {
+                    let needs_reattach = matches!(
+                        next.kind,
+                        EventKind::Remove(_)
+                            | EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Any
+                    );
+                    if needs_reattach || next.need_rescan() {
+                        watcher.unwatch_dir(&attached_parent);
+                        parent_attached = false;
+                    }
+                    if try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, next.need_rescan()) {
+                        deadline = (Instant::now() + settle).min(max_deadline);
+                    }
+                }
+                Ok(Ok(_)) | Ok(Err(_)) => {
+                    if !parent_attached
+                        && try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, false)
+                    {
+                        deadline = (Instant::now() + settle).min(max_deadline);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -1304,12 +1479,15 @@ mod tests {
                 let mut emit = |text: String, seen_gen: u64| {
                     let _ = done_tx.send((text, seen_gen));
                 };
+                let watcher: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
                 watch_loop(
                     receive,
                     &target_clone,
                     &dir_clone,
-                    &dir_clone,
+                    dir_clone.clone(),
                     OsStr::new("settings.txt"),
+                    None,
+                    &watcher,
                     &tracker_clone,
                     &stop,
                     Duration::from_millis(60),
@@ -1449,5 +1627,308 @@ mod tests {
         };
         assert!(!err.is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_save_followed_by_successful_different_setting_preserves_both() {
+        let dir = temp_dir("failed-save-recovery");
+        let target = dir.join("settings.txt");
+        let tracker = SaveTracker::new();
+        let initial = Config::default();
+        fs::write(&target, initial.text()).unwrap();
+
+        // Phase 1: change A, force save failure without altering settings.txt,
+        // restore write access, change B, save successfully -> both A and B persist.
+        let mut saved = initial.clone();
+        let mut live = initial.clone();
+        live.notch = true;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let orig_mode = fs::metadata(&dir).unwrap().permissions().mode();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+            let err = live.save_pending_at(&mut saved, &target, &tracker);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(orig_mode)).unwrap();
+            assert!(err.is_err());
+            assert_eq!(saved, initial);
+            assert_eq!(fs::read_to_string(&target).unwrap(), initial.text());
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(&target, "notch = yes\nunfinished").unwrap();
+            assert!(live.save_pending_at(&mut saved, &target, &tracker).is_err());
+            assert_eq!(saved, initial);
+            fs::write(&target, initial.text()).unwrap();
+        }
+
+        // Now change B and save; pending A must be persisted alongside B.
+        live.wide = false;
+        assert!(live.save_pending_at(&mut saved, &target, &tracker).unwrap().is_none());
+        assert_eq!(saved, live);
+        let disk = Config::parse(&fs::read_to_string(&target).unwrap());
+        assert!(disk.notch);
+        assert!(!disk.wide);
+
+        // Phase 2: unrelated external edit survives recovery of pending A + B.
+        let mut saved2 = disk.clone();
+        let mut live2 = disk.clone();
+        live2.stretchy = false;
+        fs::write(&target, "theme_snow = yes\nunfinished").unwrap();
+        assert!(live2.save_pending_at(&mut saved2, &target, &tracker).is_err());
+        assert_eq!(saved2, disk);
+
+        // User fixes the malformed file and adds an unrelated external edit.
+        let external_text = disk.text().replace("theme_snow = no", "theme_snow = yes");
+        fs::write(&target, &external_text).unwrap();
+        live2.focus = 40;
+        let merged = live2.save_pending_at(&mut saved2, &target, &tracker).unwrap().unwrap();
+        assert!(!merged.stretchy);
+        assert_eq!(merged.focus, 40);
+        assert!(merged.theme.snow);
+        assert_eq!(saved2, merged);
+
+        let final_disk = Config::parse(&fs::read_to_string(&target).unwrap());
+        assert!(!final_disk.stretchy);
+        assert_eq!(final_disk.focus, 40);
+        assert!(final_disk.theme.snow);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn watcher_recovers_after_parent_directory_is_removed_and_recreated() {
+        let base = temp_dir("parent-recreate");
+        let parent = base.join("Skylight");
+        let target = parent.join("settings.txt");
+        let tracker = Arc::new(SaveTracker::new());
+
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let watch = watch_at(target.clone(), Arc::clone(&tracker), move |text, _| {
+            let _ = seen_tx.send(text);
+        }).unwrap();
+
+        fs::write(&target, "wide = yes\n").unwrap();
+        assert_eq!(seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(), "wide = yes\n");
+
+        // Remove the entire watched parent directory, recreate it and settings.txt,
+        // then modify settings.txt and confirm the watcher re-attached and delivers it.
+        fs::remove_dir_all(&parent).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(&target, "wide = no\n").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_recreated = false;
+        while Instant::now() < deadline {
+            match seen_rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(text) if text == "wide = no\n" => {
+                    saw_recreated = true;
+                    break;
+                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_recreated, "watcher did not observe recreated settings.txt");
+
+        // Modify the recreated file to prove the new directory watch is active.
+        fs::write(&target, "notch = yes\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_modified = false;
+        while Instant::now() < deadline {
+            match seen_rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(text) if text == "notch = yes\n" => {
+                    saw_modified = true;
+                    break;
+                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_modified, "watcher did not observe edit after parent directory recreation");
+
+        drop(watch);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn watcher_retries_after_transient_reattach_failure() {
+        struct FlakyWatch {
+            remaining_failures: std::sync::atomic::AtomicUsize,
+            watch_calls: std::sync::atomic::AtomicUsize,
+            unwatch_calls: std::sync::atomic::AtomicUsize,
+        }
+
+        impl DirWatch for FlakyWatch {
+            fn watch_dir(&self, _path: &Path) -> notify::Result<()> {
+                self.watch_calls.fetch_add(1, Ordering::SeqCst);
+                let prev = self.remaining_failures.load(Ordering::SeqCst);
+                if prev > 0 {
+                    self.remaining_failures.fetch_sub(1, Ordering::SeqCst);
+                    return Err(notify::Error::generic("transient attach error"));
+                }
+                Ok(())
+            }
+
+            fn unwatch_dir(&self, _path: &Path) {
+                self.unwatch_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let base = temp_dir("reattach-retry");
+        let parent = base.join("Skylight");
+        let target = parent.join("settings.txt");
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(&target, "wide = no\n").unwrap();
+
+        let (send, receive) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let watcher = Arc::new(FlakyWatch {
+            remaining_failures: std::sync::atomic::AtomicUsize::new(1),
+            watch_calls: std::sync::atomic::AtomicUsize::new(0),
+            unwatch_calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let tracker = Arc::new(SaveTracker::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let canon_parent = fs::canonicalize(&parent).unwrap();
+        let gp = canon_parent.parent().unwrap().to_path_buf();
+        let parent_name = canon_parent.file_name().unwrap().to_os_string();
+
+        let handle = thread::spawn({
+            let (target, parent, canon_parent, watcher, tracker, stop) = (
+                target.clone(),
+                parent.clone(),
+                canon_parent.clone(),
+                Arc::clone(&watcher),
+                Arc::clone(&tracker),
+                Arc::clone(&stop),
+            );
+            move || {
+                let mut emit = |text: String, seen_gen: u64| {
+                    let _ = done_tx.send((text, seen_gen));
+                };
+                watch_loop(
+                    receive,
+                    &target,
+                    &parent,
+                    canon_parent,
+                    OsStr::new("settings.txt"),
+                    Some((&gp, parent_name.as_os_str())),
+                    watcher.as_ref(),
+                    &tracker,
+                    &stop,
+                    Duration::from_millis(20),
+                    Duration::from_millis(60),
+                    &mut emit,
+                );
+            }
+        });
+
+        // 1. Parent create event triggers unwatch + first reattach, which fails transiently.
+        send.send(Ok(notify::Event::new(EventKind::Create(notify::event::CreateKind::Folder)).add_path(parent.clone()))).unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_millis(120)).is_err());
+        assert_eq!(watcher.unwatch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 1);
+
+        // 2. A later unrelated filesystem event arrives while detached; watch_loop
+        //    must retry reattachment and reconcile settings.txt immediately on success.
+        send.send(Ok(notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(base.join("other")))).unwrap();
+        let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(text, "wide = no\n");
+        assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 2);
+
+        drop(send);
+        handle.join().unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn watcher_error_event_reattach_waits_for_settle_window() {
+        struct FlakyWatch {
+            remaining_failures: std::sync::atomic::AtomicUsize,
+            watch_calls: std::sync::atomic::AtomicUsize,
+        }
+
+        impl DirWatch for FlakyWatch {
+            fn watch_dir(&self, _path: &Path) -> notify::Result<()> {
+                self.watch_calls.fetch_add(1, Ordering::SeqCst);
+                let prev = self.remaining_failures.load(Ordering::SeqCst);
+                if prev > 0 {
+                    self.remaining_failures.fetch_sub(1, Ordering::SeqCst);
+                    return Err(notify::Error::generic("transient attach error"));
+                }
+                Ok(())
+            }
+
+            fn unwatch_dir(&self, _path: &Path) {}
+        }
+
+        let base = temp_dir("err-reattach-settle");
+        let parent = base.join("Skylight");
+        let target = parent.join("settings.txt");
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(&target, "wide = yes\nunfinished").unwrap();
+
+        let (send, receive) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let watcher = Arc::new(FlakyWatch {
+            remaining_failures: std::sync::atomic::AtomicUsize::new(1),
+            watch_calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let tracker = Arc::new(SaveTracker::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let canon_parent = fs::canonicalize(&parent).unwrap();
+        let gp = canon_parent.parent().unwrap().to_path_buf();
+        let parent_name = canon_parent.file_name().unwrap().to_os_string();
+
+        let handle = thread::spawn({
+            let (target, parent, canon_parent, watcher, tracker, stop) = (
+                target.clone(),
+                parent.clone(),
+                canon_parent.clone(),
+                Arc::clone(&watcher),
+                Arc::clone(&tracker),
+                Arc::clone(&stop),
+            );
+            move || {
+                let mut emit = |text: String, seen_gen: u64| {
+                    let _ = done_tx.send((text, seen_gen));
+                };
+                watch_loop(
+                    receive,
+                    &target,
+                    &parent,
+                    canon_parent,
+                    OsStr::new("settings.txt"),
+                    Some((&gp, parent_name.as_os_str())),
+                    watcher.as_ref(),
+                    &tracker,
+                    &stop,
+                    Duration::from_millis(80),
+                    Duration::from_millis(200),
+                    &mut emit,
+                );
+            }
+        });
+
+        // First reattach fails transiently, leaving parent_attached = false.
+        send.send(Ok(notify::Event::new(EventKind::Create(notify::event::CreateKind::Folder)).add_path(parent.clone()))).unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_millis(60)).is_err());
+        assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 1);
+
+        // An error event retries reattachment, then waits for the settle window
+        // so the completed write made during settle is delivered instead of the
+        // earlier partial file.
+        send.send(Err(notify::Error::generic("os watcher hiccup"))).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&target, "wide = no\n").unwrap();
+        let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(text, "wide = no\n");
+        assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 2);
+
+        drop(send);
+        handle.join().unwrap();
+        fs::remove_dir_all(&base).unwrap();
     }
 }

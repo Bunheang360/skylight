@@ -201,9 +201,11 @@ pub struct App {
     geared: bool,
     /// The pointer is on it.
     lit: bool,
-    pending_favourite: Option<Option<String>>,
+    saved_config: Config,
+    fav_sync: FavouriteSync,
     save_trouble: Option<String>,
     watch_trouble: Option<String>,
+    disconnect_trouble: [Option<String>; 3],
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
@@ -268,7 +270,9 @@ pub fn run() -> Result<()> {
         // Config::load() and watcher registration are not missed.
         if let Ok(text) = std::fs::read_to_string(Config::path()) {
             if let Some(config) = Config::update(&text, &a.config) {
-                let _ = a.sync_config(config);
+                if a.sync_config(config).unwrap_or(false) {
+                    a.saved_config = a.config.clone();
+                }
             }
         }
         a.windows.hang(a.config.notch)?;
@@ -295,7 +299,12 @@ pub fn run() -> Result<()> {
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
         for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
-            if on && connect::available(tool) {
+            if should_renew_tool(on, connect::available(tool), connect::present(tool)) {
+                if tool == 2 {
+                    let installed = connect::installed_commands(tool).unwrap_or(false);
+                    a.config.commands = installed;
+                    a.saved_config.commands = installed;
+                }
                 // If this fails, the switch in settings stays off and says why
                 // when clicked.
                 let _ = connect::renew(tool, a.config.commands);
@@ -393,6 +402,7 @@ impl App {
             ui, windows, main, bubble, screen, picture,
             views: Views::default(),
             state,
+            saved_config: config.clone(),
             config,
             shown: None,
             opened: None,
@@ -430,9 +440,10 @@ impl App {
             geared: false,
             lit: false,
             config_watch: None,
-            pending_favourite: None,
+            fav_sync: FavouriteSync::default(),
             save_trouble: None,
             watch_trouble: None,
+            disconnect_trouble: [None, None, None],
             host,
         })
     }
@@ -807,8 +818,18 @@ impl App {
                         fresh
                     };
                     if let Some(config) = Config::update(&text, &self.config) {
-                        let had_save_trouble = self.save_trouble.take().is_some();
-                        if self.sync_config(config)? || had_save_trouble {
+                        let changed = if self.save_trouble.is_some() {
+                            // Pending local edits failed to save earlier; retry merging
+                            // them into the newly valid file instead of reverting them.
+                            let prev_trouble = self.save_trouble.clone();
+                            self.save_config();
+                            self.save_trouble != prev_trouble
+                        } else {
+                            let applied = self.sync_config(config)?;
+                            self.saved_config = self.config.clone();
+                            applied
+                        };
+                        if changed {
                             self.fill_settings(None, None)?;
                             if self.state.view() == View::Expanded(Kind::Menu) {
                                 if let Some(page) = self.views.menu.as_ref().map(|m| m.page) {
@@ -819,7 +840,7 @@ impl App {
                         }
                     }
                 }
-                Event::Media(track, players, favourite) => self.media(track.map(|t| *t), players, favourite)?,
+                Event::Media(track, players, favourite, fav_ack) => self.media(track.map(|t| *t), players, favourite, fav_ack)?,
                 Event::Levels(levels) => {
                     if let Some(m) = &self.views.music {
                         m.levels(&self.ui, &levels)?;
@@ -925,11 +946,8 @@ impl App {
     }
 
     fn wanted(&self, tool: usize) -> bool {
-        match tool {
-            1 => self.config.logged,
-            2 => self.config.agent,
-            _ => true,
-        }
+        let hook_connected = tool == 1 || connect::connected(tool);
+        tool_wanted(&self.config, tool, hook_connected)
     }
 
     fn desk(&mut self, desk: ai::Desk) -> Result<()> {
@@ -1024,9 +1042,8 @@ impl App {
             self.start(Timer::Second, Duration::from_secs(1));
             if first {
                 // Nobody would look for this, so the first call opens once.
-                let before = self.config.clone();
                 self.config.offered = true;
-                self.save_config(&before);
+                self.save_config();
                 return self.alert(Kind::Call);
             }
         }
@@ -1338,11 +1355,22 @@ impl App {
     }
 
     fn media(
-        &mut self, track: Option<media::Track>, players: Vec<media::Player>, favourite: Option<String>,
+        &mut self,
+        track: Option<media::Track>,
+        players: Vec<media::Player>,
+        favourite: Option<String>,
+        fav_ack: media::FavouriteAck,
     ) -> Result<()> {
-        let before = self.config.clone();
-        if reconcile_media_favourite(&mut self.config.favourite, &mut self.pending_favourite, favourite) {
-            self.save_config(&before);
+        match self.fav_sync.apply_worker(&mut self.config.favourite, favourite, fav_ack) {
+            FavOutcome::Ignore => {}
+            FavOutcome::UserChanged { save, reassert_seq } => {
+                if let Some(seq) = reassert_seq {
+                    let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone(), seq));
+                }
+                if save {
+                    self.save_config();
+                }
+            }
         }
         let track = track.filter(|t| !t.title.is_empty());
         // Paused players stay reachable by hovering.
@@ -1834,25 +1862,84 @@ fn moves(config: &Config) -> bool {
     }
 }
 
-/// Applies a media worker's reported favourite unless a newer external edit is
-/// still waiting to be acknowledged by the worker. Returns true when `config_fav`
-/// changed and should be persisted.
-fn reconcile_media_favourite(
-    config_fav: &mut Option<String>,
-    pending: &mut Option<Option<String>>,
-    reported: Option<String>,
-) -> bool {
-    if let Some(expected) = pending.as_ref() {
-        if *expected == reported {
-            *pending = None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FavOutcome {
+    Ignore,
+    UserChanged { save: bool, reassert_seq: Option<u64> },
+}
+
+/// Tracks ordering between external `favourite` edits and user star clicks in
+/// the media worker so neither stale acks nor newer user actions can get stuck
+/// or be discarded.
+#[derive(Default)]
+struct FavouriteSync {
+    next_set_seq: u64,
+    pending_set_seq: Option<u64>,
+    seen_user_rev: u64,
+}
+
+impl FavouriteSync {
+    fn begin_external(&mut self) -> u64 {
+        self.next_set_seq = self.next_set_seq.wrapping_add(1);
+        self.pending_set_seq = Some(self.next_set_seq);
+        self.next_set_seq
+    }
+
+    /// Reconciles a worker report `(reported, ack)` with `config_fav`.
+    /// User revisions are tracked independently from external `set_seq` acks so
+    /// a newer explicit user click is never discarded while an external
+    /// `SetFavourite` is in flight.
+    fn apply_worker(
+        &mut self,
+        config_fav: &mut Option<String>,
+        reported: Option<String>,
+        ack: media::FavouriteAck,
+    ) -> FavOutcome {
+        if ack.user_rev > self.seen_user_rev {
+            self.seen_user_rev = ack.user_rev;
+            let reassert_seq = if let Some(pending) = self.pending_set_seq {
+                if ack.set_seq < pending {
+                    Some(self.begin_external())
+                } else {
+                    self.pending_set_seq = None;
+                    None
+                }
+            } else {
+                None
+            };
+            let save = *config_fav != reported;
+            if save || reassert_seq.is_some() {
+                *config_fav = reported;
+                return FavOutcome::UserChanged { save, reassert_seq };
+            }
+            return FavOutcome::Ignore;
         }
-        return false;
+        if let Some(pending) = self.pending_set_seq {
+            if ack.set_seq >= pending {
+                self.pending_set_seq = None;
+            }
+        }
+        FavOutcome::Ignore
     }
-    if *config_fav != reported {
-        *config_fav = reported;
-        return true;
+}
+
+/// Whether incoming events for `tool` should be accepted and allowed to create
+/// or update the AI view.
+fn tool_wanted(config: &Config, tool: usize, hook_connected: bool) -> bool {
+    match tool {
+        0 => config.hooked && hook_connected,
+        1 => config.logged,
+        2 => config.agent && hook_connected,
+        _ => false,
     }
-    false
+}
+
+/// Only renew AI-tool hooks on startup when the user previously authorized the
+/// integration (its hook entry is already present in the tool's settings file).
+/// Externally flipping a flag in `settings.txt` must never grant consent across
+/// restarts.
+fn should_renew_tool(configured: bool, available: bool, already_authorized: bool) -> bool {
+    configured && available && already_authorized
 }
 
 #[cfg(test)]
@@ -1907,23 +1994,128 @@ mod tests {
     }
 
     #[test]
-    fn stale_media_event_does_not_revert_external_favourite_edit() {
-        // Initial favourite A, external edit to B, worker still reports stale A.
-        let mut config_fav = Some("A".to_owned());
-        assert_eq!(config_fav.as_deref(), Some("A"));
-        let mut pending = Some(Some("B".to_owned()));
-        config_fav = Some("B".to_owned());
-        assert!(!reconcile_media_favourite(&mut config_fav, &mut pending, Some("A".to_owned())));
-        assert_eq!(config_fav.as_deref(), Some("B"));
-        assert_eq!(pending, Some(Some("B".to_owned())));
+    fn favourite_sync_reconciles_external_updates_and_user_clicks() {
+        use media::FavouriteAck;
+        let ack = |set_seq, user_rev| FavouriteAck { set_seq, user_rev };
 
-        // Once the worker acknowledges B, pending clears without rewriting settings.txt.
-        assert!(!reconcile_media_favourite(&mut config_fav, &mut pending, Some("B".to_owned())));
+        // External B -> stale A ignored -> ack B clears pending without rewriting.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        let seq1 = sync.begin_external();
+        assert_eq!(seq1, 1);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("A".into()), ack(0, 0)), FavOutcome::Ignore);
         assert_eq!(config_fav.as_deref(), Some("B"));
-        assert_eq!(pending, None);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("B"));
 
-        // Subsequent user selection C updates config and triggers a save.
-        assert!(reconcile_media_favourite(&mut config_fav, &mut pending, Some("C".to_owned())));
+        // External B -> user selects C -> worker reports C -> delayed ack for B arrives.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        let _ = sync.begin_external();
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(1, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
         assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+
+        // Multiple rapid external edits: B (1) then D (2).
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        config_fav = Some("D".to_owned());
+        assert_eq!(sync.begin_external(), 2);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("D"));
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("D".into()), ack(2, 0)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+
+        // Multiple rapid user selections: C (1) then E (2), plus delayed C (1).
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("A".to_owned());
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("E".into()), ack(0, 2)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("E"));
+
+        // Reverse queue ordering: user click C (user_rev=1) ran before SetFavourite(B, 1).
+        // C must win immediately and be re-asserted with seq=2 so the stale B report is ignored.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: Some(2) },
+        );
+        assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.seen_user_rev, 1);
+        assert_eq!(sync.pending_set_seq, Some(2));
+        // Stale SetFavourite(B, 1) arrives carrying user_rev=1 -> ignored!
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 1)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.pending_set_seq, Some(2));
+        // Re-asserted SetFavourite(C, 2) ack arrives -> clears pending cleanly.
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("C".into()), ack(2, 1)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+
+        // Rapid user clicks C then E while SetFavourite(B, 1) is still in flight.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: Some(2) },
+        );
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("E".into()), ack(0, 2)),
+            FavOutcome::UserChanged { save: true, reassert_seq: Some(3) },
+        );
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 1)), FavOutcome::Ignore);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("C".into()), ack(2, 2)), FavOutcome::Ignore);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("E".into()), ack(3, 2)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("E"));
+    }
+
+    #[test]
+    fn external_disable_stops_tool_zero_events_and_reconnect() {
+        let enabled = Config { hooked: true, logged: true, agent: true, ..Config::default() };
+        assert!(tool_wanted(&enabled, 0, true));
+        assert!(tool_wanted(&enabled, 1, false));
+        assert!(tool_wanted(&enabled, 2, true));
+
+        // Disabling tool 0 in settings.txt blocks incoming events immediately,
+        // even if hook removal failed and hook_connected is still true.
+        let disabled = Config { hooked: false, logged: true, agent: true, ..Config::default() };
+        assert!(!tool_wanted(&disabled, 0, true));
+        assert!(!tool_wanted(&disabled, 0, false));
+        assert!(!should_renew_tool(disabled.hooked, true, true));
+
+        // Once the hook is removed, even flipping hooked back to true in
+        // settings.txt cannot reconnect tool 0 on startup.
+        assert!(!tool_wanted(&enabled, 0, false));
+        assert!(!should_renew_tool(enabled.hooked, true, false));
+    }
+
+    #[test]
+    fn startup_consent_gate_requires_prior_authorization() {
+        // Externally enabled setting without an existing hook must NOT renew on restart.
+        assert!(!should_renew_tool(true, true, false));
+        // Previously authorized integration survives restart when available and enabled.
+        assert!(should_renew_tool(true, true, true));
+        // Disabled or unavailable tools are never renewed.
+        assert!(!should_renew_tool(false, true, true));
+        assert!(!should_renew_tool(true, false, true));
     }
 }

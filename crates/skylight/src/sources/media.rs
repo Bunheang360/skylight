@@ -68,6 +68,14 @@ pub struct Player {
     pub favourite: bool,
 }
 
+/// Ordering tokens echoed by media workers so external settings reloads and
+/// user star clicks can be reconciled deterministically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FavouriteAck {
+    pub set_seq: u64,
+    pub user_rev: u64,
+}
+
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Command {
     Toggle,
@@ -83,7 +91,7 @@ pub enum Command {
     /// Make this the favourite, or clear it when it already is.
     Favour(String),
     /// Replace the favourite player without toggling (used after external settings edits).
-    SetFavourite(Option<String>),
+    SetFavourite(Option<String>, u64),
     /// Something changed in the session with this number.
     Refresh(usize, What),
     /// A player appeared or went away.
@@ -119,6 +127,7 @@ struct Wishes {
     /// Controlled from the island; holds until another player starts.
     touched: Option<(String, Instant)>,
     favourite: Option<String>,
+    fav_ack: FavouriteAck,
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
