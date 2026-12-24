@@ -358,6 +358,7 @@ impl App {
         let config = Config::load();
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
+        state.ai_off_bar = !config.bar_ai;
         let (windows, compositor, host) = os::open()?;
         let ui = Ui::new(compositor, windows.scale, moves(&config), config.font.as_deref())?;
         let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);

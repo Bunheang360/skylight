@@ -388,6 +388,7 @@ impl App {
                 items.push(on("Date", c.bar_date, Pick::BarDate, "The weekday and the day"));
                 items.push(on("Battery", c.bar_battery, Pick::BarBattery, "On a computer that has one"));
                 items.push(on("Tasks left", c.bar_tasks, Pick::BarTasks, "Needs the to-do list"));
+                items.push(on("AI tools", c.bar_ai, Pick::BarAi, "Usage and work in progress. Requests still pop up"));
                 items.push(Item::Head("Your icon"));
                 let picture = std::path::Path::new(&c.bar_icon).is_absolute();
                 let note = match &trouble {
@@ -665,6 +666,10 @@ impl App {
             Pick::Todo => c.todo_card ^= true,
             Pick::BarClock => c.bar_clock ^= true,
             Pick::BarDate => c.bar_date ^= true,
+            Pick::BarAi => {
+                c.bar_ai ^= true;
+                self.state.ai_off_bar = !c.bar_ai;
+            }
             Pick::BarBattery => c.bar_battery ^= true,
             Pick::BarTasks => c.bar_tasks ^= true,
             Pick::Choose(Which::BarIcon, i) => c.bar_icon = EMOJI.get(i).copied().unwrap_or_default().into(),

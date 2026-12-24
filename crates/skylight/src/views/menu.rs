@@ -104,6 +104,7 @@ pub enum Pick {
     Todo,
     BarClock,
     BarDate,
+    BarAi,
     BarBattery,
     BarTasks,
     /// Take the icon for the bar from the clipboard, choose a picture for it,
