@@ -16,6 +16,8 @@ pub enum Kind {
     Focus,
     /// Memory in use.
     Memory,
+    /// A drop-in plugin.
+    Plugin,
     /// Settings.
     Menu,
 }

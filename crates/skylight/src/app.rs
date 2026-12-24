@@ -8,7 +8,7 @@ use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
 use crate::sources::voice::Trouble;
-use crate::sources::{self, ai, behind, lyrics, media, memory, notices, power, Event};
+use crate::sources::{self, ai, behind, lyrics, media, memory, notices, plugins, power, Event};
 use crate::render::icons;
 use crate::ui::{Layer, Ui};
 use crate::views::parts::icon;
@@ -18,6 +18,7 @@ use crate::views::focus::{Change, Focus};
 use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
+use crate::views::plugin::PluginView;
 use crate::views::notice::{Notice, ICON};
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
@@ -137,6 +138,7 @@ pub struct App {
     player: Sender<media::Command>,
     levels: Levels,
     notices: notices::Notices,
+    _plugins: plugins::Plugins,
     chat: Option<sources::voice::Remote>,
     /// The chat app was asked, and has not answered.
     waiting: bool,
@@ -218,6 +220,7 @@ struct Views {
     focus: Option<Focus>,
     status: Option<StatusView>,
     memory: Option<Memory>,
+    plugin: Option<PluginView>,
     menu: Option<Menu>,
 }
 
@@ -235,6 +238,7 @@ impl Views {
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::Plugin => self.plugin.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
@@ -366,6 +370,7 @@ impl App {
             gone: false,
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
+            _plugins: plugins::Plugins::start(),
             hsv: crate::theme::to_hsv(config.theme.tint),
             ui, windows, main, bubble, screen, picture,
             views: Views::default(),
@@ -588,7 +593,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -808,6 +813,20 @@ impl App {
                     if let Some(change) = change.filter(|_| self.config.power) {
                         self.status(Status::Power(change))?;
                     }
+                }
+                Event::Plugin(state) => {
+                    if self.views.plugin.is_none() {
+                        self.views.plugin = Some(PluginView::new(&self.ui, &self.main, &self.bubble)?);
+                    }
+                    let live = if let Some(view) = &mut self.views.plugin {
+                        view.apply(&self.ui, state)?;
+                        view.live()
+                    } else {
+                        false
+                    };
+                    self.state.set_live(Kind::Plugin, live);
+                    self.shown = None;
+                    self.refresh()?;
                 }
                 Event::Memory(apps) => {
                     if let Some(view) = &mut self.views.memory {

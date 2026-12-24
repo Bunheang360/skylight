@@ -13,6 +13,7 @@ pub mod menu;
 pub mod music;
 pub mod notice;
 pub mod parts;
+pub mod plugin;
 pub mod run;
 pub mod status;
 pub mod tick;
