@@ -4,7 +4,8 @@
 use crate::guide::{Button, Shown, Step};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
-use crate::theme::{from_hsv, Back, Theme, LIGHT, PRESETS};
+use crate::sources::picture;
+use crate::theme::{from_hsv, rgb, to_hsv, Back, Corner, Kit, Theme, LIGHT, PRESETS};
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
@@ -167,6 +168,8 @@ pub struct Settings {
     art: Option<Guide>,
     /// The page turned without a click.
     turned: Option<Instant>,
+    /// Pieces of the pictures that come with themes, and their size.
+    samples: [Option<(Vec<u8>, u32)>; Kit::ALL.len()],
 }
 
 impl Settings {
@@ -180,6 +183,7 @@ impl Settings {
         Ok(Self {
             frame, root, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
             at: None, held: None, listening: None, trouble: None, layer, art: None, turned: None,
+            samples: Kit::ALL.map(picture::sample),
         })
     }
 
@@ -498,19 +502,21 @@ impl Settings {
                 let knob = x + SLIDER * part;
                 match what {
                     // Colours show what they lead to.
-                    Slide::Hue | Slide::Rich | Slide::Light => {
-                        let (hue, rich, _) = crate::theme::to_hsv(self.theme.tint);
+                    Slide::Hue | Slide::Rich | Slide::Light | Slide::LineHue | Slide::LineRich => {
+                        let (hue, rich, _) = to_hsv(self.theme.tint);
+                        let (line, ..) = to_hsv(self.theme.line);
                         const STEPS: usize = 40;
                         for n in 0..STEPS {
                             let p = (n as f32 + 0.5) / STEPS as f32;
                             let shown = match what {
                                 Slide::Hue => from_hsv(p, 0.75, 0.85),
                                 Slide::Rich => from_hsv(hue, p, 0.7),
+                                Slide::LineHue => from_hsv(p, 0.9, 1.0),
+                                Slide::LineRich => from_hsv(line, p, 1.0),
                                 _ => from_hsv(hue, rich, (p * LIGHT * 1.6).min(1.0)),
                             };
-                            let [r, g, b] = shown.map(|v| v as f32 / 255.0);
                             let w = SLIDER / STEPS as f32;
-                            c.card((x + n as f32 * w, middle - 4.0, w + 0.6, 8.0), 0.0, &c.color((r, g, b), 1.0)?);
+                            c.card((x + n as f32 * w, middle - 4.0, w + 0.6, 8.0), 0.0, &c.color(rgb(shown), 1.0)?);
                         }
                     }
                     _ => {
@@ -623,14 +629,18 @@ impl Settings {
         Ok(())
     }
 
-    fn draw_themes(&self, _: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
+    fn draw_themes(&self, ui: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
         // Something colourful, so glass can be told from colour.
         const WALL: [Rgb; 5] = [(0.98, 0.45, 0.35), (0.96, 0.7, 0.3), (0.35, 0.75, 0.6), (0.3, 0.55, 0.95), (0.6, 0.4, 0.9)];
-        for (n, (name, back, tint, cover, ..)) in PRESETS.iter().enumerate() {
+        for (n, p) in PRESETS.iter().enumerate() {
             let x = X + INSET + (n % TILES) as f32 * (TILE.0 + 12.0);
             let top = y + INSET + (n / TILES) as f32 * (TILE.1 + 10.0);
             let area = (x, top, TILE.0, TILE.1 - 24.0);
+            let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref());
             c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| {
+                if let Some((pixels, side)) = sample {
+                    return ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 9.0);
+                }
                 for (i, wall) in WALL.iter().enumerate() {
                     let w = TILE.0 / 3.2;
                     c.disc((x + i as f32 * TILE.0 / 4.0, top + if i % 2 == 0 { 14.0 } else { 46.0 }), w, &c.color(*wall, 0.75)?);
@@ -638,20 +648,29 @@ impl Settings {
                 Ok(())
             })?;
             let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
-            let [r, g, b] = tint.map(|v| v as f32 / 255.0);
-            let alpha = if *back == Back::Solid { 1.0 } else { (*cover as f32 / 100.0 + 0.12).min(1.0) };
-            c.pill(body, &c.color((r, g, b), alpha)?);
-            if *back != Back::Solid {
-                c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.white(0.5)?);
+            let alpha = if p.back == Back::Solid { 1.0 } else { (p.cover as f32 / 100.0 + 0.12).min(1.0) };
+            if p.kit.is_some() {
+                let (fill, line) = match p.corner() {
+                    Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
+                    _ => (&icons::CUT, &icons::CUT_LINE),
+                };
+                let middle = (x + TILE.0 / 2.0, top + 34.0);
+                tinted(c, fill, middle, 72.0, rgb(p.tint), 0.85)?;
+                tinted(c, line, middle, 72.0, rgb(p.line), 1.0)?;
+            } else {
+                c.pill(body, &c.color(rgb(p.tint), alpha)?);
+                if p.back != Back::Solid {
+                    c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.white(0.5)?);
+                }
             }
-            if *back == Back::Picture {
+            if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
             }
             let on = now == Some(n);
             let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
             c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
             let label = (x, top + TILE.1 - 21.0, TILE.0, 18.0);
-            c.text.draw(c.dc, name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
+            c.text.draw(c.dc, p.name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
         }
         Ok(())
     }

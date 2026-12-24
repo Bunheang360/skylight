@@ -1,6 +1,6 @@
 //! Reading and choosing the user's picture, with Image I/O and an open panel.
 
-use super::{Picture, SIDE};
+use super::Pixels;
 use skylight_mac::{cf, host};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
@@ -9,9 +9,9 @@ use windows::core::{Error, Result};
 /// Nothing to set up on the thread.
 pub(super) fn ready(_dialog: bool) {}
 
-pub(super) fn load(path: &str) -> Result<Picture> {
-    let bytes = std::fs::read(path)?;
-    let image = cf::load_image(&bytes, SIDE);
+/// No side of the result is longer than `side`.
+pub(super) fn decode(bytes: &[u8], side: u32) -> Result<Pixels> {
+    let image = cf::load_image(bytes, side);
     if image.is_null() {
         return Err(Error::new("not a picture"));
     }
@@ -20,7 +20,7 @@ pub(super) fn load(path: &str) -> Result<Picture> {
         cf::CGContextDrawImage(c, cf::rect(0.0, 0.0, w as f64, h as f64), image);
     });
     unsafe { cf::CGImageRelease(image) };
-    Ok(Picture { path: path.into(), pixels, size: (w, h) })
+    Ok((pixels, (w, h)))
 }
 
 /// Shows the open panel, and waits for the file chosen there.

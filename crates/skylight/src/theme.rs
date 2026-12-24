@@ -1,5 +1,5 @@
-//! What the island is made of: a plain colour, glass, or the user's picture.
-//! Everything on it is white, so no setting may make it bright.
+//! What the island is made of: a plain colour, glass, or a picture. What is on
+//! it is white, so no setting may make it bright. Only its outline may be.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Back {
@@ -8,6 +8,62 @@ pub enum Back {
     Glass,
     Picture,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    Round,
+    /// Straight across.
+    Cut,
+    /// Two opposite corners straight across, and the others square.
+    Slash,
+}
+
+/// A theme that comes with a picture and corners of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kit {
+    Edgerunners,
+    Spider,
+}
+
+impl Kit {
+    pub const ALL: [Self; 2] = [Self::Edgerunners, Self::Spider];
+
+    /// Where its own picture looks best.
+    fn spot(self) -> Spot {
+        match self {
+            Self::Edgerunners => Spot { zoom: 125, across: 4, down: 35 },
+            Self::Spider => Spot { zoom: 100, across: 50, down: 30 },
+        }
+    }
+}
+
+/// How a picture sits in the island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    /// In percent. At 100 it just fills the island.
+    pub zoom: u32,
+    /// Which part shows where it is larger than that, from the left and from
+    /// the top in percent.
+    pub across: u32,
+    pub down: u32,
+}
+
+impl Default for Spot {
+    fn default() -> Self {
+        Self { zoom: 100, across: 50, down: 50 }
+    }
+}
+
+/// What is shown as the background picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Art {
+    File(String),
+    /// The one that comes with a theme.
+    Own(Kit),
+}
+
+/// Themes with a picture each: the user's own, and the kits.
+pub const SLOTS: usize = 1 + Kit::ALL.len();
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -19,68 +75,152 @@ pub struct Theme {
     pub blur: u32,
     /// Colour strength of what is behind, in percent. 100 leaves it alone.
     pub vivid: u32,
-    /// Outline and the light from above, in percent.
+    /// Outline and the light from above, in percent, and the colour of both.
     pub edge: u32,
     pub shine: u32,
-    /// Corner radius of the open island in DIPs.
+    pub line: [u8; 3],
+    /// Width of the outline in DIPs.
+    pub pen: u32,
+    /// Corners of the open island, and their size in DIPs.
+    pub corner: Corner,
     pub round: u32,
-    /// File of the picture. Kept when another theme is chosen.
-    pub picture: Option<String>,
+    /// The user's corners, to go back to after a kit, which has its own.
+    pub kept: Option<(Corner, u32)>,
+    pub kit: Option<Kit>,
+    /// Files the user chose, by slot. Kept when another theme is chosen. A kit
+    /// shows its own picture without one.
+    pub pictures: [Option<String>; SLOTS],
+    pub spots: [Spot; SLOTS],
 }
 
 pub const BLUR: (u32, u32) = (0, 60);
 /// Below this, white text gets lost over a bright window.
 pub const COVER: (u32, u32) = (15, 100);
 pub const VIVID: (u32, u32) = (0, 200);
-pub const ROUND: (u32, u32) = (14, 42);
+pub const ROUND: (u32, u32) = (0, 42);
+pub const PEN: (u32, u32) = (1, 4);
+pub const ZOOM: (u32, u32) = (100, 300);
 /// Brightest colour, for the same reason.
 pub const LIGHT: f32 = 0.45;
 
-/// Name, back, tint, cover, blur, vivid, edge, shine.
-type Preset = (&'static str, Back, [u8; 3], u32, u32, u32, u32, u32);
+pub struct Preset {
+    pub name: &'static str,
+    pub back: Back,
+    pub tint: [u8; 3],
+    pub cover: u32,
+    pub line: [u8; 3],
+    pub kit: Option<Kit>,
+    blur: u32,
+    vivid: u32,
+    edge: u32,
+    shine: u32,
+    pen: u32,
+    corners: Option<(Corner, u32)>,
+}
 
-pub const PRESETS: [Preset; 10] = [
-    ("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
-    ("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
-    ("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
-    ("Clear", Back::Glass, [0, 0, 0], 26, 7, 125, 58, 42),
-    ("Graphite", Back::Solid, [30, 30, 33], 100, 0, 100, 16, 10),
-    ("Midnight", Back::Solid, [10, 18, 48], 100, 0, 100, 20, 16),
-    ("Plum", Back::Solid, [38, 14, 52], 100, 0, 100, 20, 16),
-    ("Forest", Back::Solid, [9, 36, 26], 100, 0, 100, 20, 16),
-    ("Ember", Back::Solid, [54, 16, 12], 100, 0, 100, 20, 16),
-    ("Picture", Back::Picture, [0, 0, 0], 38, 0, 100, 24, 0),
+impl Preset {
+    pub fn corner(&self) -> Corner {
+        self.corners.map_or(Corner::Round, |c| c.0)
+    }
+}
+
+/// Name, back, tint, cover, blur, vivid, edge, shine.
+#[allow(clippy::too_many_arguments)]
+const fn plain(
+    name: &'static str, back: Back, tint: [u8; 3], cover: u32, blur: u32, vivid: u32, edge: u32, shine: u32,
+) -> Preset {
+    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None }
+}
+
+pub const PRESETS: [Preset; 12] = [
+    plain("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
+    plain("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
+    plain("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
+    plain("Clear", Back::Glass, [0, 0, 0], 26, 7, 125, 58, 42),
+    plain("Graphite", Back::Solid, [30, 30, 33], 100, 0, 100, 16, 10),
+    plain("Midnight", Back::Solid, [10, 18, 48], 100, 0, 100, 20, 16),
+    plain("Plum", Back::Solid, [38, 14, 52], 100, 0, 100, 20, 16),
+    plain("Forest", Back::Solid, [9, 36, 26], 100, 0, 100, 20, 16),
+    plain("Ember", Back::Solid, [54, 16, 12], 100, 0, 100, 20, 16),
+    plain("Picture", Back::Picture, [0, 0, 0], 38, 0, 100, 24, 0),
+    Preset {
+        name: "Edgerunners", back: Back::Picture, tint: [36, 13, 3], cover: 60, blur: 0, vivid: 125, edge: 100, shine: 0,
+        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners),
+    },
+    Preset {
+        name: "Spider-Man", back: Back::Picture, tint: [6, 3, 18], cover: 48, blur: 0, vivid: 120, edge: 100, shine: 0,
+        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider),
+    },
 ];
 
 impl Default for Theme {
     fn default() -> Self {
-        let mut me = Self {
-            back: Back::Solid, tint: [0; 3], cover: 100, blur: 0, vivid: 100, edge: 13, shine: 0, round: 42, picture: None,
-        };
-        me.apply(0);
-        me
+        let p = &PRESETS[0];
+        Self {
+            back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
+            line: p.line, pen: p.pen, corner: Corner::Round, round: 42, kept: None, kit: None,
+            pictures: Default::default(),
+            spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot()],
+        }
     }
 }
 
 impl Theme {
-    /// Takes over a preset, but keeps the corners and the picture.
+    /// Takes over a preset, but keeps the pictures. The corners stay too, except
+    /// that a kit brings its own.
     pub fn apply(&mut self, preset: usize) {
-        let (_, back, tint, cover, blur, vivid, edge, shine) = PRESETS[preset.min(PRESETS.len() - 1)];
-        *self = Self { back, tint, cover, blur, vivid, edge, shine, round: self.round, picture: self.picture.take() };
+        let p = &PRESETS[preset.min(PRESETS.len() - 1)];
+        let now = (self.corner, self.round);
+        let (corners, kept) = match p.corners {
+            Some(own) => (own, self.kept.or(Some(now))),
+            None => (self.kept.unwrap_or(now), None),
+        };
+        (self.corner, self.round) = corners;
+        self.kept = kept;
+        (self.back, self.tint, self.cover, self.blur, self.vivid) = (p.back, p.tint, p.cover, p.blur, p.vivid);
+        (self.edge, self.shine, self.line, self.pen, self.kit) = (p.edge, p.shine, p.line, p.pen, p.kit);
     }
 
-    /// The preset this still is, if nothing was changed since.
+    /// The preset this still is, if nothing was changed since. A kit stays
+    /// itself, as its picture does.
     pub fn preset(&self) -> Option<usize> {
         PRESETS.iter().position(|p| {
-            (p.1, p.2, p.3, p.4, p.5, p.6, p.7)
-                == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine)
+            p.kit == self.kit
+                && (p.kit.is_some()
+                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, p.line, p.pen)
+                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen))
         })
     }
 
-    pub fn rgb(&self) -> (f32, f32, f32) {
-        let [r, g, b] = self.tint.map(|v| v as f32 / 255.0);
-        (r, g, b)
+    /// Which of the pictures belongs to this theme.
+    pub fn slot(&self) -> usize {
+        self.kit.map_or(0, |k| 1 + k as usize)
     }
+
+    /// The picture it shows, if it has one.
+    pub fn art(&self) -> Option<Art> {
+        if self.back != Back::Picture {
+            return None;
+        }
+        self.pictures[self.slot()].clone().map(Art::File).or(self.kit.map(Art::Own))
+    }
+
+    pub fn spot(&self) -> Spot {
+        self.spots[self.slot()]
+    }
+
+    /// Puts the picture of a slot back to where it looks best at first. That is
+    /// the middle for one the user chose.
+    pub fn centre(&mut self, slot: usize) {
+        let own = Kit::ALL.get(slot.wrapping_sub(1)).filter(|_| self.pictures[slot].is_none());
+        self.spots[slot] = own.map_or(Spot::default(), |k| k.spot());
+    }
+
+    /// The tint, and the colour of the outline, as the sliders have them.
+    pub fn shades(&self) -> [(f32, f32, f32); 2] {
+        [to_hsv(self.tint), to_hsv(self.line)]
+    }
+
 
     /// Puts values from a file edited by hand back into range.
     pub fn tidy(mut self) -> Self {
@@ -91,12 +231,27 @@ impl Theme {
         self.round = within(self.round, ROUND);
         self.edge = self.edge.min(100);
         self.shine = self.shine.min(100);
+        self.pen = within(self.pen, PEN);
+        self.kept = self.kept.filter(|_| self.kit.is_some()).map(|(corner, size)| (corner, within(size, ROUND)));
+        // A kit is its picture.
+        if self.kit.is_some() {
+            self.back = Back::Picture;
+        }
+        for s in &mut self.spots {
+            *s = Spot { zoom: within(s.zoom, ZOOM), across: s.across.min(100), down: s.down.min(100) };
+        }
         let (h, s, v) = to_hsv(self.tint);
         if v > LIGHT + 0.01 {
             self.tint = from_hsv(h, s, LIGHT);
         }
         self
     }
+}
+
+/// A colour in parts from 0 to 1, for drawing.
+pub fn rgb(of: [u8; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = of.map(|v| v as f32 / 255.0);
+    (r, g, b)
 }
 
 pub fn hex([r, g, b]: [u8; 3]) -> String {
@@ -141,14 +296,51 @@ mod tests {
 
     #[test]
     fn presets_know_themselves_and_are_in_range() {
-        for i in 0..PRESETS.len() {
-            let mut t = Theme { round: 20, picture: Some("a.png".into()), ..Default::default() };
+        for (i, p) in PRESETS.iter().enumerate() {
+            let mut t = Theme { pictures: [Some("a.png".into()), None, None], ..Default::default() };
             t.apply(i);
-            assert_eq!((t.preset(), t.round, t.picture.as_deref()), (Some(i), 20, Some("a.png")));
-            assert_eq!(t.clone().tidy(), t, "{}", PRESETS[i].0);
-            t.edge += 1;
-            assert_eq!(t.preset(), None);
+            assert_eq!((t.preset(), t.pictures[0].as_deref()), (Some(i), Some("a.png")));
+            assert_eq!(t.clone().tidy(), t, "{}", p.name);
+            t.edge = 77;
+            assert_eq!(t.preset(), p.kit.map(|_| i));
         }
+    }
+
+    #[test]
+    fn a_kit_gives_the_corners_back() {
+        let kits: Vec<usize> = (0..PRESETS.len()).filter(|i| PRESETS[*i].kit.is_some()).collect();
+        assert_eq!(kits.len(), Kit::ALL.len());
+        let mut t = Theme { round: 20, ..Default::default() };
+        t.apply(1);
+        assert_eq!((t.corner, t.round), (Corner::Round, 20));
+        // From one to the other, with a change in between.
+        t.apply(kits[0]);
+        assert_eq!((t.corner, t.round), PRESETS[kits[0]].corners.unwrap());
+        t.round = 5;
+        t.apply(kits[1]);
+        assert_eq!((t.corner, t.round), PRESETS[kits[1]].corners.unwrap());
+        t.apply(0);
+        assert_eq!((t.corner, t.round, t.kept), (Corner::Round, 20, None));
+    }
+
+    #[test]
+    fn each_theme_remembers_its_own_picture() {
+        let mut t = Theme::default();
+        assert_eq!(t.art(), None);
+        for (n, kit) in Kit::ALL.into_iter().enumerate() {
+            t.apply(PRESETS.iter().position(|p| p.kit == Some(kit)).unwrap());
+            assert_eq!((t.slot(), t.art(), t.spot()), (n + 1, Some(Art::Own(kit)), kit.spot()));
+        }
+        t.pictures[2] = Some("b.png".into());
+        t.centre(2);
+        assert_eq!((t.art(), t.spot()), (Some(Art::File("b.png".into())), Spot::default()));
+        t.apply(9);
+        assert_eq!((t.slot(), t.art()), (0, None));
+        t.apply(11);
+        assert_eq!(t.art(), Some(Art::File("b.png".into())));
+        t.pictures[2] = None;
+        t.centre(2);
+        assert_eq!((t.art(), t.spot()), (Some(Art::Own(Kit::Spider)), Kit::Spider.spot()));
     }
 
     #[test]
@@ -163,7 +355,9 @@ mod tests {
 
     #[test]
     fn nothing_gets_too_bright_to_read_on() {
-        let t = Theme { tint: [255, 255, 255], cover: 0, blur: 900, round: 0, ..Default::default() }.tidy();
-        assert_eq!((t.tint, t.cover, t.blur, t.round), ([115, 115, 115], 15, 60, 14));
+        let t = Theme { tint: [255, 255, 255], cover: 0, blur: 900, round: 90, pen: 0, ..Default::default() }.tidy();
+        assert_eq!((t.tint, t.cover, t.blur, t.round, t.pen), ([115, 115, 115], 15, 60, 42, 1));
+        // The outline has nothing written on it.
+        assert_eq!(t.line, [255; 3]);
     }
 }

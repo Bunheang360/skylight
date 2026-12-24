@@ -1,54 +1,93 @@
-//! The user's own picture for the background.
+//! The picture in the background: the user's own, or the one of a theme.
 
 use super::{post, Event};
 use crate::config::Config;
+use crate::theme::{Art, Kit};
 use std::path::{Path, PathBuf};
 
 #[cfg_attr(windows, path = "../windows/sources/picture.rs")]
 #[cfg_attr(target_os = "macos", path = "../mac/sources/picture.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/sources/picture.rs")]
 mod os;
-use os::{ask, load};
+use os::{ask, decode};
 
 /// Longest side in pixels. The island is never larger on a normal display.
 const SIDE: u32 = 1100;
-/// Larger files are not copied.
+/// Larger files are not read.
 const HEAVY: u64 = 40 * 1024 * 1024;
 
-/// Premultiplied BGRA.
+/// Premultiplied BGRA, and its size.
+type Pixels = (Vec<u8>, (u32, u32));
+
 pub struct Picture {
-    pub path: String,
+    pub art: Art,
     pub pixels: Vec<u8>,
     pub size: (u32, u32),
+    /// The user just chose it, for the theme with this slot.
+    pub chosen: Option<usize>,
+}
+
+/// The file that comes with a theme.
+fn packed(kit: Kit) -> &'static [u8] {
+    match kit {
+        Kit::Edgerunners => include_bytes!("../../assets/themes/edgerunners.jpg"),
+        Kit::Spider => include_bytes!("../../assets/themes/spider.jpg"),
+    }
+}
+
+fn load(art: &Art) -> Result<Pixels, String> {
+    let broken = |_| "This picture could not be opened".to_string();
+    match art {
+        Art::Own(kit) => decode(packed(*kit), SIDE).map_err(broken),
+        Art::File(path) => {
+            if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
+                return Err("This picture is larger than 40 MB".into());
+            }
+            let bytes = std::fs::read(path).map_err(|_| "This picture could not be opened".to_string())?;
+            decode(&bytes, SIDE).map_err(broken)
+        }
+    }
 }
 
 /// Reads a picture in the background and posts it.
-pub fn open(path: String) {
+pub fn open(art: Art) {
     std::thread::spawn(move || {
         os::ready(false);
-        post(Event::Picture(load(&path).map(Box::new).map_err(|_| "This picture could not be opened".into())));
+        let done = load(&art).map(|(pixels, size)| Box::new(Picture { art, pixels, size, chosen: None }));
+        post(Event::Picture(done));
     });
 }
 
-/// Lets the user choose a file, keeps a copy and posts it. Not choosing
-/// anything posts nothing.
-pub fn choose() {
-    std::thread::spawn(|| {
+/// Lets the user choose a file for the theme with this slot, keeps a copy and
+/// posts it. Not choosing anything posts nothing.
+pub fn choose(slot: usize) {
+    std::thread::spawn(move || {
         os::ready(true);
         let Ok(file) = ask() else { return };
         // Reads it first, so a broken file never replaces a good one.
-        let done = load(&file.to_string_lossy()).map_err(|_| "This picture could not be opened".to_string());
-        post(Event::Picture(done.and_then(|p| keep(&file).map(|path| Box::new(Picture { path, ..p })))));
+        let done = load(&Art::File(file.to_string_lossy().into_owned())).and_then(|(pixels, size)| {
+            let art = Art::File(keep(&file, slot)?);
+            Ok(Box::new(Picture { art, pixels, size, chosen: Some(slot) }))
+        });
+        post(Event::Picture(done));
     });
 }
 
+/// Where copies of pictures are, by slot. Files with the same name must not
+/// replace each other's.
+fn folder(slot: usize) -> PathBuf {
+    let all = Config::path().with_file_name("backgrounds");
+    match Kit::ALL.get(slot.wrapping_sub(1)) {
+        Some(Kit::Edgerunners) => all.join("edgerunners"),
+        Some(Kit::Spider) => all.join("spider"),
+        None => all,
+    }
+}
+
 /// Copies the file beside the settings, so moving the original changes nothing.
-fn keep(file: &Path) -> std::result::Result<String, String> {
-    let folder = Config::path().with_file_name("backgrounds");
+fn keep(file: &Path, slot: usize) -> Result<String, String> {
     let copy = || -> std::io::Result<PathBuf> {
-        if std::fs::metadata(file)?.len() > HEAVY {
-            return Err(std::io::Error::other("it is larger than 40 MB"));
-        }
+        let folder = folder(slot);
         std::fs::create_dir_all(&folder)?;
         let to = folder.join(file.file_name().unwrap_or_default());
         if to != file {
@@ -60,10 +99,30 @@ fn keep(file: &Path) -> std::result::Result<String, String> {
 }
 
 /// Deletes the copy of a picture that is not used any more.
-pub fn forget(path: &str) {
-    if Path::new(path).parent() == Some(&Config::path().with_file_name("backgrounds")) {
+pub fn forget(path: &str, slot: usize) {
+    if Path::new(path).parent() == Some(&folder(slot)) {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// A square piece of the picture of a theme, to show the theme with: its pixels
+/// and how many are on each side.
+pub fn sample(kit: Kit) -> Option<(Vec<u8>, u32)> {
+    const SIDE: u32 = 420;
+    // From the left and from the top, in percent of what is left over.
+    let at = match kit {
+        Kit::Edgerunners => (30, 40),
+        Kit::Spider => (52, 0),
+    };
+    let (pixels, size) = decode(packed(kit), SIDE).ok()?;
+    Some(square(&pixels, size, at))
+}
+
+fn square(pixels: &[u8], (w, h): (u32, u32), at: (u32, u32)) -> (Vec<u8>, u32) {
+    let side = w.min(h);
+    let (x, y) = ((w - side) * at.0 / 100, (h - side) * at.1 / 100);
+    let row = |y: u32| ((y * w + x) * 4) as usize;
+    ((y..y + side).flat_map(|y| &pixels[row(y)..row(y) + side as usize * 4]).copied().collect(), side)
 }
 
 #[cfg(test)]
@@ -73,10 +132,37 @@ mod tests {
     #[test]
     fn reads_the_app_icon_and_refuses_text() {
         os::ready(false);
-        let here = env!("CARGO_MANIFEST_DIR");
-        let p = load(&format!("{here}/assets/app.ico")).unwrap();
-        assert!(p.size.0 > 0 && p.pixels.len() == (p.size.0 * p.size.1 * 4) as usize);
-        assert!(load(&format!("{here}/Cargo.toml")).is_err());
+        let load = |name: &str| load(&Art::File(format!("{}/{name}", env!("CARGO_MANIFEST_DIR"))));
+        let (pixels, size) = load("assets/app.ico").unwrap();
+        assert!(size.0 > 0 && pixels.len() == (size.0 * size.1 * 4) as usize);
+        assert!(load("Cargo.toml").is_err());
         assert!(load("nowhere.png").is_err());
+    }
+
+    #[test]
+    fn every_theme_has_its_picture_with_it() {
+        os::ready(false);
+        for kit in Kit::ALL {
+            let (pixels, (w, h)) = load(&Art::Own(kit)).unwrap();
+            assert!(w.max(h) <= SIDE && w.min(h) > 300 && pixels.len() == (w * h * 4) as usize);
+            assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            let (pixels, side) = sample(kit).unwrap();
+            assert!(side > 200 && pixels.len() == (side * side * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn a_square_is_cut_where_it_was_asked_for() {
+        let wide: Vec<u8> = (0..8).flat_map(|n| [n; 4]).collect();
+        let firsts = |(pixels, side): (Vec<u8>, u32)| (pixels.iter().step_by(4).copied().collect::<Vec<_>>(), side);
+        assert_eq!(firsts(square(&wide, (4, 2), (0, 0))), (vec![0, 1, 4, 5], 2));
+        assert_eq!(firsts(square(&wide, (4, 2), (100, 50))), (vec![2, 3, 6, 7], 2));
+        assert_eq!(firsts(square(&wide, (2, 4), (0, 50))), (vec![2, 3, 4, 5], 2));
+    }
+
+    #[test]
+    fn copies_for_two_themes_never_meet() {
+        let all: Vec<PathBuf> = (0..crate::theme::SLOTS).map(folder).collect();
+        assert!(all.iter().enumerate().all(|(i, f)| !all[..i].contains(f)));
     }
 }
