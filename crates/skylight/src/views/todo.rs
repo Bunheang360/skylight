@@ -364,9 +364,12 @@ impl Todo {
         let (going, undo) = (self.going, self.gone.is_some());
         self.card.redraw(ui, |c| {
             // A theme with marks of its own has a bolder title too.
-            let themed = crate::theme::cute();
+            let themed = crate::theme::cute() || crate::theme::angel();
             let (size, heavy, title) = if themed {
-                (16.5, 800.0, c.color(crate::theme::accent((1.0, 1.0, 1.0)), 1.0)?)
+                // Angel's outline is pale, so its title is a shade deeper.
+                let (r, g, b) = crate::theme::line();
+                let colour = if crate::theme::angel() { (r * 0.7, g * 0.7, b * 0.8) } else { crate::theme::accent((r, g, b)) };
+                (16.5, 800.0, c.color(colour, 1.0)?)
             } else {
                 (14.0, 650.0, c.white(0.95)?)
             };
@@ -474,6 +477,8 @@ fn draw_task(c: &Canvas, task: &Task, width: f32, y: f32) -> Result<()> {
         } else {
             tinted(c, &icons::HEART_LINE, (CHECK_X, y), 19.0, colour, 0.85)?;
         }
+    } else if crate::theme::angel() {
+        crate::angel::mark(c, (CHECK_X, y), task.done, crate::theme::line())?;
     } else if task.done {
         c.disc((CHECK_X, y), 9.0, &c.color(GREEN, 1.0)?);
         tinted(c, &icons::CHECK, (CHECK_X, y), 14.0, (1.0, 1.0, 1.0), 1.0)?;

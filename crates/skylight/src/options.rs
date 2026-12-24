@@ -6,7 +6,7 @@ use crate::guide::Step;
 use crate::settings::Item;
 use crate::sources::voice::BACK;
 use crate::sources::picture::{self, Picture};
-use crate::theme::{set_accent, cute, set_cute, on_paper, set_paper, from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
+use crate::theme::{set_accent, angel, cute, set_angel, set_cute, on_paper, set_paper, from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
 use crate::render::text::Text;
 use crate::shape::Under;
 use crate::views::menu::{End, Pick, Row, Slide, Which};
@@ -289,6 +289,8 @@ impl App {
                 items.push(on("Tree and lights", t.tree, Pick::Tree, "With any theme. The trees show while the island is open"));
                 items.push(Item::Head("Ribbon"));
                 items.push(on("Bow and pattern", t.ribbon, Pick::Ribbon, "With any theme. Takes the colour of the outline"));
+                items.push(Item::Head("Angel"));
+                items.push(on("Wings", t.angel, Pick::Angel, "With any theme. The inside turns pearly on a light colour"));
                 items.push(Item::Head("Background picture"));
                 let own = &t.pictures[t.slot()];
                 let name = own.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
@@ -696,6 +698,7 @@ impl App {
             Pick::Snow => c.theme.snow ^= true,
             Pick::Tree => c.theme.tree ^= true,
             Pick::Ribbon => c.theme.ribbon ^= true,
+            Pick::Angel => c.theme.angel ^= true,
             Pick::Wide => {
                 c.wide ^= true;
                 self.state.wide = c.wide;
@@ -917,10 +920,10 @@ impl App {
         let mut theme = self.config.theme.clone();
         // A camera is black, so a white island cannot join it.
         if theme.paper() && self.windows.camera().is_some() {
-            theme.tint = [98, 10, 22];
+            theme.tint = if theme.angel { [10, 18, 48] } else { [98, 10, 22] };
         }
         // Much is drawn only once, so a change of ink or icons starts afresh.
-        if self.dressed && (theme.paper(), theme.ribbon) != (on_paper(), cute()) {
+        if self.dressed && (theme.paper(), theme.ribbon, theme.angel) != (on_paper(), cute(), angel()) {
             let _ = self.config.save();
             if let Ok(exe) = std::env::current_exe() {
                 if std::process::Command::new(exe).args([AGAIN, SHOW]).spawn().is_ok() {
@@ -931,6 +934,7 @@ impl App {
         }
         set_paper(theme.paper());
         set_cute(theme.ribbon);
+        set_angel(theme.angel);
         set_accent(theme.line);
         let glass = theme.back == Back::Glass;
         // Glass must not see itself where it looks at the whole screen.
@@ -949,7 +953,7 @@ impl App {
         };
         self.main.dress(&self.ui, &theme, self.config.notch, under)?;
         // Too small for decorations.
-        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, ..theme }, false, under)?;
+        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..theme }, false, under)?;
         if let Some(size) = self.seen {
             self.main.seen(size)?;
             self.bubble.seen(size)?;

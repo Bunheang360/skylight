@@ -48,6 +48,10 @@ Open the island and click the gear beside it. Everything you change shows on the
   hearts and paws. **Hue** and **Richness** under **Outline** turn it any colour. It has icons of its own, and on Linux
   a rounded font, Quicksand, if that is installed, whichever font you chose. The tasks of your to-do have hearts to tick. Under **Ribbon** you can have the bow
   and pattern with any other theme. A screen with a camera shows it in red.
+- **Angel:** a pearl white theme with a sky blue outline, a little pixel wing at each side of the island, and "Angel"
+  in pixel script behind what the open island shows. Tasks of your
+  to-do have a halo to tick, which becomes a heart with wings. Under **Angel** you can have all this with any other
+  theme.
 - **Christmas:** a red snow globe with a string of lights along the top and Christmas trees in the snow. The snow
   lies in a pile until you open the island, swipe to another card or pull it. Then it swirls up, falls and piles up
   again. More falls while the island is open, and the pile grows up to a limit. Under **Christmas** you can have the

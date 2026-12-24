@@ -117,6 +117,7 @@ pub enum Pick {
     Snow,
     Tree,
     Ribbon,
+    Angel,
     Idle,
     Lyrics,
     /// The full lyrics beside the player, or over it.

@@ -91,6 +91,8 @@ pub struct Theme {
     pub tree: bool,
     /// A bow on the corner, with a pattern inside.
     pub ribbon: bool,
+    /// Wings at the sides, with a pearly inside.
+    pub angel: bool,
     /// Corners of the open island, and their size in DIPs.
     pub corner: Corner,
     pub round: u32,
@@ -130,6 +132,23 @@ pub fn cute() -> bool {
     CUTE.load(Relaxed)
 }
 
+/// Whether the Angel theme's to-do marks and bolder card are used.
+static ANGEL: AtomicBool = AtomicBool::new(false);
+
+pub fn set_angel(on: bool) {
+    ANGEL.store(on, Relaxed);
+}
+
+pub fn angel() -> bool {
+    ANGEL.load(Relaxed)
+}
+
+/// The colour of the outline, as last set.
+pub fn line() -> (f32, f32, f32) {
+    let [_, r, g, b] = ACCENT.load(Relaxed).to_be_bytes();
+    rgb([r, g, b])
+}
+
 /// The Ribbon theme's colour, which is that of its outline.
 static ACCENT: AtomicU32 = AtomicU32::new(0);
 
@@ -148,10 +167,11 @@ pub fn on_paper() -> bool {
 /// Draws for a dark background, such as the settings window, whatever the
 /// island is made of.
 pub fn in_the_dark<T>(draw: impl FnOnce() -> T) -> T {
-    let was = (ON_PAPER.swap(false, Relaxed), CUTE.swap(false, Relaxed));
+    let was = (ON_PAPER.swap(false, Relaxed), CUTE.swap(false, Relaxed), ANGEL.swap(false, Relaxed));
     let out = draw();
     ON_PAPER.store(was.0, Relaxed);
     CUTE.store(was.1, Relaxed);
+    ANGEL.store(was.2, Relaxed);
     out
 }
 
@@ -188,6 +208,7 @@ pub struct Preset {
     pub snow: bool,
     pub tree: bool,
     pub ribbon: bool,
+    pub angel: bool,
     blur: u32,
     vivid: u32,
     edge: u32,
@@ -207,10 +228,10 @@ impl Preset {
 const fn plain(
     name: &'static str, back: Back, tint: [u8; 3], cover: u32, blur: u32, vivid: u32, edge: u32, shine: u32,
 ) -> Preset {
-    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false, tree: false, ribbon: false }
+    Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false, tree: false, ribbon: false, angel: false }
 }
 
-pub const PRESETS: [Preset; 15] = [
+pub const PRESETS: [Preset; 16] = [
     plain("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
     plain("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
     plain("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
@@ -223,23 +244,27 @@ pub const PRESETS: [Preset; 15] = [
     plain("Picture", Back::Picture, [0, 0, 0], 38, 0, 100, 24, 0),
     Preset {
         name: "Edgerunners", back: Back::Picture, tint: [36, 13, 3], cover: 60, blur: 0, vivid: 125, edge: 100, shine: 0,
-        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false, tree: false, ribbon: false,
+        line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false, tree: false, ribbon: false, angel: false,
     },
     Preset {
         name: "Spider-Man", back: Back::Picture, tint: [6, 3, 18], cover: 48, blur: 0, vivid: 120, edge: 100, shine: 0,
-        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false, tree: false, ribbon: false,
+        line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false, tree: false, ribbon: false, angel: false,
     },
     Preset {
         name: "Hunter x Hunter", back: Back::Picture, tint: [4, 14, 5], cover: 54, blur: 0, vivid: 115, edge: 100, shine: 0,
-        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false, tree: false, ribbon: false,
+        line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false, tree: false, ribbon: false, angel: false,
     },
     Preset {
         name: "Christmas", back: Back::Solid, tint: [98, 10, 22], cover: 100, blur: 0, vivid: 100, edge: 70, shine: 22,
-        line: [255, 205, 110], pen: 1, corners: None, kit: None, snow: true, tree: true, ribbon: false,
+        line: [255, 205, 110], pen: 1, corners: None, kit: None, snow: true, tree: true, ribbon: false, angel: false,
     },
     Preset {
         name: "Ribbon", back: Back::Solid, tint: PAPER, cover: 100, blur: 0, vivid: 100, edge: 100, shine: 0,
-        line: [218, 16, 40], pen: 3, corners: None, kit: None, snow: false, tree: false, ribbon: true,
+        line: [218, 16, 40], pen: 3, corners: None, kit: None, snow: false, tree: false, ribbon: true, angel: false,
+    },
+    Preset {
+        name: "Angel", back: Back::Solid, tint: PAPER, cover: 100, blur: 0, vivid: 100, edge: 100, shine: 0,
+        line: [132, 178, 236], pen: 3, corners: None, kit: None, snow: false, tree: false, ribbon: false, angel: true,
     },
 ];
 
@@ -248,7 +273,7 @@ impl Default for Theme {
         let p = &PRESETS[0];
         Self {
             back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
-            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, corner: Corner::Round, round: 42, kept: None, kit: None,
+            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, angel: p.angel, corner: Corner::Round, round: 42, kept: None, kit: None,
             pictures: Default::default(),
             spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot()],
         }
@@ -269,7 +294,7 @@ impl Theme {
         self.kept = kept;
         (self.back, self.tint, self.cover, self.blur, self.vivid) = (p.back, p.tint, p.cover, p.blur, p.vivid);
         (self.edge, self.shine, self.line, self.pen, self.kit) = (p.edge, p.shine, p.line, p.pen, p.kit);
-        (self.snow, self.tree, self.ribbon) = (p.snow, p.tree, p.ribbon);
+        (self.snow, self.tree, self.ribbon, self.angel) = (p.snow, p.tree, p.ribbon, p.angel);
     }
 
     /// White, with dark writing.
@@ -285,8 +310,8 @@ impl Theme {
             let line = if p.ribbon { self.line } else { p.line };
             p.kit == self.kit
                 && (p.kit.is_some()
-                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, line, p.pen, (p.snow, p.tree, p.ribbon))
-                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen, (self.snow, self.tree, self.ribbon)))
+                    || (p.back, p.tint, p.cover, p.blur, p.vivid, p.edge, p.shine, line, p.pen, (p.snow, p.tree, p.ribbon, p.angel))
+                        == (self.back, self.tint, self.cover, self.blur, self.vivid, self.edge, self.shine, self.line, self.pen, (self.snow, self.tree, self.ribbon, self.angel)))
         })
     }
 
