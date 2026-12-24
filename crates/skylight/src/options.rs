@@ -1163,11 +1163,7 @@ fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 3] {
 }
 
 fn save_error_message(error: &std::io::Error) -> String {
-    if error.kind() == std::io::ErrorKind::InvalidData {
-        "Settings were not saved because settings.txt is malformed".into()
-    } else {
-        format!("Settings were not saved: {error}")
-    }
+    format!("Settings were not saved: {error}")
 }
 
 fn disconnect_error_message(tool: usize, error: &std::io::Error) -> String {
@@ -1250,9 +1246,7 @@ mod tests {
     }
 
     #[test]
-    fn save_error_messages_explain_malformed_and_io_failures() {
-        let bad = std::io::Error::new(std::io::ErrorKind::InvalidData, "bad");
-        assert!(save_error_message(&bad).contains("malformed"));
+    fn error_messages_say_what_went_wrong() {
         let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
         assert!(save_error_message(&denied).contains("denied"));
         let msg = disconnect_error_message(0, &denied);
