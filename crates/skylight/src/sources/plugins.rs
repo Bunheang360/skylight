@@ -174,7 +174,7 @@ fn agree(file: &Path, all: &Agreed) -> io::Result<()> {
 }
 
 /// The start of `text` on one line, without characters that hide or reorder.
-fn plain(text: &str, most: usize) -> String {
+pub(super) fn plain(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut cut: String = line.chars().take(most).collect();
     if cut.len() < line.len() {

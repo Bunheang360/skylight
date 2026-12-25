@@ -253,6 +253,15 @@ fn hear(text: Vec<u8>, line: Line, saved: &mut Vec<u8>) {
         }
         return;
     }
+    if v["kind"] == "alert" {
+        // Only for a plugin the user switched on. Without an answer the app
+        // shows it by itself.
+        if let Some(alert) = super::alert::parse(&v).filter(|a| super::plugins::runs(&a.from)) {
+            line.say("shown".into());
+            post(Event::Alert(alert));
+        }
+        return;
+    }
     let Some(update) = message(&v, now()) else { return };
     if matches!(update, Update::Limits(_)) && text != *saved {
         let _ = fs::write(store(), &text);

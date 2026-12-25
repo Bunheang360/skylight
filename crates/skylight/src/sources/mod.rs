@@ -1,6 +1,7 @@
 //! Where activities get their data. Workers post events to the UI thread.
 
 pub mod ai;
+pub mod alert;
 pub mod apps;
 #[cfg_attr(windows, path = "../windows/sources/behind.rs")]
 #[cfg_attr(target_os = "macos", path = "../mac/sources/behind.rs")]
@@ -87,6 +88,8 @@ pub enum Event {
     Behind(Box<behind::Shot>),
     /// A plugin ran.
     Plugin(plugins::News),
+    /// The app of a plugin tells something at once.
+    Alert(alert::Alert),
     /// What Windows sends to a window arrives this way.
     #[cfg(target_os = "linux")]
     Desktop(Desktop),
