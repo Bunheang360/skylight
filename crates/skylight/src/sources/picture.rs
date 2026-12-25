@@ -171,6 +171,12 @@ pub fn custom_crop(src: &[u8], (sw, sh): (u32, u32), spot: crate::theme::Spot) -
     (out, out_side)
 }
 
+/// Windows reads pictures only on a thread that was prepared for it.
+#[cfg(test)]
+pub fn prepare() {
+    os::ready(false);
+}
+
 /// Deletes the copy of an icon that is not used any more.
 pub fn forget_icon(path: &str) {
     if Path::new(path).parent() == Some(&icons()) {

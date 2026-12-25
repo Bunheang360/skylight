@@ -1108,6 +1108,7 @@ mod tests {
 
     #[test]
     fn a_theme_goes_out_and_comes_back_with_its_picture() {
+        crate::sources::picture::prepare();
         let base = temp_store_dir("share");
         let store = CustomStore::load_from(base.join("store"));
         let mut now = Theme::default();
