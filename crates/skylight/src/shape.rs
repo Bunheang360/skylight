@@ -120,12 +120,14 @@ fn inset(theme: &Theme) -> f32 {
 /// one, and the two others. None stays square.
 fn cuts(corner: Corner) -> Option<(Option<String>, Option<String>)> {
     let cut = || Some(format!("{ROUND} * {CUT}"));
+    let hex = || Some("Min((b.Size.Y - p.up) / 2, b.Size.X / 2)".to_owned());
     match corner {
         Corner::Round => None,
         Corner::Cut => Some((cut(), cut())),
         Corner::Slash => Some((cut(), None)),
         Corner::Backslash => Some((None, cut())),
-        Corner::Sharp => Some((None, None)),
+        Corner::Sharp | Corner::Bracket => Some((None, None)),
+        Corner::Hex => Some((hex(), hex())),
     }
 }
 
@@ -404,27 +406,45 @@ impl Shape {
         let (left, right) = ("p.x - b.Size.X / 2 + p.in", "p.x + b.Size.X / 2 - p.in");
         let (top, bottom) = ("p.in - p.up", "b.Size.Y - p.up - p.in");
         let at = |x: &str, y: &str| format!("Vector2({x}, {y})");
-        let mut lines = vec![
-            (at(right, &format!("{top} + {b}")), at(right, &format!("{bottom} - {a}"))),
-            (at(&format!("{right} - {a}"), bottom), at(&format!("{left} + {b}"), bottom)),
-            (at(left, &format!("{bottom} - {b}")), at(left, &format!("{top} + {a}"))),
-        ];
-        if one.is_some() {
-            lines.push((at(right, &format!("{bottom} - {a}")), at(&format!("{right} - {a}"), bottom)));
-        }
-        if other.is_some() {
-            lines.push((at(&format!("{left} + {b}"), bottom), at(left, &format!("{bottom} - {b}"))));
-        }
-        // The top of a notch is above the screen.
-        if !paint.notch {
-            lines.push((at(&format!("{left} + {a}"), top), at(&format!("{right} - {b}"), top)));
+        let lines = if self.corner == Corner::Bracket {
+            let arm = format!("Min(b.Size.X * 0.16, {})", 22.0 * ui.scale);
+            let mut segs = vec![
+                // Left vertical cap and bottom arm.
+                (at(left, top), at(left, bottom)),
+                (at(left, bottom), at(&format!("{left} + {arm}"), bottom)),
+                // Right vertical cap and bottom arm.
+                (at(right, top), at(right, bottom)),
+                (at(right, bottom), at(&format!("{right} - {arm}"), bottom)),
+            ];
+            if !paint.notch {
+                segs.push((at(left, top), at(&format!("{left} + {arm}"), top)));
+                segs.push((at(right, top), at(&format!("{right} - {arm}"), top)));
+            }
+            segs
+        } else {
+            let mut segs = vec![
+                (at(right, &format!("{top} + {b}")), at(right, &format!("{bottom} - {a}"))),
+                (at(&format!("{right} - {a}"), bottom), at(&format!("{left} + {b}"), bottom)),
+                (at(left, &format!("{bottom} - {b}")), at(left, &format!("{top} + {a}"))),
+            ];
             if one.is_some() {
-                lines.push((at(left, &format!("{top} + {a}")), at(&format!("{left} + {a}"), top)));
+                segs.push((at(right, &format!("{bottom} - {a}")), at(&format!("{right} - {a}"), bottom)));
             }
             if other.is_some() {
-                lines.push((at(&format!("{right} - {b}"), top), at(right, &format!("{top} + {b}"))));
+                segs.push((at(&format!("{left} + {b}"), bottom), at(left, &format!("{bottom} - {b}"))));
             }
-        }
+            // The top of a notch is above the screen.
+            if !paint.notch {
+                segs.push((at(&format!("{left} + {a}"), top), at(&format!("{right} - {b}"), top)));
+                if one.is_some() {
+                    segs.push((at(left, &format!("{top} + {a}")), at(&format!("{left} + {a}"), top)));
+                }
+                if other.is_some() {
+                    segs.push((at(&format!("{right} - {b}"), top), at(right, &format!("{top} + {b}"))));
+                }
+            }
+            segs
+        };
         for (from, to) in lines {
             let line = ui.c.CreateLineGeometry()?;
             self.follow(ui, &line, "Start", &from)?;

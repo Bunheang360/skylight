@@ -19,7 +19,15 @@ use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
 /// What is said of a chat app, whether that is good, and the button beside it.
 type Doing = (&'static str, Option<bool>, guide::Button);
 
-const CORNERS: [Corner; 5] = [Corner::Round, Corner::Cut, Corner::Slash, Corner::Backslash, Corner::Sharp];
+const CORNERS: [Corner; 7] = [
+    Corner::Round,
+    Corner::Cut,
+    Corner::Slash,
+    Corner::Backslash,
+    Corner::Sharp,
+    Corner::Hex,
+    Corner::Bracket,
+];
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
@@ -297,8 +305,8 @@ impl App {
                 }
                 items.push(Item::Head("Corners"));
                 items.push(Item::Choice {
-                    label: "Corner style", note: "Round, cut, slash, backslash, or sharp".into(),
-                    options: vec!["Round", "Cut", "Slash", "Backslash", "Sharp"], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
+                    label: "Corner style", note: "Pill, cut-corner, angular, hex, or bracket".into(),
+                    options: vec!["Round", "Cut", "Slash", "Backslash", "Sharp", "Hex", "Bracket"], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
                 });
                 items.push(slide("Corner size", " px", ROUND, t.round, Slide::Round));
                 items.push(Item::Head("Outline"));
@@ -401,11 +409,11 @@ impl App {
                     }
                     items.push(Item::Head("Shape"));
                     for (label, corner) in [
-                        ("Round", Corner::Round),
-                        ("Cut", Corner::Cut),
-                        ("Slash", Corner::Slash),
-                        ("Backslash", Corner::Backslash),
-                        ("Sharp", Corner::Sharp),
+                        ("Angular", Corner::Slash),
+                        ("Pill", Corner::Round),
+                        ("Hex", Corner::Hex),
+                        ("Cut-corner", Corner::Cut),
+                        ("Bracket", Corner::Bracket),
                     ] {
                         let end = if draft.corner == corner { End::Word("On") } else { End::Nothing };
                         items.push(Item::Row(Row::new(label, end, Pick::CustomCorner(corner))));
@@ -806,20 +814,36 @@ impl App {
                     }
                 }
             }
-            Pick::SetCustomName(target, name) => {
-                let clean = crate::custom::tidy_name(&name);
-                match target {
-                    Some(id) => match self.custom_store.rename(&id, &clean) {
-                        Ok(()) => self.custom_trouble = None,
-                        Err(e) => self.custom_trouble = Some(e),
-                    },
-                    None => {
-                        if let Some(draft) = &mut self.studio_draft {
-                            draft.name = clean;
+            Pick::SetCustomName(target, name) => match target {
+                Some(id) => match self.custom_store.rename(&id, &name) {
+                    Ok(()) => self.custom_trouble = None,
+                    Err(e) => {
+                        self.custom_trouble = Some(e);
+                        if let Some(s) = &mut self.settings {
+                            s.rename_edit = Some((Some(id), name));
+                            s.rename_all_selected = true;
+                        }
+                    }
+                },
+                None => {
+                    let ignore = self.studio_draft.as_ref().map(|d| d.id.as_str());
+                    match self.custom_store.validate_name(&name, ignore) {
+                        Ok(clean) => {
+                            if let Some(draft) = &mut self.studio_draft {
+                                draft.name = clean;
+                            }
+                            self.custom_trouble = None;
+                        }
+                        Err(e) => {
+                            self.custom_trouble = Some(e);
+                            if let Some(s) = &mut self.settings {
+                                s.rename_edit = Some((None, name));
+                                s.rename_all_selected = true;
+                            }
                         }
                     }
                 }
-            }
+            },
             Pick::DuplicateCustom(id) => match self.custom_store.duplicate(&id) {
                 Ok(_) => self.custom_trouble = None,
                 Err(e) => self.custom_trouble = Some(e),
@@ -860,24 +884,59 @@ impl App {
                 }
             }
             Pick::SaveCustom => {
-                if let Some(draft) = self.studio_draft.clone() {
-                    match self.custom_store.upsert(draft.clone()) {
-                        Ok(saved_id) => {
-                            self.custom_trouble = None;
-                            if c.active_custom.as_deref() == Some(saved_id.as_str()) {
-                                if let Some(ct) = self.custom_store.get(&saved_id) {
-                                    let old_art = c.theme.art();
-                                    c.theme = ct.to_theme(&self.custom_store);
-                                    if c.theme.art() != old_art {
-                                        self.loaded = None;
+                let pending_rename = self
+                    .settings
+                    .as_mut()
+                    .and_then(|s| {
+                        s.rename_all_selected = false;
+                        s.rename_edit.take()
+                    });
+                let mut valid = true;
+                if let Some((None, pending_name)) = pending_rename {
+                    let ignore = self.studio_draft.as_ref().map(|d| d.id.as_str());
+                    match self.custom_store.validate_name(&pending_name, ignore) {
+                        Ok(clean) => {
+                            if let Some(draft) = &mut self.studio_draft {
+                                draft.name = clean;
+                            }
+                        }
+                        Err(e) => {
+                            self.custom_trouble = Some(e);
+                            if let Some(s) = &mut self.settings {
+                                s.rename_edit = Some((None, pending_name));
+                                s.rename_all_selected = true;
+                            }
+                            valid = false;
+                        }
+                    }
+                }
+                if valid {
+                    if let Some(draft) = self.studio_draft.clone() {
+                        match self.custom_store.validate_name(&draft.name, Some(&draft.id)) {
+                            Err(e) => self.custom_trouble = Some(e),
+                            Ok(clean) => {
+                                let mut to_save = draft;
+                                to_save.name = clean;
+                                match self.custom_store.upsert(to_save) {
+                                    Ok(saved_id) => {
+                                        self.custom_trouble = None;
+                                        if c.active_custom.as_deref() == Some(saved_id.as_str()) {
+                                            if let Some(ct) = self.custom_store.get(&saved_id) {
+                                                let old_art = c.theme.art();
+                                                c.theme = ct.to_theme(&self.custom_store);
+                                                if c.theme.art() != old_art {
+                                                    self.loaded = None;
+                                                }
+                                                self.shades = c.theme.shades();
+                                            }
+                                        }
+                                        self.studio_draft = None;
+                                        page = Page::Studio;
                                     }
-                                    self.shades = c.theme.shades();
+                                    Err(e) => self.custom_trouble = Some(e),
                                 }
                             }
-                            self.studio_draft = None;
-                            page = Page::Studio;
                         }
-                        Err(e) => self.custom_trouble = Some(e),
                     }
                 }
             }

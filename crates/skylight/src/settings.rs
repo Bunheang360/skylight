@@ -54,7 +54,7 @@ const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 const RED_400: Rgb = (0.973, 0.443, 0.443);
 const RED_600: Rgb = (0.863, 0.149, 0.149);
 const MODAL: (f32, f32) = (380.0, 224.0);
-const PREVIEW_H: f32 = 128.0;
+const PREVIEW_H: f32 = 148.0;
 const CUSTOM_ROW_H: f32 = 72.0;
 
 /// The colour of the logo.
@@ -295,11 +295,13 @@ pub struct Settings {
     /// What the other themes are shown on.
     sky: Option<(Vec<u8>, u32)>,
     /// Cached square thumbnails for custom theme images, keyed by theme ID.
-    custom_thumbs: HashMap<String, (Option<String>, (Vec<u8>, u32))>,
+    custom_thumbs: HashMap<String, (Option<String>, crate::theme::Spot, (Vec<u8>, u32))>,
     /// Centered delete confirmation modal: (theme_id, theme_name).
     pub delete_modal: Option<(String, String)>,
     /// Active inline rename input: (target_id or None for draft, edited text).
     pub rename_edit: Option<(Option<String>, String)>,
+    /// Whether the entire inline rename text is selected (auto Ctrl+A on focus).
+    pub rename_all_selected: bool,
 }
 
 impl Settings {
@@ -319,6 +321,7 @@ impl Settings {
             custom_thumbs: HashMap::new(),
             delete_modal: None,
             rename_edit: None,
+            rename_all_selected: false,
         })
     }
 
@@ -328,6 +331,7 @@ impl Settings {
 
     pub fn open_delete_modal(&mut self, ui: &Ui, id: String, name: String) -> Result<()> {
         self.rename_edit = None;
+        self.rename_all_selected = false;
         self.delete_modal = Some((id, name));
         self.draw(ui)
     }
@@ -335,6 +339,7 @@ impl Settings {
     pub fn start_rename(&mut self, ui: &Ui, target: Option<String>, current: String) -> Result<()> {
         self.delete_modal = None;
         self.rename_edit = Some((target, current));
+        self.rename_all_selected = true;
         self.draw(ui)
     }
 
@@ -347,13 +352,13 @@ impl Settings {
             let needs_load = self
                 .custom_thumbs
                 .get(&t.id)
-                .is_none_or(|(cached, _)| *cached != wants);
+                .is_none_or(|(cached, spot, _)| *cached != wants || *spot != t.spot);
             if needs_load {
                 self.custom_thumbs.remove(&t.id);
                 if let Some(filename) = wants.as_deref() {
                     if let Some(path) = store.image_path(filename) {
                         if let Some(sample) = picture::custom_sample(&path, t.spot).map(tile) {
-                            self.custom_thumbs.insert(t.id.clone(), (wants, sample));
+                            self.custom_thumbs.insert(t.id.clone(), (wants, t.spot, sample));
                         }
                     }
                 }
@@ -366,13 +371,13 @@ impl Settings {
             let needs_load = self
                 .custom_thumbs
                 .get(&key)
-                .is_none_or(|(cached, _)| *cached != wants);
+                .is_none_or(|(cached, spot, _)| *cached != wants || *spot != d.spot);
             if needs_load {
                 self.custom_thumbs.remove(&key);
                 if let Some(filename) = wants.as_deref() {
                     if let Some(path) = store.image_path(filename) {
-                        if let Some(sample) = picture::custom_sample(&path, d.spot).map(tile) {
-                            self.custom_thumbs.insert(key, (wants, sample));
+                        if let Some(sample) = picture::custom_sample(&path, d.spot) {
+                            self.custom_thumbs.insert(key, (wants, d.spot, sample));
                         }
                     }
                 }
@@ -387,6 +392,7 @@ impl Settings {
             self.held = None;
             self.listening = None;
             self.rename_edit = None;
+            self.rename_all_selected = false;
         }
         self.page = page;
         self.title = match page {
@@ -527,6 +533,22 @@ impl Settings {
             return Some(Pick::Quiet);
         }
         if let Some((target, name)) = self.rename_edit.take() {
+            let save_hit = self.placed().find_map(|(_, item, r)| {
+                if let Item::StudioBar { action: Some((_, Pick::SaveCustom)), .. } = item {
+                    buttons(item, r.start)
+                        .into_iter()
+                        .find(|(area, pick)| *pick == Pick::SaveCustom && inside(*area, (x, y)))
+                        .map(|_| Pick::SaveCustom)
+                } else {
+                    None
+                }
+            });
+            self.rename_all_selected = false;
+            if save_hit.is_some() {
+                // Put it back temporarily so SaveCustom can validate and commit it.
+                self.rename_edit = Some((target, name));
+                return Some(Pick::SaveCustom);
+            }
             return Some(Pick::SetCustomName(target, name));
         }
         if x < SIDE {
@@ -598,16 +620,29 @@ impl Settings {
             return None;
         }
         if let Some((target, mut name)) = self.rename_edit.take() {
+            let [ctrl, _, shifted, _] = self.frame.held();
             if key == ESCAPE {
+                self.rename_all_selected = false;
                 return Some(Pick::Quiet);
             }
             if key == ENTER {
+                self.rename_all_selected = false;
                 return Some(Pick::SetCustomName(target, name));
             }
+            if ctrl && key == 0x41 {
+                // Ctrl+A selects the entire name.
+                self.rename_all_selected = true;
+                self.rename_edit = Some((target, name));
+                return Some(Pick::Quiet);
+            }
             if key == BACK || key == DELETE {
-                name.pop();
-            } else {
-                let shifted = self.frame.held()[2];
+                if self.rename_all_selected {
+                    name.clear();
+                    self.rename_all_selected = false;
+                } else {
+                    name.pop();
+                }
+            } else if !ctrl {
                 let ch = match key {
                     0x41..=0x5a => {
                         let c = key as u8 as char;
@@ -619,6 +654,10 @@ impl Settings {
                     _ => None,
                 };
                 if let Some(c) = ch {
+                    if self.rename_all_selected {
+                        name.clear();
+                        self.rename_all_selected = false;
+                    }
                     if name.chars().count() < 48 {
                         name.push(c);
                     }
@@ -950,6 +989,8 @@ impl Settings {
                     Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
                     Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
                     Corner::Sharp => (&icons::SHARP, &icons::SHARP_LINE),
+                    Corner::Hex => (&icons::HEX, &icons::HEX_LINE),
+                    Corner::Bracket => (&icons::BRACKET, &icons::BRACKET_LINE),
                     _ => (&icons::CUT, &icons::CUT_LINE),
                 };
                 let middle = (x + TILE.0 / 2.0, top + 34.0);
@@ -993,10 +1034,12 @@ impl Settings {
             let thumb = self
                 .custom_thumbs
                 .get(&ct.id)
-                .map(|(_, sample)| sample)
+                .map(|(_, _, sample)| sample)
                 .or(self.sky.as_ref());
             if let Some((pixels, side)) = thumb {
-                ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)?;
+                c.within(area, |c| {
+                    ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)
+                })?;
             } else {
                 c.card(area, 10.0, &c.color(rgb(ct.tint), 1.0)?);
             }
@@ -1070,11 +1113,13 @@ impl Settings {
                 c.pill(body, &c.color(rgb(tint), alpha)?);
                 c.frame(body, body.3 / 2.0, (pen as f32).clamp(1.0, 2.5), &c.color(rgb(line), 0.9)?);
             }
-            Corner::Cut | Corner::Slash | Corner::Backslash | Corner::Sharp => {
+            Corner::Cut | Corner::Slash | Corner::Backslash | Corner::Sharp | Corner::Hex | Corner::Bracket => {
                 let (fill, stroke) = match corner {
                     Corner::Cut => (&icons::CUT, &icons::CUT_LINE),
                     Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
                     Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
+                    Corner::Hex => (&icons::HEX, &icons::HEX_LINE),
+                    Corner::Bracket => (&icons::BRACKET, &icons::BRACKET_LINE),
                     _ => (&icons::SHARP, &icons::SHARP_LINE),
                 };
                 tinted(c, fill, mid, body.2 + 8.0, rgb(tint), alpha)?;
@@ -1124,10 +1169,12 @@ impl Settings {
         let thumb = self
             .custom_thumbs
             .get(&theme.id)
-            .map(|(_, sample)| sample)
+            .map(|(_, _, sample)| sample)
             .or(self.sky.as_ref());
         if let Some((pixels, side)) = thumb {
-            ui.gpu.rounded(c.dc, pixels, *side, (thumb_area.0 + thumb_area.2 / 2.0, thumb_area.1 + thumb_area.3 / 2.0), thumb_area.2, 0.0)?;
+            c.within(thumb_area, |c| {
+                ui.gpu.rounded(c.dc, pixels, *side, (thumb_area.0 + thumb_area.2 / 2.0, thumb_area.1 + thumb_area.3 / 2.0), thumb_area.2, 8.0)
+            })?;
         } else {
             c.card(thumb_area, 8.0, &c.color(rgb(theme.tint), 1.0)?);
         }
@@ -1179,73 +1226,105 @@ impl Settings {
             .custom_thumbs
             .get("__draft__")
             .or_else(|| self.custom_thumbs.get(&theme.id))
-            .map(|(_, sample)| sample)
+            .map(|(_, _, sample)| sample)
             .or(self.sky.as_ref());
-        if let Some((pixels, side)) = bg.filter(|_| theme.back != Back::Solid) {
-            ui.gpu.rounded(c.dc, pixels, *side, (box_area.0 + box_area.2 / 2.0, box_area.1 + box_area.3 / 2.0), box_area.2, 0.0)?;
-        } else {
-            c.card(box_area, 12.0, &c.color((0.08, 0.09, 0.12), 1.0)?);
-        }
-        c.frame(box_area, 12.0, 1.0, &c.white(0.14)?);
+        // Always clip strictly to box_area so large imported images never overflow
+        // into the Save button, header, or controls below.
+        c.within(box_area, |c| {
+            if let Some((pixels, side)) = bg.filter(|_| theme.back != Back::Solid) {
+                let size = box_area.2.max(box_area.3);
+                ui.gpu.rounded(
+                    c.dc,
+                    pixels,
+                    *side,
+                    (box_area.0 + box_area.2 / 2.0, box_area.1 + box_area.3 / 2.0),
+                    size,
+                    0.0,
+                )?;
+            } else {
+                c.card(box_area, 12.0, &c.color((0.08, 0.09, 0.12), 1.0)?);
+            }
 
-        let body_w = 248.0;
-        let body_h = 60.0;
-        let body = (
-            box_area.0 + (box_area.2 - body_w) / 2.0,
-            box_area.1 + (box_area.3 - body_h) / 2.0,
-            body_w,
-            body_h,
-        );
-        let alpha = if theme.back == Back::Solid { 1.0 } else { (theme.cover as f32 / 100.0 + 0.12).min(1.0) };
-        let radius = (theme.round as f32).min(body_h / 2.0);
-        match theme.corner {
-            Corner::Round => {
-                c.card(body, radius, &c.color(rgb(theme.tint), alpha)?);
-                c.frame(body, radius, theme.pen as f32, &c.color(rgb(theme.line), theme.edge as f32 / 100.0)?);
+            let body_w = 248.0;
+            let body_h = 60.0;
+            let body = (
+                box_area.0 + (box_area.2 - body_w) / 2.0,
+                box_area.1 + (box_area.3 - body_h) / 2.0,
+                body_w,
+                body_h,
+            );
+            let alpha = if theme.back == Back::Solid { 1.0 } else { (theme.cover as f32 / 100.0 + 0.12).min(1.0) };
+            let radius = (theme.round as f32).min(body_h / 2.0);
+            match theme.corner {
+                Corner::Round => {
+                    c.card(body, radius, &c.color(rgb(theme.tint), alpha)?);
+                    c.frame(body, radius, theme.pen as f32, &c.color(rgb(theme.line), theme.edge as f32 / 100.0)?);
+                }
+                Corner::Cut | Corner::Slash | Corner::Backslash | Corner::Sharp | Corner::Hex | Corner::Bracket => {
+                    let (fill, stroke) = match theme.corner {
+                        Corner::Cut => (&icons::CUT, &icons::CUT_LINE),
+                        Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
+                        Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
+                        Corner::Hex => (&icons::HEX, &icons::HEX_LINE),
+                        Corner::Bracket => (&icons::BRACKET, &icons::BRACKET_LINE),
+                        _ => (&icons::SHARP, &icons::SHARP_LINE),
+                    };
+                    let mid = (body.0 + body.2 / 2.0, body.1 + body.3 / 2.0);
+                    tinted(c, fill, mid, body.2 + 28.0, rgb(theme.tint), alpha)?;
+                    tinted(c, stroke, mid, body.2 + 28.0, rgb(theme.line), (theme.edge as f32 / 100.0).max(0.25))?;
+                }
             }
-            Corner::Cut | Corner::Slash | Corner::Backslash | Corner::Sharp => {
-                let (fill, stroke) = match theme.corner {
-                    Corner::Cut => (&icons::CUT, &icons::CUT_LINE),
-                    Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
-                    Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
-                    _ => (&icons::SHARP, &icons::SHARP_LINE),
-                };
-                let mid = (body.0 + body.2 / 2.0, body.1 + body.3 / 2.0);
-                tinted(c, fill, mid, body.2 + 28.0, rgb(theme.tint), alpha)?;
-                tinted(c, stroke, mid, body.2 + 28.0, rgb(theme.line), (theme.edge as f32 / 100.0).max(0.25))?;
+            if theme.snow {
+                for (dx, dy, r) in [(32.0, 14.0, 1.5), (70.0, 24.0, 1.2), (118.0, 12.0, 1.6), (170.0, 20.0, 1.3), (212.0, 15.0, 1.4)] {
+                    c.disc((body.0 + dx, body.1 + dy), r, &c.white(0.85)?);
+                }
             }
-        }
-        if theme.snow {
-            for (dx, dy, r) in [(32.0, 14.0, 1.5), (70.0, 24.0, 1.2), (118.0, 12.0, 1.6), (170.0, 20.0, 1.3), (212.0, 15.0, 1.4)] {
-                c.disc((body.0 + dx, body.1 + dy), r, &c.white(0.85)?);
+            if theme.tree {
+                tree::plant(c, (body.0 + 36.0, body.1 + body.3 - 6.0), 22.0, true)?;
+                tree::plant(c, (body.0 + body.2 - 36.0, body.1 + body.3 - 6.0), 18.0, false)?;
             }
-        }
-        if theme.tree {
-            tree::plant(c, (body.0 + 36.0, body.1 + body.3 - 6.0), 22.0, true)?;
-            tree::plant(c, (body.0 + body.2 - 36.0, body.1 + body.3 - 6.0), 18.0, false)?;
-        }
-        if theme.ribbon {
-            ribbon::bow(c, (body.0 + 18.0, body.1 + 8.0), 34.0, rgb(theme.line))?;
-        }
-        if theme.angel {
-            for (wx, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
-                angel::wing(c, (wx, body.1 + 2.0), way, 0.34, rgb(theme.line))?;
+            if theme.ribbon {
+                ribbon::bow(c, (body.0 + 18.0, body.1 + 8.0), 34.0, rgb(theme.line))?;
             }
-        }
-        let ink = if theme.back == Back::Solid && theme.tint == theme::PAPER {
-            (0.17, 0.09, 0.11)
-        } else {
-            (1.0, 1.0, 1.0)
-        };
-        c.text.draw(c.dc, &theme.name, style(14.5, 640.0, Align::Center), body, &c.color(ink, 0.95)?)?;
+            if theme.angel {
+                for (wx, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
+                    angel::wing(c, (wx, body.1 + 2.0), way, 0.34, rgb(theme.line))?;
+                }
+            }
+            let ink = if theme.back == Back::Solid && theme.tint == theme::PAPER {
+                (0.17, 0.09, 0.11)
+            } else {
+                (1.0, 1.0, 1.0)
+            };
+            c.text.draw(c.dc, &theme.name, style(14.5, 640.0, Align::Center), body, &c.color(ink, 0.95)?)?;
+            Ok(())
+        })?;
+        c.frame(box_area, 12.0, 1.0, &c.white(0.14)?);
         Ok(())
     }
 
     fn draw_rename_field(&self, c: &Canvas, target: Option<&str>, name: &str, y: f32) -> Result<()> {
         let editing = self.rename_edit.as_ref().filter(|(t, _)| t.as_deref() == target);
         let shown = editing.map_or(name, |(_, s)| s.as_str());
-        let label = if editing.is_some() { "Type name \u{b7} Enter to save" } else { "Theme name" };
-        self.label(c, shown, label, y, 54.0, W - INSET * 2.0 - 104.0, (1.0, 1.0, 1.0), 1.0)?;
+        let field = (X + INSET, y + 10.0, W - INSET * 2.0 - 96.0, 34.0);
+        let field_bg = if editing.is_some() { (0.06, 0.07, 0.1) } else { (0.09, 0.09, 0.11) };
+        c.card(field, 8.0, &c.color(field_bg, 1.0)?);
+        let border = if editing.is_some() { c.color(BLUE, 0.95)? } else { c.white(0.16)? };
+        c.frame(field, 8.0, if editing.is_some() { 1.6 } else { 1.0 }, &border);
+
+        let text_x = field.0 + 10.0;
+        let text_style = style(14.0, 520.0, Align::Left);
+        let text_w = c.text.width(shown, text_style).unwrap_or(0.0).min(field.2 - 22.0);
+        if editing.is_some() && self.rename_all_selected && !shown.is_empty() {
+            c.card((text_x - 2.0, field.1 + 7.0, text_w + 4.0, 20.0), 4.0, &c.color(BLUE, 0.42)?);
+        }
+        c.text.draw(c.dc, shown, text_style, (text_x, field.1, field.2 - 20.0, field.3), &c.white(1.0)?)?;
+        if editing.is_some() {
+            // Visible caret at the end of the editable text.
+            let cx = (text_x + text_w + 2.0).min(field.0 + field.2 - 8.0);
+            c.card((cx, field.1 + 8.0, 1.8, 18.0), 0.9, &c.color((1.0, 1.0, 1.0), 0.95)?);
+        }
+
         let btn = (X + W - INSET - 84.0, y + 12.0, 84.0, 30.0);
         let over = self.at.is_some_and(|at| inside(btn, at));
         c.card(btn, 8.0, &if editing.is_some() { c.color(BLUE, 0.9)? } else { c.white(if over { 0.2 } else { 0.12 })? });

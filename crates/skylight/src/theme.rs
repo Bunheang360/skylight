@@ -22,6 +22,10 @@ pub enum Corner {
     Backslash,
     /// Crisp square corners.
     Sharp,
+    /// Hexagonal pointed left and right ends.
+    Hex,
+    /// Sharp rectangular body framed by architectural bracket end-caps.
+    Bracket,
 }
 
 /// A theme that comes with a picture and corners of its own.

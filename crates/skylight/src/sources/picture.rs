@@ -113,15 +113,47 @@ pub fn choose_custom_image(store_dir: PathBuf) {
     });
 }
 
-/// Decodes a custom theme's image as a square thumbnail for previews/tiles.
+/// Decodes a custom theme's image into a square BGRA buffer with aspect-preserving
+/// cover framing, zoom, and pan applied for the requested viewport `tall` (h/w).
 pub fn custom_sample(path: &Path, spot: crate::theme::Spot) -> Option<(Vec<u8>, u32)> {
     const THUMB: u32 = 240;
     if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let (pixels, size) = decode(&bytes, THUMB).ok()?;
-    Some(square(&pixels, size, (spot.across, spot.down)))
+    let (src, (sw, sh)) = decode(&bytes, 640).ok()?;
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let out_side = THUMB;
+    let zoom = (spot.zoom.clamp(100, 400) as f32) / 100.0;
+    let src_aspect = sw as f32 / sh as f32;
+    // Cover-fit the image into the square buffer, then apply zoom.
+    let (fit_w, fit_h) = if src_aspect >= 1.0 {
+        (sw as f32 / src_aspect, sh as f32)
+    } else {
+        (sw as f32, sh as f32 * src_aspect)
+    };
+    let crop_w = (fit_w / zoom).clamp(1.0, sw as f32);
+    let crop_h = (fit_h / zoom).clamp(1.0, sh as f32);
+    let max_x = (sw as f32 - crop_w).max(0.0);
+    let max_y = (sh as f32 - crop_h).max(0.0);
+    let start_x = max_x * (spot.across.min(100) as f32 / 100.0);
+    let start_y = max_y * (spot.down.min(100) as f32 / 100.0);
+
+    let mut out = vec![0u8; (out_side * out_side * 4) as usize];
+    for oy in 0..out_side {
+        let sy = (start_y + (oy as f32 + 0.5) / out_side as f32 * crop_h)
+            .clamp(0.0, (sh - 1) as f32) as usize;
+        for ox in 0..out_side {
+            let sx = (start_x + (ox as f32 + 0.5) / out_side as f32 * crop_w)
+                .clamp(0.0, (sw - 1) as f32) as usize;
+            let si = (sy * sw as usize + sx) * 4;
+            let di = (oy as usize * out_side as usize + ox as usize) * 4;
+            out[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    Some((out, out_side))
 }
 
 /// Deletes the copy of an icon that is not used any more.

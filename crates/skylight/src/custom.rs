@@ -446,18 +446,41 @@ impl CustomStore {
     }
 
     pub fn rename(&mut self, id: &str, new_name: &str) -> Result<(), String> {
+        let clean = self.validate_name(new_name, Some(id))?;
         let idx = self
             .themes
             .iter()
             .position(|t| t.id == id)
             .ok_or_else(|| "Custom theme was not found".to_owned())?;
         let old = self.themes[idx].name.clone();
-        self.themes[idx].name = tidy_name(new_name);
+        self.themes[idx].name = clean;
         if let Err(err) = self.save() {
             self.themes[idx].name = old;
             return Err(err);
         }
         Ok(())
+    }
+
+    /// Validates a user-entered custom theme name: non-empty and unique
+    /// (case-insensitive) across all themes except `ignore_id`.
+    pub fn validate_name(&self, raw: &str, ignore_id: Option<&str>) -> Result<String, String> {
+        let trimmed: String = raw
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_NAME)
+            .collect();
+        if trimmed.is_empty() {
+            return Err("Theme name cannot be empty".into());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let taken = self.themes.iter().any(|t| {
+            Some(t.id.as_str()) != ignore_id && t.name.to_ascii_lowercase() == lower
+        });
+        if taken {
+            return Err(format!("A theme named \"{trimmed}\" already exists"));
+        }
+        Ok(trimmed)
     }
 
     pub fn duplicate(&mut self, id: &str) -> Result<String, String> {
@@ -507,7 +530,7 @@ impl CustomStore {
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
-            .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "ico"))
+            .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico"))
             .unwrap_or_else(|| "img".into());
         let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
@@ -618,6 +641,8 @@ pub fn corner_to_str(corner: Corner) -> &'static str {
         Corner::Slash => "slash",
         Corner::Backslash => "backslash",
         Corner::Sharp => "sharp",
+        Corner::Hex => "hex",
+        Corner::Bracket => "bracket",
     }
 }
 
@@ -628,17 +653,21 @@ pub fn corner_from_str(s: &str) -> Option<Corner> {
         "slash" => Some(Corner::Slash),
         "backslash" => Some(Corner::Backslash),
         "sharp" => Some(Corner::Sharp),
+        "hex" => Some(Corner::Hex),
+        "bracket" => Some(Corner::Bracket),
         _ => None,
     }
 }
 
 pub fn corner_label(corner: Corner) -> &'static str {
     match corner {
-        Corner::Round => "Round",
-        Corner::Cut => "Cut",
-        Corner::Slash => "Slash",
+        Corner::Round => "Pill",
+        Corner::Cut => "Cut-corner",
+        Corner::Slash => "Angular",
         Corner::Backslash => "Backslash",
         Corner::Sharp => "Sharp",
+        Corner::Hex => "Hex",
+        Corner::Bracket => "Bracket",
     }
 }
 
@@ -833,5 +862,59 @@ mod tests {
         assert!(store.themes.is_empty());
         assert!(store.trouble.is_some());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn name_validation_rejects_empty_and_duplicate_names() {
+        let dir = temp_store_dir("names");
+        let mut store = CustomStore::load_from(dir.clone());
+        let t1 = CustomTheme::new("id-1".into(), "Ocean".into());
+        let t2 = CustomTheme::new("id-2".into(), "Sunset".into());
+        store.upsert(t1).unwrap();
+        store.upsert(t2).unwrap();
+
+        assert!(store.validate_name("", None).is_err());
+        assert!(store.validate_name("   ", Some("id-1")).is_err());
+        assert!(store.validate_name("ocean", Some("id-2")).is_err());
+        assert!(store.validate_name("Ocean", Some("id-1")).is_ok());
+        assert!(store.rename("id-2", "OCEAN").is_err());
+        assert!(store.rename("id-2", "Dusk").is_ok());
+        assert_eq!(store.get("id-2").unwrap().name, "Dusk");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hex_bracket_shapes_and_gif_image_persist_across_reload() {
+        let base = temp_store_dir("shapes-img");
+        fs::create_dir_all(&base).unwrap();
+        let gif_src = base.join("anim.gif");
+        fs::write(&gif_src, b"GIF89a-test-bytes").unwrap();
+
+        let mut store = CustomStore::load_from(base.join("store"));
+        let imported = store.import_image(&gif_src).unwrap();
+        assert!(imported.ends_with(".gif"), "expected .gif copy, got {imported}");
+        fs::remove_file(&gif_src).unwrap();
+
+        let mut hex_theme = CustomTheme::new("id-hex".into(), "Hexagon".into());
+        hex_theme.corner = Corner::Hex;
+        hex_theme.back = Back::Picture;
+        hex_theme.image = Some(imported.clone());
+        hex_theme.spot = Spot { zoom: 175, across: 25, down: 75 };
+        store.upsert(hex_theme).unwrap();
+
+        let mut bracket_theme = CustomTheme::new("id-brk".into(), "Brackets".into());
+        bracket_theme.corner = Corner::Bracket;
+        store.upsert(bracket_theme).unwrap();
+
+        let reloaded = CustomStore::load_from(base.join("store"));
+        let got_hex = reloaded.get("id-hex").unwrap();
+        assert_eq!(got_hex.corner, Corner::Hex);
+        assert_eq!(got_hex.image.as_deref(), Some(imported.as_str()));
+        assert_eq!(got_hex.spot, Spot { zoom: 175, across: 25, down: 75 });
+        assert!(reloaded.image_path(&imported).is_some());
+        assert_eq!(reloaded.get("id-brk").unwrap().corner, Corner::Bracket);
+
+        fs::remove_dir_all(&base).unwrap();
     }
 }

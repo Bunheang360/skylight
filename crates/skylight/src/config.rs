@@ -250,12 +250,14 @@ fn kit_name(kit: Kit) -> &'static str {
     }
 }
 
-const CORNERS: [(&str, Corner); 5] = [
+const CORNERS: [(&str, Corner); 7] = [
     ("round", Corner::Round),
     ("cut", Corner::Cut),
     ("slash", Corner::Slash),
     ("backslash", Corner::Backslash),
     ("sharp", Corner::Sharp),
+    ("hex", Corner::Hex),
+    ("bracket", Corner::Bracket),
 ];
 
 fn corner_name(corner: Corner) -> &'static str {

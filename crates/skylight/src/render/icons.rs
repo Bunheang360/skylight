@@ -338,3 +338,23 @@ pub const SHARP_LINE: Icon = Icon {
     line: "M2 7 L22 7 L22 17 L2 17 Z",
     pen: (0.0, 1.1),
 };
+pub const HEX: Icon = Icon {
+    fill: "M6.5 7 L17.5 7 L22.5 12 L17.5 17 L6.5 17 L1.5 12 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const HEX_LINE: Icon = Icon {
+    fill: "",
+    line: "M6.5 7 L17.5 7 L22.5 12 L17.5 17 L6.5 17 L1.5 12 Z",
+    pen: (0.0, 1.1),
+};
+pub const BRACKET: Icon = Icon {
+    fill: "M3 7 L21 7 L21 17 L3 17 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const BRACKET_LINE: Icon = Icon {
+    fill: "",
+    line: "M6.2 7 L2.4 7 L2.4 17 L6.2 17 M17.8 7 L21.6 7 L21.6 17 L17.8 17",
+    pen: (0.0, 2.0),
+};
