@@ -196,6 +196,10 @@ impl Call {
 }
 
 impl Activity for Call {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (self.wide_card, if self.offer { OFFER } else { TALL }) } else { (COMPACT, PILL) }
     }

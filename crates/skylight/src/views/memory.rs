@@ -145,6 +145,10 @@ impl Memory {
 }
 
 impl Activity for Memory {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (self.wide_card, TALL) } else { (COMPACT, PILL) }
     }

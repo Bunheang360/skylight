@@ -948,6 +948,10 @@ impl Ai {
 }
 
 impl Activity for Ai {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         let w = self.col.width;
         match form {

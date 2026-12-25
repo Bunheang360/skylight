@@ -52,7 +52,7 @@ impl Mascot {
         let root = ui.c.CreateContainerVisual()?;
         root.SetSize(ui.v2((size, size)))?;
         root.SetCenterPoint(ui.v3((size / 2.0, size / 2.0)))?;
-        let layer = ui.layer((size, size), |c| draw(c, tool, (size / 2.0, size / 2.0), mark, 1.0))?;
+        let layer = ui.still((size, size), move |c| draw(c, tool, (size / 2.0, size / 2.0), mark, 1.0))?;
         root.Children()?.InsertAtTop(&layer.visual)?;
         main.content.Children()?.InsertAtTop(&root)?;
         Ok(Self { root, layer, tool, size, moving: false })

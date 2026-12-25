@@ -361,6 +361,11 @@ fn face(ui: &Ui, c: &Canvas, p: &Person, at: (f32, f32), radius: f32) -> Result<
 }
 
 impl Activity for Voice {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.seat(ui)?;
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (self.wide_card, self.foot() + BUTTON.1 + 18.0) } else { (COMPACT, PILL) }
     }

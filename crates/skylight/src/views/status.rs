@@ -251,11 +251,6 @@ impl StatusView {
         Ok(!late)
     }
 
-    /// Redraws the card in place after the language changes.
-    pub fn refresh_text(&self, ui: &Ui) -> Result<()> {
-        self.draw(ui)
-    }
-
     fn draw(&self, ui: &Ui) -> Result<()> {
         let look = self.data.look();
         let (w, h) = self.size(Form::Expanded);
@@ -396,6 +391,10 @@ fn soft(ui: &Ui) -> Result<CubicBezierEasingFunction> {
 }
 
 impl Activity for StatusView {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, _: Form) -> (f32, f32) {
         match self.data.look().slim {
             true if self.more.is_empty() => SLIM,
