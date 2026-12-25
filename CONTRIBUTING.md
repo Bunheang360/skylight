@@ -12,8 +12,9 @@ The README lists what you need under "Build". Then:
 
 Both run on Windows, macOS and Linux for every pull request. If you can only try one system, say which.
 
-Quit an installed island before you start your own build, as only one runs at a time. A build of
-yours also connects to your AI tools through their settings files, like the installed one.
+Quit an installed island before you start your own build, as only one runs at a time. Like the
+installed one, your build asks before connecting to new AI tools and updates entries in the
+settings files of tools already connected.
 
 ## Where things are
 

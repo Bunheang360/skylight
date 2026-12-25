@@ -190,11 +190,6 @@ pub fn name(tool: &str) -> String {
     letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// True when the second tool, which keeps logs, is there.
-pub fn logged() -> bool {
-    home().join(LOGGED).join("sessions").is_dir()
-}
-
 pub fn home() -> PathBuf {
     std::env::var_os(HOME).unwrap_or_default().into()
 }

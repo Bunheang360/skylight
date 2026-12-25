@@ -35,8 +35,8 @@ OutputDir=..\..\target
 OutputBaseFilename={#App}Setup
 
 [Messages]
-FinishedLabel=[name] is installed.%n%nIt connects to your AI tools by adding entries to their settings files. You can turn that off in its settings, under "AI tools".
-FinishedLabelNoIcons=[name] is installed.%n%nIt connects to your AI tools by adding entries to their settings files. You can turn that off in its settings, under "AI tools".
+FinishedLabel=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
+FinishedLabelNoIcons=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
 
 [Tasks]
 Name: startup; Description: "Open {#App} when I sign in"

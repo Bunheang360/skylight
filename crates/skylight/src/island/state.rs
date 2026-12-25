@@ -12,6 +12,8 @@ pub enum Kind {
     Call,
     /// A build or test.
     Run,
+    /// First connection to AI tools.
+    Connect,
     /// The focus timer.
     Focus,
     /// Tasks for today.
@@ -314,6 +316,29 @@ mod tests {
         s.expand(None);
         s.swipe(true);
         assert_eq!(s.view(), View::Idle);
+    }
+
+    #[test]
+    fn connecting_stays_in_reach_after_the_alert() {
+        let mut s = State::default();
+        s.set_ready(Focus, true);
+        s.set_ready(Connect, true);
+        s.alert(Connect);
+        s.alert(Ai);
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.alert_over();
+        assert_eq!(s.view(), View::Idle);
+        s.expand(None);
+        assert_eq!(s.view(), View::Expanded(Connect));
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Focus));
+        s.swipe(false);
+        assert_eq!(s.view(), View::Expanded(Connect));
+        s.set_ready(Connect, false);
+        s.set_live(Connect, false);
+        assert_eq!(s.view(), View::Idle);
+        s.expand(None);
+        assert_eq!(s.view(), View::Expanded(Focus));
     }
 
     #[test]
