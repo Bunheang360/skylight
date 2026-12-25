@@ -40,7 +40,7 @@ stay. **Later** puts it off until the next day. Nothing is installed without you
 
 You can also start it yourself, or turn the daily look off, under **General** in the settings.
 
-Versions up to 0.8.6 cannot do this. Install the newer version once the same way as the first time,
+Versions up to 0.8.7 cannot do this. Install the newer version once the same way as the first time,
 which also works for any later version. Your settings stay.
 
 Skylight was called Dynamic Islet before. Installing it replaces that version and keeps your

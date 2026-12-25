@@ -44,7 +44,7 @@ against the checksum of the release, puts the new app where the old one is and o
 
 You can also start it yourself, or turn the daily look off, under **General** in the settings.
 
-Versions up to 0.8.6 cannot do this. Quit Skylight, then install the newer version once the same way as the
+Versions up to 0.8.7 cannot do this. Quit Skylight, then install the newer version once the same way as the
 first time and let it replace the old one.
 
 This works for an app in **Applications** that you may change. Elsewhere, such as in one you built, the button
