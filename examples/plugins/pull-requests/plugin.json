@@ -1,0 +1,9 @@
+{
+  "name": "Pull requests",
+  "command": {
+    "windows": ["python", "main.py"],
+    "macos": ["python3", "main.py"],
+    "linux": ["python3", "main.py"]
+  },
+  "interval": 120
+}

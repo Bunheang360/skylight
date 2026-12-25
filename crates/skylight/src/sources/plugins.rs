@@ -813,7 +813,8 @@ mod tests {
         }
         host.ran(1, Ok(card("p", "{\"hidden\": true}")));
         assert_eq!(news.try_recv().unwrap().what, What::Nothing);
-        assert_eq!((host.lock().all[0].fails, host.lock().all[0].trouble.clone()), (0, None));
+        let state = host.lock().all.first().map(|j| (j.fails, j.trouble.clone()));
+        assert_eq!(state, Some((0, None)));
         // From before it was switched off and on.
         host.ran(7, Ok(card("p", "{}")));
         assert!(news.try_recv().is_err());
