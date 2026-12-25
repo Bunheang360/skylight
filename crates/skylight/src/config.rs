@@ -163,11 +163,11 @@ pub struct Config {
     pub replies: bool,
     /// Keep the island out of screenshots and screen sharing.
     pub private: bool,
-    /// Connect to the AI tool that needs it when the island opens.
+    /// Keep the first AI tool connected, or ask before connecting it.
     pub hooked: bool,
-    /// Follow the AI tool that keeps logs.
+    /// Follow local logs even while waiting to connect the second tool.
     pub logged: bool,
-    /// Connect to the third AI tool.
+    /// Keep the third AI tool connected, or ask before connecting it.
     pub agent: bool,
     /// Ask on the island before each command of that tool.
     pub commands: bool,

@@ -120,6 +120,9 @@ returns to the song by itself. Click a line to jump there.
 
 ## Alerts
 
+The island [asks before connecting to new AI tools](ai-tools.md#connecting). If the card closes
+before you decide, open the island and swipe to it.
+
 A short alert shows when you plug in or unplug, when the battery is low, when energy saver
 or the power mode changes, and when a Bluetooth device connects or leaves, with its
 battery level if it tells one.

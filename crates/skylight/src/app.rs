@@ -15,6 +15,7 @@ use crate::ui::{Layer, Ui};
 use crate::views::parts::icon;
 use crate::views::ai::Ai;
 use crate::views::call::{self, Call};
+use crate::views::connect::Connect;
 use crate::views::focus::{Change, Focus};
 use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
@@ -61,6 +62,7 @@ const REST: Duration = Duration::from_secs(90);
 /// How long a shortcut keeps the island open.
 const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
+const CONNECT: Duration = Duration::from_secs(30);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
 /// Seconds until the pet comes by again, for each minute the user chose. They
@@ -161,6 +163,7 @@ pub struct App {
     #[cfg(target_os = "macos")]
     looking: Duration,
     config: Config,
+    pending: Vec<connect::Pending>,
     events: Receiver<Event>,
     player: Sender<media::Command>,
     levels: Levels,
@@ -266,6 +269,7 @@ struct Views {
     /// A call the chat app tells more about. Shown instead of `call`.
     voice: Option<Voice>,
     runs: Option<Runs>,
+    connect: Option<Connect>,
     focus: Option<Focus>,
     todo: Option<Todo>,
     status: Option<StatusView>,
@@ -286,6 +290,7 @@ impl Views {
                 None => self.call.as_mut().map(|v| v as _),
             },
             Kind::Run => self.runs.as_mut().map(|v| v as _),
+            Kind::Connect => self.connect.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
             Kind::Todo => self.todo.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
@@ -305,8 +310,6 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn run() -> Result<()> {
-    // Nobody has chosen anything yet, so the tools that are found get connected.
-    let first = !Config::path().exists();
     APP.set(Some(App::new()?));
     with(|a| {
         match Config::watch() {
@@ -361,14 +364,14 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
-        let mut connected = true;
         for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
             // Switched off in the file while the island was closed.
             if !on && connect::present(tool) {
                 a.let_go(tool);
                 continue;
             }
-            if should_renew_tool(on, connect::available(tool), first || connect::present(tool)) {
+            let found = connect::available(tool);
+            if should_renew_tool(on, found, connect::present(tool)) {
                 if tool == 2 {
                     let installed = connect::installed_commands(tool).unwrap_or(false);
                     a.config.commands = installed;
@@ -376,17 +379,23 @@ pub fn run() -> Result<()> {
                 }
                 // If this fails, the switch in settings stays off and says why
                 // when clicked.
-                connected &= connect::renew(tool, a.config.commands).is_ok();
+                let _ = connect::renew(tool, a.config.commands);
+            } else if on && found {
+                a.pending.push(connect::Pending { tool, trouble: None });
             }
-        }
-        // From here on only the switches connect a tool. One that could not be
-        // connected gets another try at the next start.
-        if first && connected {
-            a.save_config();
         }
         ai::follow(a.config.logged);
         // Starting up leaves a lot behind.
         a.start(Timer::Trim, Duration::from_secs(8));
+        if !a.pending.is_empty() {
+            a.views.connect = Some(Connect::new(&a.ui, &a.main)?);
+            a.state.set_ready(Kind::Connect, true);
+            a.sync_connect()?;
+            if !std::env::args().any(|arg| arg == AGAIN) {
+                return a.alert(Kind::Connect);
+            }
+        }
+        Ok(())
     });
     ai::start();
     plugins::sync();
@@ -503,6 +512,7 @@ impl App {
             state,
             saved_config: config.clone(),
             config,
+            pending: vec![],
             shown: None,
             opened: None,
             camera: None,
@@ -893,7 +903,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -1779,6 +1789,39 @@ impl App {
         if live { self.start(Timer::Tidy, Duration::from_secs(5)) } else { self.stop(Timer::Tidy) }
     }
 
+    /// Keep the card within reach until every tool has an answer.
+    fn sync_connect(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            if let Some(card) = &mut self.views.connect {
+                card.fill(&self.ui, &self.pending)?;
+            }
+        } else if let Some(card) = self.views.connect.take() {
+            let alert = self.state.view() == View::Expanded(Kind::Connect) && !self.state.wanted();
+            self.state.set_ready(Kind::Connect, false);
+            self.state.set_live(Kind::Connect, false);
+            card.remove(&self.main)?;
+            if alert {
+                self.stop(Timer::Alert);
+                self.next_alert()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn answer_connect(&mut self, on: bool) -> Result<()> {
+        for i in 0..ai::TOOLS.len() {
+            if self.pending.iter().any(|p| p.tool == i) {
+                self.set_tool(i, on)?;
+            }
+        }
+        if !on {
+            self.save_config();
+        }
+        self.sync_connect()?;
+        self.fill_settings(Some(Page::Ai), None)?;
+        self.refresh()
+    }
+
     /// Ends an alert and whatever it was showing.
     fn end_alert(&mut self) -> Result<()> {
         self.stop(Timer::Alert);
@@ -1798,6 +1841,7 @@ impl App {
                 // It comes another time.
                 Kind::Pet => false,
                 Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
+                Kind::Connect => !self.pending.is_empty(),
                 Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
                 _ => true,
             };
@@ -2126,6 +2170,9 @@ impl App {
         self.offer(Pointer::Up, x, y)?;
         let tapped = self.pressed && !self.spent;
         self.pressed = false;
+        if let Some(on) = self.views.connect.as_mut().and_then(Connect::take) {
+            return self.answer_connect(on);
+        }
         if self.press.take().is_some() && self.pull.busy() {
             let (speed, free) = (self.pull.speed(), self.state.can_swipe());
             return match self.pull.drop(Instant::now()) {
@@ -2138,6 +2185,7 @@ impl App {
         }
         if tapped {
             let kind = match self.state.view() {
+                View::Expanded(Kind::Connect) => return Ok(()),
                 View::Expanded(kind) => Some(kind),
                 _ => self.under(x),
             };
@@ -2320,10 +2368,15 @@ impl App {
         if self.gone() && !self.config.alerts && !asks {
             return self.end_alert();
         }
+        // The question about AI tools comes back after what takes its place.
+        if kind != Kind::Connect && self.state.view() == View::Expanded(Kind::Connect) && !self.state.wanted() {
+            self.later.push(Kind::Connect);
+        }
         self.mind.stir(Instant::now());
         self.state.alert(kind);
         self.start(Timer::Alert, match kind {
             Kind::Status => BRIEF,
+            Kind::Connect => CONNECT,
             Kind::Pet => visit::STAYS,
             _ => ALERT,
         });
@@ -2451,9 +2504,9 @@ fn tool_wanted(config: &Config, tool: usize) -> bool {
 }
 
 /// Only renew AI-tool hooks on startup when the user previously authorized the
-/// integration (its hook entry is already present in the tool's settings file),
-/// or at the very first start, before there is a `settings.txt`. Externally
-/// flipping a flag in there must never grant consent across restarts.
+/// integration (its hook entry is already present in the tool's settings file).
+/// Any other tool is asked about first. Externally flipping a flag in
+/// `settings.txt` must never grant consent across restarts.
 fn should_renew_tool(configured: bool, available: bool, already_authorized: bool) -> bool {
     configured && available && already_authorized
 }
