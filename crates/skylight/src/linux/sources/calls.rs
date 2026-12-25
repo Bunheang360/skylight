@@ -6,7 +6,8 @@ use crate::sources::pipewire::{change, graph, level, Change, Graph, Node};
 use crate::sources::{post, Event};
 
 /// Parts of the desktop that listen only to draw a level meter.
-const OWN: [&str; 4] = ["gnome-control-center", "gnome-shell", "pavucontrol", "gsd-media-keys"];
+const OWN: [&str; 7] =
+    ["gnome-control-center", "gnome-shell", "pavucontrol", "gsd-media-keys", "plasmashell", "systemsettings", "kded6"];
 const MIC: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 /// `side` is the icon size in pixels.

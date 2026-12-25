@@ -2,7 +2,11 @@
 
 use crate::island::pull::Bend;
 use crate::render::{blur, path};
-use crate::theme::{Back, Theme};
+use crate::angel::Angel;
+use crate::ribbon::Ribbon;
+use crate::snow::Snow;
+use crate::tree::Tree;
+use crate::theme::{rgb, Back, Corner, Theme};
 use crate::ui::Ui;
 use crate::views::parts::color;
 use crate::views::{EXPANDED_WIDTH, PILL};
@@ -19,6 +23,13 @@ const FADE: f32 = 56.0;
 /// Smallest area a picture fills, so it does not zoom while the island opens.
 const PICTURE: (f32, f32) = (EXPANDED_WIDTH, 252.0);
 const WHITE: (f32, f32, f32) = (1.0, 1.0, 1.0);
+/// How far a cut corner reaches along each side, for a round one of 1. Like
+/// this the cut touches the curve in its middle, so what fits beside a round
+/// corner fits beside a cut one.
+const CUT: f32 = 0.586;
+/// How strong the light from above is, from top to bottom, and beside a notch.
+const LIGHT: [(f32, f32); 3] = [(0.0, 0.34), (0.45, 0.07), (1.0, 0.0)];
+const BESIDE: f32 = 0.32;
 
 pub struct Shape {
     /// Size at rest, which the springs move.
@@ -29,6 +40,10 @@ pub struct Shape {
     pub root: ContainerVisual,
     /// Everything below the views.
     skin: ContainerVisual,
+    /// The views, cut to the box of the body, and in `hold` to its corners.
+    frame: ContainerVisual,
+    hold: ContainerVisual,
+    corner: Corner,
     paint: Option<Paint>,
     layer: LayerVisual,
     haze: CompositionEffectBrush,
@@ -44,6 +59,8 @@ pub struct Shape {
     /// all over to match, as it is while closed.
     camera: Option<f32>,
     sealed: bool,
+    /// Size it was last asked to take, for the snow.
+    rest: (f32, f32),
 }
 
 /// What lies under the colour, if anything does.
@@ -53,13 +70,15 @@ pub enum Under<'a> {
     /// The screen behind the island. Windows has a brush for this, but it
     /// stays black on some computers and its blur cannot be changed.
     Screen(&'a CompositionSurfaceBrush),
-    Picture(&'a CompositionSurfaceBrush),
+    /// And its height for a width of 1.
+    Picture(&'a CompositionSurfaceBrush, f32),
 }
 
 /// What can be changed without building the skin again.
 struct Paint {
     back: Back,
     notch: bool,
+    corner: Corner,
     /// These show the screen behind the island.
     screens: Vec<SpriteVisual>,
     tints: Vec<CompositionColorBrush>,
@@ -67,13 +86,45 @@ struct Paint {
     behind: Option<CompositionEffectBrush>,
     /// Outline from top to bottom, and the light from above.
     edge: [CompositionColorGradientStop; 2],
+    /// The same around cut corners, where it is as strong all over, except
+    /// below a camera.
+    wire: [CompositionColorGradientStop; 2],
+    strokes: Vec<CompositionSpriteShape>,
+    /// Lines beside a notch, and which way is inside.
+    curves: Vec<(ShapeVisual, f32)>,
     ears: Vec<CompositionColorBrush>,
     shine: Vec<SpriteVisual>,
+    /// The colours of that light, and how strong each is.
+    light: Vec<(CompositionColorGradientStop, f32)>,
+    beside: Vec<CompositionColorBrush>,
     /// Against a camera: the black that covers it all while closed, and the
     /// outline that shows only when open.
     camera: Option<f32>,
     black: Vec<SpriteVisual>,
     lines: Vec<ShapeVisual>,
+    snow: Option<Snow>,
+    tree: Option<Tree>,
+    ribbon: Option<Ribbon>,
+    angel: Option<Angel>,
+}
+
+/// Size of a corner. In a low body it is half the height.
+const ROUND: &str = "Min((b.Size.Y - p.up) / 2, p.round)";
+
+/// How far inside the edge the middle of the outline is. The usual one is on it.
+fn inset(theme: &Theme) -> f32 {
+    (theme.pen as f32 - 1.0) / 2.0
+}
+
+/// How far the corners are cut, if they are: the upper left and lower right
+/// one, and the two others. None stays square.
+fn cuts(corner: Corner) -> Option<(Option<String>, Option<String>)> {
+    let cut = || Some(format!("{ROUND} * {CUT}"));
+    match corner {
+        Corner::Round => None,
+        Corner::Cut => Some((cut(), cut())),
+        Corner::Slash => Some((cut(), None)),
+    }
 }
 
 /// Which part of the skin a stack of layers is for.
@@ -93,15 +144,20 @@ impl Shape {
         for (name, value) in [("x", center), ("wide", 0.0), ("tall", 0.0), ("up", 0.0), ("round", 42.0)] {
             place.InsertScalar(&name.into(), value * ui.scale)?;
         }
+        // Round corners in full or not at all, how far inside the outline runs,
+        // and how a picture sits.
+        for (name, value) in [("soft", 1.0), ("in", 0.0), ("aspect", 1.0), ("zoom", 1.0), ("across", 0.5), ("down", 0.5)] {
+            place.InsertScalar(&name.into(), value)?;
+        }
         let body = c.CreateRoundedRectangleGeometry()?;
         let root = c.CreateContainerVisual()?;
         root.SetSize(ui.v2(canvas))?;
-        let (skin, frame) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (skin, hold, frame) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let layer = c.CreateLayerVisual()?;
         let content: ContainerVisual = layer.cast()?;
-        for v in [&skin, &frame] {
+        for (v, on) in [(&skin, &root), (&hold, &root), (&frame, &hold)] {
             v.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
-            root.Children()?.InsertAtTop(v)?;
+            on.Children()?.InsertAtTop(v)?;
         }
         content.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         frame.Children()?.InsertAtTop(&content)?;
@@ -111,16 +167,15 @@ impl Shape {
         content.Children()?.InsertAtTop(&pinned)?;
         let haze = ui.haze()?;
         let me = Self {
-            size: to, place, body, root, skin, paint: None, layer, haze, content, pinned,
-            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false,
+            size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, layer, haze, content, pinned,
+            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size,
         };
 
         // Everything follows the animated values every frame.
         let size = "Vector2(Max(0, m.to.X + p.wide), Max(0, m.to.Y + p.tall) + p.up)";
         me.follow(ui, &me.body, "Size", size)?;
         me.follow(ui, &me.body, "Offset", "Vector2(p.x - b.Size.X / 2, -p.up)")?;
-        let round = "Min((b.Size.Y - p.up) / 2, p.round)";
-        me.follow(ui, &me.body, "CornerRadius", &format!("Vector2({round}, {round})"))?;
+        me.follow(ui, &me.body, "CornerRadius", &format!("Vector2({ROUND} * p.soft, {ROUND} * p.soft)"))?;
         me.follow(ui, &me.skin, "Opacity", "Clamp((b.Size.Y - p.up) / 8, 0, 1)")?;
         let half = PILL / 2.0 * ui.scale;
         me.follow(ui, &me.pinned, "Offset", &format!("Vector3(p.x - {half}, 0, 0)"))?;
@@ -150,7 +205,9 @@ impl Shape {
         self.root.SetSize(ui.v2(canvas))
     }
 
-    pub fn morph(&self, ui: &Ui, size: (f32, f32)) -> Result<()> {
+    pub fn morph(&mut self, ui: &Ui, size: (f32, f32)) -> Result<()> {
+        self.rest = size;
+        self.fall(ui)?;
         ui.spring_v2(&self.size, "to", ui.v2(size))
     }
 
@@ -170,11 +227,20 @@ impl Shape {
     }
 
     /// Springs back from a pull. `speed` is what it had, in DIPs a second.
-    pub fn relax(&self, ui: &Ui, speed: f32) -> Result<()> {
+    pub fn relax(&mut self, ui: &Ui, speed: f32) -> Result<()> {
+        // A gentle push only stirs up the snow.
+        if speed.abs() > 60.0 {
+            self.jolt(ui, speed / 900.0, 0.35 + speed.abs() / 1500.0)?;
+        }
         ui.spring_on(&self.root, "Offset.X", 0.0, speed * ui.scale)?;
         ui.spring(&self.place, "wide", 0.0)?;
         ui.spring(&self.place, "tall", 0.0)?;
         ui.ease(&self.haze.Properties()?, blur::AMOUNT, 0.0, 240)
+    }
+
+    /// Shakes the snow, if there is any.
+    fn jolt(&mut self, ui: &Ui, push: f32, force: f32) -> Result<()> {
+        self.snow().map_or(Ok(()), |s| s.shake(ui, push, force))
     }
 
     /// Leans to the side, for a pointer that only hovers.
@@ -183,10 +249,12 @@ impl Shape {
     }
 
     /// Brings the next view in from the right, or from the left with -1.
-    pub fn enter(&self, ui: &Ui, way: f32) -> Result<()> {
+    pub fn enter(&mut self, ui: &Ui, way: f32) -> Result<()> {
         if !ui.motion {
             return Ok(());
         }
+        // The snow goes along with the cards.
+        self.jolt(ui, -way, 1.0)?;
         self.content.StopAnimation(&"Offset.X".into())?;
         self.content.SetOffset(Vector3 { x: way * 54.0 * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
         ui.spring(&self.content, "Offset.X", 0.0)
@@ -231,24 +299,142 @@ impl Shape {
         self.place.InsertScalar(&"up".into(), if notch { ABOVE * ui.scale } else { 0.0 })?;
         self.place.InsertScalar(&"round".into(), theme.round as f32 * ui.scale)?;
         self.corners = (theme.round as f32, theme.round as f32);
+        // A wide outline grows inwards, as there is no room above the island.
+        self.place.InsertScalar(&"in".into(), inset(theme) * ui.scale)?;
+        self.cut(ui, theme.corner)?;
+        let spot = theme.spot();
+        for (name, value) in [("zoom", spot.zoom), ("across", spot.across), ("down", spot.down)] {
+            self.place.InsertScalar(&name.into(), value as f32 / 100.0)?;
+        }
+        if let Under::Picture(_, aspect) = under {
+            self.place.InsertScalar(&"aspect".into(), aspect)?;
+        }
         // Without its picture that theme is a plain colour.
         let back = match under {
             Under::Nothing => Back::Solid,
             Under::Screen(_) => Back::Glass,
-            Under::Picture(_) => Back::Picture,
+            Under::Picture(..) => Back::Picture,
         };
         // The brush stays the same when its picture changes.
-        let same = self.paint.as_ref().is_some_and(|p| p.back == back && p.notch == notch && p.camera == self.camera);
+        let same = self.paint.as_ref().is_some_and(|p| {
+            (p.back, p.notch, p.corner, p.camera, p.snow.is_some(), p.tree.is_some(), p.ribbon.is_some(), p.angel.is_some())
+                == (back, notch, self.corner, self.camera, theme.snow, theme.tree, theme.ribbon, theme.angel)
+        });
         if !same {
             self.skin.Children()?.RemoveAll()?;
-            let paint = self.build(ui, back, notch, under)?;
+            let paint = self.build(ui, back, notch, theme, under)?;
             paint.seal(ui, self.sealed, None)?;
             self.paint = Some(paint);
+            self.fall(ui)?;
         }
         match &self.paint {
             Some(paint) => paint.tune(ui, theme),
             None => Ok(()),
         }
+    }
+
+    /// Tells the snow and the trees what they are in.
+    fn fall(&mut self, ui: &Ui) -> Result<()> {
+        let (size, open) = (self.rest, !self.sealed);
+        if let Some(tree) = self.paint.as_mut().and_then(|p| p.tree.as_mut()) {
+            tree.fit(ui, open)?;
+        }
+        if let Some(ribbon) = self.paint.as_mut().and_then(|p| p.ribbon.as_mut()) {
+            ribbon.fit(ui, open)?;
+        }
+        if let Some(angel) = self.paint.as_mut().and_then(|p| p.angel.as_mut()) {
+            angel.fit(ui, open)?;
+        }
+        self.snow().map_or(Ok(()), |s| s.fit(ui, size, open))
+    }
+
+    fn snow(&mut self) -> Option<&mut Snow> {
+        self.paint.as_mut().and_then(|p| p.snow.as_mut())
+    }
+
+    /// Changes the style of the corners, for the views as well.
+    fn cut(&mut self, ui: &Ui, to: Corner) -> Result<()> {
+        if self.corner == to {
+            return Ok(());
+        }
+        self.corner = to;
+        self.place.InsertScalar(&"soft".into(), if to == Corner::Round { 1.0 } else { 0.0 })?;
+        // A clip cannot be taken off again, so the views move to a new box.
+        let hold = ui.c.CreateContainerVisual()?;
+        hold.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        self.trim(ui, &hold)?;
+        self.hold.Children()?.Remove(&self.frame)?;
+        self.root.Children()?.Remove(&self.hold)?;
+        hold.Children()?.InsertAtTop(&self.frame)?;
+        self.root.Children()?.InsertAtTop(&hold)?;
+        self.hold = hold;
+        Ok(())
+    }
+
+    /// Cuts the corners off everything in `on`, if that is the style.
+    ///
+    /// The compositor can only move boxes by itself, not other outlines. So
+    /// this is a second box, turned by an eighth, that takes the corners off
+    /// the first one.
+    fn trim(&self, ui: &Ui, on: &ContainerVisual) -> Result<()> {
+        let Some((one, other)) = cuts(self.corner) else { return Ok(()) };
+        let (c, half) = (&ui.c, std::f32::consts::FRAC_1_SQRT_2);
+        let side = |cut: Option<String>| match cut {
+            Some(cut) => format!("Max(0, b.Size.X + b.Size.Y - 2 * {cut}) * {half}"),
+            // Clear of the corners, which stay square.
+            None => format!("(b.Size.X + b.Size.Y + {}) * {half}", 16.0 * ui.scale),
+        };
+        let turned = c.CreateRoundedRectangleGeometry()?;
+        self.follow(ui, &turned, "Size", &format!("Vector2({}, {})", side(one), side(other)))?;
+        self.follow(ui, &turned, "Offset", "Vector2(-this.Target.Size.X / 2, -this.Target.Size.Y / 2)")?;
+        let clip = c.CreateGeometricClipWithGeometry(&turned)?;
+        clip.SetRotationAngleInDegrees(45.0)?;
+        self.follow(ui, &clip, "Offset", "Vector2(p.x, b.Size.Y / 2 - p.up)")?;
+        on.SetClip(&clip)
+    }
+
+    /// Lines along the sides and across the cut corners.
+    fn wire(&self, ui: &Ui, on: &ShapeVisual, ink: &CompositionLinearGradientBrush, paint: &mut Paint) -> Result<()> {
+        let Some((one, other)) = cuts(self.corner) else { return Ok(()) };
+        // Further inside, a cut is shorter.
+        let inner = |cut: &Option<String>| cut.as_ref().map_or("0".into(), |c| format!("Max(0, {c} - p.in * {CUT})"));
+        let (a, b) = (inner(&one), inner(&other));
+        let (left, right) = ("p.x - b.Size.X / 2 + p.in", "p.x + b.Size.X / 2 - p.in");
+        let (top, bottom) = ("p.in - p.up", "b.Size.Y - p.up - p.in");
+        let at = |x: &str, y: &str| format!("Vector2({x}, {y})");
+        let mut lines = vec![
+            (at(right, &format!("{top} + {b}")), at(right, &format!("{bottom} - {a}"))),
+            (at(&format!("{right} - {a}"), bottom), at(&format!("{left} + {b}"), bottom)),
+            (at(left, &format!("{bottom} - {b}")), at(left, &format!("{top} + {a}"))),
+        ];
+        if one.is_some() {
+            lines.push((at(right, &format!("{bottom} - {a}")), at(&format!("{right} - {a}"), bottom)));
+        }
+        if other.is_some() {
+            lines.push((at(&format!("{left} + {b}"), bottom), at(left, &format!("{bottom} - {b}"))));
+        }
+        // The top of a notch is above the screen.
+        if !paint.notch {
+            lines.push((at(&format!("{left} + {a}"), top), at(&format!("{right} - {b}"), top)));
+            if one.is_some() {
+                lines.push((at(left, &format!("{top} + {a}")), at(&format!("{left} + {a}"), top)));
+            }
+            if other.is_some() {
+                lines.push((at(&format!("{right} - {b}"), top), at(right, &format!("{top} + {b}"))));
+            }
+        }
+        for (from, to) in lines {
+            let line = ui.c.CreateLineGeometry()?;
+            self.follow(ui, &line, "Start", &from)?;
+            self.follow(ui, &line, "End", &to)?;
+            let shape = ui.c.CreateSpriteShapeWithGeometry(&line)?;
+            shape.SetStrokeBrush(ink)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            on.Shapes()?.Append(&shape)?;
+            paint.strokes.push(shape);
+        }
+        Ok(())
     }
 
     /// Takes note of the camera housing it hangs against, by its height. True
@@ -277,42 +463,67 @@ impl Shape {
         Ok(())
     }
 
-    fn build(&self, ui: &Ui, back: Back, notch: bool, under: Under) -> Result<Paint> {
+    fn build(&self, ui: &Ui, back: Back, notch: bool, theme: &Theme, under: Under) -> Result<Paint> {
         let c = &ui.c;
         let behind = match under {
             Under::Nothing => None,
-            Under::Screen(image) | Under::Picture(image) => Some(blur::brush(&blur::backdrop(c)?, image)?),
+            Under::Screen(image) | Under::Picture(image, _) => Some(blur::brush(&blur::backdrop(c)?, image)?),
         };
         let stop = |at| c.CreateColorGradientStopWithOffsetAndColor(at, color(WHITE, 0.0));
         let mut paint = Paint {
-            back, notch, behind,
+            back, notch, behind, corner: self.corner,
             screens: vec![],
-            tints: vec![], ears: vec![], shine: vec![],
+            tints: vec![], ears: vec![], shine: vec![], light: vec![], beside: vec![],
+            wire: [stop(0.0)?, stop(1.0)?], strokes: vec![], curves: vec![],
             edge: [stop(0.0)?, stop(1.0)?],
             camera: self.camera, black: vec![], lines: vec![],
+            snow: if theme.snow { Some(Snow::new(ui)?) } else { None },
+            tree: if theme.tree { Some(Tree::new(ui)?) } else { None },
+            angel: if theme.angel { Some(Angel::new(ui, [theme.tint, theme.line])?) } else { None },
+            ribbon: if theme.ribbon { Some(Ribbon::new(ui, notch, theme.line)?) } else { None },
         };
         let put = self.skin.Children()?;
         let fill = c.CreateContainerVisual()?;
         fill.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        self.trim(ui, &fill)?;
         put.InsertAtTop(&fill)?;
         self.stack(ui, &fill, &self.body.cast()?, Part::Body, &mut paint)?;
 
+        let outline = c.CreateShapeVisual()?;
+        outline.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         // Outline, fading downwards like light from above.
         let line = c.CreateLinearGradientBrush()?;
         line.SetMappingMode(CompositionMappingMode::Absolute)?;
         line.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
         line.SetEndPoint(Vector2 { x: 0.0, y: 130.0 * ui.scale })?;
-        for stop in &paint.edge {
+        for stop in if self.corner == Corner::Round { &paint.edge } else { &paint.wire } {
             line.ColorStops()?.Append(stop)?;
         }
-        let shape = c.CreateSpriteShapeWithGeometry(&self.body)?;
-        shape.SetStrokeBrush(&line)?;
-        shape.SetStrokeThickness(ui.scale)?;
-        let outline = c.CreateShapeVisual()?;
-        outline.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
-        outline.Shapes()?.Append(&shape)?;
+        if self.corner == Corner::Round {
+            let rim = c.CreateRoundedRectangleGeometry()?;
+            self.follow(ui, &rim, "Size", "Vector2(Max(0, b.Size.X - 2 * p.in), Max(0, b.Size.Y - 2 * p.in))")?;
+            self.follow(ui, &rim, "Offset", "Vector2(p.x - b.Size.X / 2 + p.in, p.in - p.up)")?;
+            let round = format!("Max(0, {ROUND} - p.in)");
+            self.follow(ui, &rim, "CornerRadius", &format!("Vector2({round}, {round})"))?;
+            let shape = c.CreateSpriteShapeWithGeometry(&rim)?;
+            shape.SetStrokeBrush(&line)?;
+            outline.Shapes()?.Append(&shape)?;
+            paint.strokes.push(shape);
+        } else {
+            self.wire(ui, &outline, &line, &mut paint)?;
+        }
         put.InsertAtTop(&outline)?;
         paint.lines.push(outline.clone());
+        if let Some(ribbon) = &paint.ribbon {
+            self.follow(ui, &ribbon.bow, "Offset", "Vector3(p.x - b.Size.X / 2, 0, 0)")?;
+            put.InsertAtTop(&ribbon.bow)?;
+        }
+        if let Some(angel) = &paint.angel {
+            for (corner, way) in angel.corners.iter().zip(["-", "+"]) {
+                self.follow(ui, corner, "Offset", &format!("Vector3(p.x {way} b.Size.X / 2, 0, 0)"))?;
+                put.InsertAtTop(corner)?;
+            }
+        }
         if !notch {
             return Ok(paint);
         }
@@ -335,17 +546,19 @@ impl Shape {
             let fill = c.CreateContainerVisual()?;
             fill.SetSize(Vector2 { x: ear, y: ear })?;
             holder.Children()?.InsertAtTop(&fill)?;
-            self.stack(ui, &fill, &path::corner(c, ear, left, false)?.cast()?, part, &mut paint)?;
+            let cut = self.corner != Corner::Round;
+            self.stack(ui, &fill, &path::corner(c, ear, left, false, cut)?.cast()?, part, &mut paint)?;
 
             let brush = c.CreateColorBrush()?;
-            let curve = c.CreateSpriteShapeWithGeometry(&path::corner(c, ear, left, true)?)?;
+            let curve = c.CreateSpriteShapeWithGeometry(&path::corner(c, ear, left, true, cut)?)?;
             curve.SetStrokeBrush(&brush)?;
-            curve.SetStrokeThickness(ui.scale)?;
             let line = c.CreateShapeVisual()?;
             line.SetSize(Vector2 { x: ear, y: ear })?;
             line.Shapes()?.Append(&curve)?;
             holder.Children()?.InsertAtTop(&line)?;
             paint.ears.push(brush);
+            paint.strokes.push(curve);
+            paint.curves.push((line, if left { 1.0 } else { -1.0 }));
         }
         Ok(paint)
     }
@@ -382,8 +595,11 @@ impl Shape {
                 paint.screens.push(v.clone());
             } else {
                 let (w, h, ear) = (PICTURE.0 * ui.scale, PICTURE.1 * ui.scale, EAR * ui.scale);
-                let size = format!("Vector2(Max(b.Size.X, {w}) + {}, Max(b.Size.Y - p.up, {h}))", ear * 2.0);
-                self.follow(ui, &v, "Size", &size)?;
+                // What it has to fill, and how wide it is for that.
+                let wide = format!("(Max(b.Size.X, {w}) + {})", ear * 2.0);
+                let tall = format!("Max(b.Size.Y - p.up, {h})");
+                let full = format!("Max({wide}, {tall} / p.aspect) * p.zoom");
+                self.follow(ui, &v, "Size", &format!("Vector2({full}, {full} * p.aspect)"))?;
                 // Middle of the body, seen from this part.
                 let middle = match part {
                     Part::Body => "p.x".into(),
@@ -391,7 +607,8 @@ impl Shape {
                     Part::Right => "-b.Size.X / 2".into(),
                 };
                 let at = format!(
-                    "Vector3({middle} - this.Target.Size.X / 2, (b.Size.Y - p.up - this.Target.Size.Y) / 2, 0)"
+                    "Vector3({middle} - {wide} / 2 - (this.Target.Size.X - {wide}) * p.across, \
+                     (b.Size.Y - p.up - {tall}) / 2 - (this.Target.Size.Y - {tall}) * p.down, 0)"
                 );
                 self.follow(ui, &v, "Offset", &at)?;
             }
@@ -407,18 +624,41 @@ impl Shape {
         if part == Part::Body {
             let fade = c.CreateLinearGradientBrush()?;
             fade.SetEndPoint(Vector2 { x: 0.0, y: 1.0 })?;
-            for (at, alpha) in [(0.0, 0.34), (0.45, 0.07), (1.0, 0.0)] {
-                fade.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color(WHITE, alpha))?)?;
+            for (at, alpha) in LIGHT {
+                let stop = c.CreateColorGradientStopWithOffsetAndColor(at, color(WHITE, alpha))?;
+                fade.ColorStops()?.Append(&stop)?;
+                paint.light.push((stop, alpha));
             }
             light.SetBrush(&fade)?;
             self.follow(ui, &light, "Size", "Vector2(b.Size.X, b.Size.Y - p.up)")?;
             self.follow(ui, &light, "Offset", "Vector3(p.x - b.Size.X / 2, 0, 0)")?;
         } else {
-            light.SetBrush(&c.CreateColorBrushWithColor(color(WHITE, 0.32))?)?;
+            let brush = c.CreateColorBrushWithColor(color(WHITE, BESIDE))?;
+            light.SetBrush(&brush)?;
+            paint.beside.push(brush);
             light.SetRelativeSizeAdjustment(all)?;
         }
         put.InsertAtTop(&light)?;
         paint.shine.push(light);
+        if let Some(tree) = paint.tree.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &tree.top, "Offset", "Vector3(p.x, 0, 0)")?;
+            self.follow(ui, &tree.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
+            put.InsertAtTop(&tree.root)?;
+        }
+        if let Some(ribbon) = paint.ribbon.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &ribbon.middle, "Offset", "Vector3(p.x, 0, 0)")?;
+            put.InsertAtTop(&ribbon.inside)?;
+        }
+        if let Some(angel) = paint.angel.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &angel.middle, "Offset", "Vector3(p.x, 0, 0)")?;
+            self.follow(ui, &angel.heart, "Offset", "Vector3(p.x, (b.Size.Y - p.up) / 2, 0)")?;
+            put.InsertAtTop(&angel.inside)?;
+        }
+        if let Some(snow) = paint.snow.as_ref().filter(|_| part == Part::Body) {
+            self.follow(ui, &snow.sky, "Offset", "Vector3(p.x, 0, 0)")?;
+            self.follow(ui, &snow.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
+            put.InsertAtTop(&snow.root)?;
+        }
 
         let Some(camera) = paint.camera else { return Ok(()) };
         let black = |alpha| color((0.0, 0.0, 0.0), alpha);
@@ -477,9 +717,15 @@ impl Paint {
     }
 
     fn tune(&self, ui: &Ui, theme: &Theme) -> Result<()> {
+        if let Some(ribbon) = &self.ribbon {
+            ribbon.recolour(ui, theme.line)?;
+        }
+        if let Some(angel) = &self.angel {
+            angel.recolour(ui, [theme.tint, theme.line])?;
+        }
         let cover = if self.back == Back::Solid { 1.0 } else { theme.cover as f32 / 100.0 };
         for brush in &self.tints {
-            brush.SetColor(color(theme.rgb(), cover))?;
+            brush.SetColor(color(rgb(theme.tint), cover))?;
         }
         if let Some(behind) = &self.behind {
             let set = behind.Properties()?;
@@ -489,10 +735,25 @@ impl Paint {
         let edge = theme.edge as f32 / 100.0;
         // Nothing outlines it where it meets a camera.
         let top = if self.camera.is_some() { 0.0 } else { edge };
-        self.edge[0].SetColor(color(WHITE, top))?;
-        self.edge[1].SetColor(color(WHITE, edge * if self.back == Back::Solid { 1.0 } else { 0.4 }))?;
+        let line = rgb(theme.line);
+        self.edge[0].SetColor(color(line, top))?;
+        self.edge[1].SetColor(color(line, edge * if self.back == Back::Solid { 1.0 } else { 0.4 }))?;
+        self.wire[0].SetColor(color(line, top))?;
+        self.wire[1].SetColor(color(line, edge))?;
         for brush in &self.ears {
-            brush.SetColor(color(WHITE, top))?;
+            brush.SetColor(color(line, top))?;
+        }
+        for shape in &self.strokes {
+            shape.SetStrokeThickness(theme.pen as f32 * ui.scale)?;
+        }
+        for (line, way) in &self.curves {
+            line.SetOffset(Vector3 { x: way * inset(theme) * ui.scale, y: 0.0, z: 0.0 })?;
+        }
+        for (stop, alpha) in &self.light {
+            stop.SetColor(color(line, *alpha))?;
+        }
+        for brush in &self.beside {
+            brush.SetColor(color(line, BESIDE))?;
         }
         for light in &self.shine {
             light.SetOpacity(theme.shine as f32 / 100.0)?;

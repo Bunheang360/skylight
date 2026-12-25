@@ -1,0 +1,650 @@
+//! Interface language. English words at each call site are the keys; Chinese
+//! replaces them only when chosen, and anything missing stays in English.
+
+use std::fmt::{self, Write};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    /// Simplified Chinese when the desktop is in it, else English.
+    System,
+    English,
+    /// Simplified Chinese (简体中文).
+    Chinese,
+}
+
+impl Default for Lang {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+impl Lang {
+    /// The name in `settings.txt`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::English => "english",
+            Self::Chinese => "chinese",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "english" => Self::English,
+            "chinese" => Self::Chinese,
+            _ => Self::System,
+        }
+    }
+
+    fn zh(self) -> bool {
+        match self {
+            Self::English => false,
+            Self::Chinese => true,
+            Self::System => system_locale().is_some_and(|l| locale_is_chinese(&l)),
+        }
+    }
+}
+
+/// 0 for English, 1 for Chinese. Read whenever text is drawn or laid out.
+static CHINESE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set(lang: Lang) {
+    CHINESE.store(lang.zh() as u8, Ordering::Relaxed);
+}
+
+pub fn chinese() -> bool {
+    CHINESE.load(Ordering::Relaxed) == 1
+}
+
+/// The hook's sandbox notice prefix, localized only where it is drawn.
+pub fn sandbox_text(s: &str) -> std::borrow::Cow<'_, str> {
+    if chinese() {
+        if let Some(rest) = s.strip_prefix("Outside the sandbox:\n") {
+            return std::borrow::Cow::Owned(format!("在沙箱外执行：\n{rest}"));
+        }
+    }
+    std::borrow::Cow::Borrowed(s)
+}
+
+/// The Chinese for `s`, or `s` itself when English is on or `s` is not in the table.
+pub fn tr(s: &str) -> &str {
+    if !chinese() {
+        return s;
+    }
+    lookup_zh(s).unwrap_or(s)
+}
+
+/// Like `tr`, for the few English words that mean different things in two places.
+pub fn tr_ctx<'a>(s: &'a str, ctx: &str) -> &'a str {
+    if !chinese() {
+        return s;
+    }
+    match (ctx, s) {
+        ("ai", "On") => "已开启",
+        ("ai", "Off") => "未开启",
+        ("theme", "On") => "使用中",
+        ("hide", "Always") => "常隐藏",
+        ("saver", "Off") => "已关闭",
+        ("discord", "General") => "常规",
+        _ => lookup_zh(s).unwrap_or(s),
+    }
+}
+
+/// Fills `{}` positional and `{name}` named placeholders in a localized template.
+/// Unknown placeholders are left as they are.
+pub fn fill(template: &str, args: &[(&str, &dyn fmt::Display)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut pos = 0;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let key = &after[..close];
+        let found = if key.is_empty() {
+            let v = args.iter().filter(|(name, _)| name.is_empty()).nth(pos);
+            pos += 1;
+            v
+        } else {
+            args.iter().find(|(name, _)| *name == key)
+        };
+        match found {
+            Some((_, value)) => {
+                let _ = write!(out, "{value}");
+            }
+            None => {
+                out.push('{');
+                out.push_str(key);
+                out.push('}');
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Simplified Chinese locales only: a Traditional Chinese desktop stays in English.
+fn locale_is_chinese(locale: &str) -> bool {
+    let l = locale.to_ascii_lowercase();
+    l.starts_with("zh-hans") || l.starts_with("zh-cn") || l.starts_with("zh-sg")
+        || l.starts_with("zh_cn") || l.starts_with("zh_sg")
+}
+
+/// The first of the display languages. The user's locale follows the region
+/// the formats are set to, which may be another.
+#[cfg(windows)]
+fn system_locale() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut count, mut size) = (0, 0);
+    // With nowhere to write, it only says how long the list is.
+    unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut size) }.ok()?;
+    let mut list = vec![0u16; size as usize];
+    let room = Some(PWSTR(list.as_mut_ptr()));
+    unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, room, &mut size) }.ok()?;
+    // Names one after another, each ended by a zero.
+    let first = list.split(|&c| c == 0).next()?;
+    (!first.is_empty()).then(|| String::from_utf16_lossy(first))
+}
+
+/// The first of the preferred languages. The current locale follows the region,
+/// so a Mac in Chinese set to another country would not count.
+#[cfg(target_os = "macos")]
+fn system_locale() -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+    unsafe {
+        let all: Retained<AnyObject> = msg_send![class!(NSLocale), preferredLanguages];
+        let first: Option<Retained<NSString>> = msg_send![&*all, firstObject];
+        first.map(|l| l.to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn system_locale() -> Option<String> {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(v) = std::env::var(name) {
+            if !v.is_empty() && v != "C" && v != "POSIX" && !v.starts_with("C.") {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn lookup_zh(s: &str) -> Option<&'static str> {
+    ZH.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| ZH[i].1)
+}
+
+// BEGIN_ZH
+const ZH: &[(&str, &str)] = &[
+    (" min", " 分钟"),
+    (" · {} more", " · 还有 {} 个"),
+    ("5 h used", "5小时用量"),
+    ("AI tools", "AI 工具"),
+    ("APPLICATION ID", "应用 ID"),
+    ("Add Redirect", "添加重定向"),
+    ("Add a task", "添加待办事项"),
+    ("Add to island", "添加到灵动岛"),
+    ("Add to notch", "添加到刘海"),
+    ("Alerts", "通知"),
+    ("Alerts while hidden", "隐藏时显示提醒"),
+    ("All done", "全部完成"),
+    ("All settings", "全部设置"),
+    ("Allow", "允许"),
+    ("Also low battery and energy saver", "也包括低电量和节能模式提醒"),
+    ("Always", "常显"),
+    ("Angel", "天使"),
+    ("Animations", "动画"),
+    ("Animations are switched off in Windows", "Windows 系统动画已关闭"),
+    ("Animations are switched off in the system settings", "系统设置中已关闭动画效果"),
+    ("Any photo or image. A copy is kept, so you can move the original", "支持任意照片或图片，应用会保留一份副本，可移动原文件"),
+    ("App volume", "应用音量"),
+    ("Appearance", "外观"),
+    ("Applications", "应用"),
+    ("Approve {} commands here", "在此审批 {} 的命令"),
+    ("Apps appear here after they notify you", "应用发送通知后会显示在这里"),
+    ("Apps that may show notifications", "可显示通知的应用"),
+    ("Asks before every one, even those it runs by itself", "每次执行命令前都会询问，包括它自动运行的命令"),
+    ("Authorize", "授权"),
+    ("Auto hide", "自动隐藏"),
+    ("Back", "返回"),
+    ("Background picture", "背景图片"),
+    ("Balanced", "均衡"),
+    ("Bar", "状态栏"),
+    ("Battery", "电量"),
+    ("Below", "下方"),
+    ("Best efficiency", "最佳能效"),
+    ("Best performance", "最佳性能"),
+    ("Better performance", "更高性能"),
+    ("Black", "纯黑"),
+    ("Bluetooth devices", "蓝牙设备"),
+    ("Blur", "模糊"),
+    ("Both are on", "均已开启"),
+    ("Both are on already", "都已开启"),
+    ("Bow and pattern", "蝴蝶结与纹样"),
+    ("Break", "休息"),
+    ("Brightness", "亮度"),
+    ("Call", "通话"),
+    ("Calls", "通话"),
+    ("Cancel", "取消"),
+    ("Change two settings", "修改两项设置"),
+    ("Changes were not saved", "更改未保存"),
+    ("Charged", "已充满电"),
+    ("Charging", "充电中"),
+    ("Charging and power mode", "充电与电源模式"),
+    ("Check the steps", "查看步骤"),
+    ("Choose a picture", "选择图片"),
+    ("Christmas", "圣诞节"),
+    ("Clear", "清透"),
+    ("Click Authorize in {chat}", "请在 {chat} 点击 Authorize（授权）"),
+    ("Click New Application, type any name, tick the box, then click Create.", "点击 New Application（新建应用），输入任意名称并勾选复选框，再点击 Create（创建）。"),
+    ("Click one, then press the keys. Backspace removes it", "点击一项后按下组合键，按 Backspace 键可清除"),
+    ("Click {CHAT} there, then turn off notification banners", "点击 {CHAT}，然后关闭“显示通知横幅”"),
+    ("Click {CHAT} there. Turn off “Show notification banners” and leave the other one on.", "在那里点击 {CHAT}。关闭“显示通知横幅”，并保留另一项开启。"),
+    ("Click {app} there, then turn off notification banners", "点击 {app}，然后关闭“显示通知横幅”"),
+    ("Colour", "颜色"),
+    ("Colour strength", "色彩强度"),
+    ("Connect {chat}", "连接 {chat}"),
+    ("Connected", "已连接"),
+    ("Connected. Shows who wrote, never what they wrote", "已连接。只显示谁发来消息，不显示具体内容"),
+    ("Connected. The island shows who is talking", "已连接。灵动岛会显示谁正在发言"),
+    ("Copied!", "已复制"),
+    ("Copy", "复制"),
+    ("Copy address and open page", "复制地址并打开页面"),
+    ("Copy address and open page again", "重试此步"),
+    ("Copy its ID", "复制应用 ID"),
+    ("Copy one first: up to 16 characters, no spaces", "请先复制图标：最多 16 个字符，且不能包含空格"),
+    ("Corner size", "边角大小"),
+    ("Corner style", "边角样式"),
+    ("Corners", "边角"),
+    ("Create", "创建"),
+    ("Create an application", "创建应用"),
+    ("Customize", "自定义外观"),
+    ("Cut", "平切"),
+    ("Date", "日期"),
+    ("Deafen", "拒听"),
+    ("Deny", "拒绝"),
+    ("Desktop notifications", "桌面通知"),
+    ("Disconnect", "断开连接"),
+    ("Disconnected", "已断开"),
+    ("Done", "完成"),
+    ("Edgerunners", "边缘行者"),
+    ("Ember", "余烬"),
+    ("Emoji", "表情"),
+    ("Energy saver", "省电模式"),
+    ("Failed", "失败"),
+    ("Finished work and requests still appear", "已完成的工作和请求仍会显示"),
+    ("Finished {} ago", "{}前完成"),
+    ("Fix it", "修复"),
+    ("Floating, or joined to the edge of the screen", "悬浮在屏幕下方，或与屏幕顶边相连"),
+    ("Focus", "专注"),
+    ("Focus timer", "专注计时"),
+    ("Follows your fingers and springs back", "跟随手势拉伸，松手后回弹"),
+    ("Font", "字体"),
+    ("Forest", "森绿"),
+    ("Four steps show how. Free, once, and takes a few minutes", "四步引导，免费且只需设置一次，约几分钟完成"),
+    ("Frosted", "磨砂"),
+    ("General", "通用"),
+    ("General Information", "常规信息"),
+    ("Glass", "玻璃"),
+    ("Glass always does this, or it would see itself", "玻璃背景必须开启此项，否则会截取到自身"),
+    ("Goes back to the one that comes with Skylight", "恢复使用 Skylight 内置的应用"),
+    ("Graphite", "石墨"),
+    ("Has a question", "有一个问题"),
+    ("Headphones, earbuds, keyboards and more", "耳机、键盘及其他蓝牙外设"),
+    ("Hide from screenshots and sharing", "截图与屏幕共享时隐藏"),
+    ("Hide the {CHAT} pop-up", "隐藏 {CHAT} 弹窗"),
+    ("Hide the {app} pop-up", "隐藏 {app} 弹窗"),
+    ("Hide when nothing is active", "无活动时自动隐藏"),
+    ("Hold Control, Option or Command as well", "还需按住 Control、Option 或 Command 键"),
+    ("Hold Ctrl, Alt or Win as well", "还需按住 Ctrl、Alt 或 Win 键"),
+    ("Hue", "色相"),
+    ("Hunter x Hunter", "全职猎人"),
+    ("I already did this", "已完成"),
+    ("I already have one", "已有应用"),
+    ("I saved it", "我已保存"),
+    ("In its settings, turn on “Desktop notifications” and “Use Windows notifications”.", "请在 Telegram 设置中开启“桌面通知”和“使用 Windows 通知”。"),
+    ("Island", "灵动岛"),
+    ("Keep planning", "继续规划"),
+    ("Keep the pop-up", "保留弹窗"),
+    ("Keyboard shortcuts", "键盘快捷键"),
+    ("Language", "语言"),
+    ("Left of the music", "显示在音乐的左侧"),
+    ("Left to right", "左右位置"),
+    ("Let {CHAT} notify Windows", "允许 {CHAT} 发送 Windows 通知"),
+    ("Light from above", "顶部高光"),
+    ("Like Windows", "随系统"),
+    ("Like macOS", "随系统"),
+    ("Like the system", "随系统"),
+    ("Live reload is off", "实时重新加载已关闭"),
+    ("Long", "长"),
+    ("Looking at your apps…", "正在查看应用…"),
+    ("Low battery", "电量不足"),
+    ("Low battery at", "低电量阈值"),
+    ("Lyrics beside the player", "在播放器旁显示歌词"),
+    ("Make a {chat} app", "创建一个 {chat} 应用"),
+    ("Memory", "内存"),
+    ("Memory use", "内存占用"),
+    ("Microphone off", "麦克风已关闭"),
+    ("Microphone on", "麦克风已开启"),
+    ("Midnight", "午夜蓝"),
+    ("Mono", "等宽"),
+    ("Movement", "动效"),
+    ("Music", "音乐"),
+    ("Music and AI usage side by side", "音乐与 AI 用量并排显示"),
+    ("Mute", "静音"),
+    ("My island", "我的小岛"),
+    ("NAME", "名称"),
+    ("Needs Wide bar, under Island", "需开启“灵动岛”页中的“宽状态栏”"),
+    ("Needs the to-do list", "需开启待办事项"),
+    ("Needs you", "需要你"),
+    ("Needs you · {}", "需要你 · {}"),
+    ("Needs “Use Windows notifications” on in its own settings", "需在其自身设置中开启“使用 Windows 通知”"),
+    ("New Application", "新建应用"),
+    ("Next", "下一步"),
+    ("Next player", "切换播放器"),
+    ("No ID copied yet. Click Copy under Application ID first", "尚未复制 ID。请先点击 Application ID 下方的 Copy（复制）"),
+    ("No internet connection", "无网络连接"),
+    ("None", "无"),
+    ("Not connected", "未连接"),
+    ("Not connected. Can show who wrote to you", "未连接。可显示谁给你发了消息"),
+    ("Not connected. Needs its desktop app, not the browser", "未连接。需使用桌面客户端，网页版不支持"),
+    ("Not found on this Mac", "未在此 Mac 上找到"),
+    ("Not found on this PC", "未在此电脑上找到"),
+    ("Notch", "刘海"),
+    ("Notch layout", "刘海布局"),
+    ("Nothing for today", "今天暂无待办事项"),
+    ("Notifications", "通知"),
+    ("Notifications from apps", "来自应用的通知"),
+    ("Off", "关闭"),
+    ("Off, the full lyrics open over it", "关闭此开关时，完整歌词覆盖在播放器上"),
+    ("On", "开启"),
+    ("On OAuth2, turn on Public Client. Click Add Redirect, paste the address, then Save Changes.", "在 OAuth2 开启 Public Client，点 Add Redirect 粘贴地址，再点 Save Changes（保存更改）。"),
+    ("On a computer that has one", "仅在带电池的设备上显示"),
+    ("On battery", "电池供电中"),
+    ("On both sides of the camera", "显示在摄像头两侧"),
+    ("On the page of your new app, find Application ID and click Copy. Then come back here.", "在新应用页面找到 Application ID（应用 ID），点击 Copy（复制），然后回到这里。"),
+    ("On. Appears after your next message", "已开启。你发送下一条消息后显示"),
+    ("On. Appears after your next message in a terminal", "已开启。下次在终端发消息后显示"),
+    ("On. Saving battery", "已开启，正在节省电量"),
+    ("On. To answer it here, turn it off and on again", "已开启。要在此回复，请关闭后重新开启"),
+    ("On. To answer it here, type /hooks in it and trust Skylight", "已开启。输入 /hooks 并信任 Skylight 后可在此回复"),
+    ("On. Windows is saving battery", "已开启，Windows 正在节省电量"),
+    ("On. Your Mac is saving battery", "已开启，Mac 正在节省电量"),
+    ("One card", "单张"),
+    ("One setting is missing", "缺少一项设置"),
+    ("One swipe moves", "单次滑动切换"),
+    ("Only you", "只有你自己"),
+    ("Open", "空闲"),
+    ("Open or close", "打开或关闭灵动岛"),
+    ("Open the settings again", "重开设置"),
+    ("Open the settings of Windows again", "重开设置"),
+    ("Open the website again", "重开网页"),
+    ("Open the {chat} app first", "请先打开 {chat} 应用"),
+    ("Open {CHAT}'s settings", "打开 {CHAT} 设置"),
+    ("Open {chat}'s website", "打开 {chat} 网站"),
+    ("Or copy your own and paste it below", "也可以复制自己的图标，在下方粘贴"),
+    ("Or you see every message twice. This opens the notification settings of Windows.", "否则会收到两次消息提示。这里会打开 Windows 通知设置。"),
+    ("Outline", "描边"),
+    ("Over apps", "遮挡时"),
+    ("Over apps, or until you call it", "被应用窗口遮挡时隐藏，或隐藏直到手动唤出"),
+    ("Passed", "已通过"),
+    ("Paste emoji or emoticon", "粘贴 Emoji 或颜文字"),
+    ("Paste the ID", "粘贴 ID"),
+    ("Pause during focus breaks", "专注休息时暂停音乐"),
+    ("Pause music during breaks", "休息时暂停音乐"),
+    ("Picture", "图片"),
+    ("Pictures", "图片"),
+    ("Play or pause", "播放或暂停"),
+    ("Please unpack the whole zip first, then open Install in the unpacked folder.", "请先解压整个 zip 文件，再打开解压出的文件夹中的 Install。"),
+    ("Plum", "绛紫"),
+    ("Power mode", "电源模式"),
+    ("Press the keys…", "请按下组合键…"),
+    ("Public Client", "公共客户端"),
+    ("Public Client is still off. Turn it on, then click Save Changes", "Public Client 尚未开启，请打开后点击 Save Changes（保存更改）"),
+    ("Questions from AI tools always show", "AI 工具的提问总会显示"),
+    ("Quick settings", "快捷设置"),
+    ("Quit", "退出"),
+    ("Quit Skylight", "退出 Skylight"),
+    ("Ready", "就绪"),
+    ("Redirects", "重定向"),
+    ("Reduce motion is on in macOS", "macOS 已开启“减弱动态效果”"),
+    ("Remove", "移除"),
+    ("Remove the icon", "移除图标"),
+    ("Remove the picture", "移除图片"),
+    ("Reply", "回复"),
+    ("Resets {}", "{} 重置"),
+    ("Rest on the top edge to call it", "悬停顶边唤出灵动岛"),
+    ("Ribbon", "丝带"),
+    ("Richness", "饱和度"),
+    ("Round", "圆角"),
+    ("Round, cut straight across, or cut on two sides", "可选圆角、四角平直切边或对角两侧斜切"),
+    ("Running", "运行中"),
+    ("Save Changes", "保存更改"),
+    ("Scroll to allow", "滚动后允许"),
+    ("Scroll to start", "滚动后开始"),
+    ("See who is talking", "查看谁正在发言"),
+    ("Sees all apps once its GNOME extension runs. Sign out and in", "运行其 GNOME 扩展后才能感知所有应用，请注销后重新登录"),
+    ("Sends title and artist to a lyrics service", "会将歌名和歌手发送给歌词服务"),
+    ("Sent a message", "发来一条消息"),
+    ("Serif", "衬线"),
+    ("Set a shortcut to call it otherwise", "否则请设置快捷键来唤出"),
+    ("Set up", "去设置"),
+    ("Settings were not saved: {error}", "设置未能保存：{error}"),
+    ("Settings · Notifications · {CHAT}", "设置 · 通知 · {CHAT}"),
+    ("Several", "多张"),
+    ("Several goes further with a long or strong swipe", "选择“多张”时，长滑或用力滑动可切换更多卡片"),
+    ("Short", "短"),
+    ("Short leaves more of the menu bar free", "较短的分栏能为菜单栏留出更多空间"),
+    ("Shortcuts", "快捷键"),
+    ("Show AI usage", "显示 AI 用量"),
+    ("Show calls", "显示通话"),
+    ("Show focus timer", "显示专注计时"),
+    ("Show notification banners", "显示通知横幅"),
+    ("Show notifications in notification center", "在通知中心显示通知"),
+    ("Show over fullscreen apps", "在全屏应用上显示"),
+    ("Show replies", "显示回复"),
+    ("Show to-do list", "显示待办事项"),
+    ("Show usage as numbers", "以数字显示用量"),
+    ("Show {chat}", "打开 {chat}"),
+    ("Shows by itself when memory runs low", "内存不足时会自动显示"),
+    ("Shows who wrote, never what they wrote", "只显示谁发来消息，不显示具体内容"),
+    ("Skylight settings", "Skylight 设置"),
+    ("Skylight shows who wrote, never what they wrote. The switch is also under Alerts.", "Skylight 只显示谁发来消息，不显示具体内容。开关也位于“通知”页。"),
+    ("Slash", "斜切"),
+    ("Snow globe", "雪花球"),
+    ("Some screen recorders show it anyway", "部分录屏软件仍会将其录入"),
+    ("Someone", "某位用户"),
+    ("Something else", "其他（自行输入）"),
+    ("Spider-Man", "蜘蛛侠"),
+    ("Split", "两侧"),
+    ("Split bar", "分栏长度"),
+    ("Start", "开始"),
+    ("Start at login", "登录时启动"),
+    ("Start when you sign in", "登录桌面时启动"),
+    ("Start with Windows", "随 Windows 启动"),
+    ("Step {now} of {all}", "第 {now}/{all} 步"),
+    ("Still not let in? Add yourself under App Testers", "去加测试员（App Testers）"),
+    ("Strength", "强度"),
+    ("Stretch when pulled", "拉动时拉伸"),
+    ("Style", "样式"),
+    ("Such as a PNG", "例如 PNG 格式图片"),
+    ("Such as games and videos", "例如游戏和视频"),
+    ("Support Skylight", "支持 Skylight"),
+    ("Swipe sideways on the open card to find it, then press play", "在展开的卡片上左右滑动找到它，然后按播放"),
+    ("Swipe sideways on the open card to find it, then type a task", "在展开的卡片上左右滑动找到它，然后输入任务"),
+    ("Synced lyrics", "同步歌词"),
+    ("System", "跟随系统"),
+    ("Tasks left", "剩余任务"),
+    ("That ID did not work", "该 ID 无效"),
+    ("That ID did not work. Copy it once more", "该 ID 无效，请重新复制一次"),
+    ("That did not arrive. Try again", "未能送达，请重试"),
+    ("The address is missing. Add it, then click Save Changes", "重定向地址缺失，请添加后点击 Save Changes（保存更改）"),
+    ("The picture was not saved: {e}", "图片未能保存：{e}"),
+    ("The weekday and the day", "显示星期和具体日期"),
+    ("Themes", "主题"),
+    ("This picture could not be opened", "无法打开这张图片"),
+    ("This picture is larger than 40 MB", "这张图片大于 40 MB"),
+    ("This theme's own picture. You can use one of yours instead", "当前使用主题自带图片，也可以换成你自己的图片"),
+    ("Time", "时间"),
+    ("Time, mute and volume while the microphone is used", "使用麦克风时显示时长、静音和音量"),
+    ("Tint", "色调浓度"),
+    ("To-do", "待办事项"),
+    ("Too long to allow", "太长去窗口确认"),
+    ("Too long to start here", "太长去窗口处理"),
+    ("Top to bottom", "上下位置"),
+    ("Tree and lights", "圣诞树与彩灯"),
+    ("Try again", "重试"),
+    ("Turn off", "关闭"),
+    ("Turn off the banner only", "仅关闭通知横幅"),
+    ("Turn on", "开启"),
+    ("Turn on {CHAT}", "开启 {CHAT}"),
+    ("Turn {CHAT} on in Skylight", "在 Skylight 中开启 {CHAT}"),
+    ("Turned on. Waiting for its first notification", "已开启。等待它的第一条通知"),
+    ("Under the camera, or a part on each side of it", "位于摄像头下方，或分列在摄像头两侧"),
+    ("Undo", "撤销"),
+    ("Updated just now", "刚刚更新"),
+    ("Updated {m} min ago", "{m} 分钟前更新"),
+    ("Updated {} d ago", "{} 天前更新"),
+    ("Updated {} h ago", "{} 小时前更新"),
+    ("Usage and work in progress. Requests still pop up", "显示用量和进行中的工作，请求仍会弹出"),
+    ("Use Windows notifications", "使用 Windows 通知"),
+    ("Use the original picture", "使用主题原图"),
+    ("Using your picture", "正在使用你的自定义图片"),
+    ("Version", "版本"),
+    ("Wants to start on this plan", "想要开始执行此计划"),
+    ("Wants to use {tool}", "请求使用 {tool}"),
+    ("Week used", "本周用量"),
+    ("When it shows", "显示时机"),
+    ("When open", "展开时"),
+    ("Who is talking", "谁正在发言"),
+    ("Who wrote to you", "谁给你发了消息"),
+    ("Wide bar", "宽状态栏"),
+    ("Width", "宽度"),
+    ("Wings", "翅膀"),
+    ("With any theme. Open, swipe or pull the island to shake it", "适用于任意主题。展开、滑动或拉动灵动岛即可摇晃"),
+    ("With any theme. Takes the colour of the outline", "适用于任意主题。颜色取自描边颜色"),
+    ("With any theme. The inside turns pearly on a light colour", "适用于任意主题。浅色背景内衬会呈现珍珠光泽"),
+    ("With any theme. The trees show while the island is open", "适用于任意主题。灵动岛展开时会显示圣诞树"),
+    ("Work", "专注"),
+    ("Working {}", "已工作 {}"),
+    ("Working · {}", "工作中 · {}"),
+    ("You", "你"),
+    ("You cancelled it", "你取消了操作"),
+    ("You have unsaved changes", "你有未保存的更改"),
+    ("Your icon", "你的图标"),
+    ("Your own {chat} app", "你自己的 {chat} 应用"),
+    ("Zoom", "缩放"),
+    ("finished", "已完成"),
+    ("it said no", "对方拒绝了连接请求"),
+    ("macOS keeps them to itself", "macOS 不允许读取其他应用的通知"),
+    ("needs your permission", "需要你的授权"),
+    ("signing in did not work", "登录未能完成"),
+    ("the sign-in could not be kept", "登录凭据未能保存"),
+    ("unexpected settings layout", "设置文件结构不符合预期"),
+    ("wants to access your account", "想要访问你的账户"),
+    ("{CHAT} · Notifications and Sounds", "{CHAT} · 通知与声音"),
+    ("{about} · {} of {}", "{about} · {}/{} 题"),
+    ("{chat} asks if this is all right. Click Authorize there, and you are done.", "{chat} 会询问是否允许，请在那里点击 Authorize（授权）即可完成。"),
+    ("{chat} did not let you in yet. These steps fix it, and you only do them once", "{chat} 尚未允许你登录。按以下步骤操作即可解决，只需设置一次"),
+    ("{chat} does not let you in?", "{chat} 不让你登录？"),
+    ("{chat} needs a one-time setup", "{chat} 需要一次性设置"),
+    ("{chat} signed you out", "{chat} 登录已过期"),
+    ("{chat}: {said}", "{chat}：{said}"),
+    ("{count} new", "{count} 条新"),
+    ("{level}% left. Plug in soon", "剩余 {level}%，请尽快充电"),
+    ("{n} left", "剩余 {n} 项"),
+    ("{n} people", "{n} 人"),
+    ("{s} s", "{s} 秒"),
+    ("{used} of {total} GB", "{used}/{total} GB"),
+    ("{} always works", "快捷键 {} 始终可用"),
+    ("{} did not accept that", "{} 未接受该请求"),
+    ("{} h", "{} 小时"),
+    ("{} in use elsewhere", "{} 已被其他应用占用"),
+    ("{} min", "{} 分钟"),
+    ("{} more", "还有 {} 人"),
+    ("{} sent a message", "{} 发来一条消息"),
+    ("{} was not changed: {e}", "{} 未能更改：{e}"),
+    ("{} was not disconnected: {error}", "{} 未能断开连接：{error}"),
+];
+// END_ZH
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placeholders(s: &str) -> Vec<String> {
+        let mut list = Vec::new();
+        let mut rest = s;
+        while let Some(open) = rest.find('{') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('}') else { break };
+            list.push(after[..close].to_string());
+            rest = &after[close + 1..];
+        }
+        list.sort();
+        list
+    }
+
+    #[test]
+    fn locales_pick_simplified_chinese_only() {
+        for zh in ["zh-CN", "zh-Hans", "zh-Hans-CN", "zh-Hans-KH", "zh_CN.UTF-8", "zh_SG"] {
+            assert!(locale_is_chinese(zh), "{zh}");
+        }
+        for other in ["en-US", "zh-TW", "zh-HK", "zh-Hant", "ja-JP", ""] {
+            assert!(!locale_is_chinese(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn every_translation_keeps_its_placeholders() {
+        assert!(ZH.windows(2).all(|w| w[0].0 < w[1].0), "ZH must be sorted with no duplicates");
+        for &(en, zh) in ZH {
+            assert!(!zh.trim().is_empty(), "{en}");
+            assert_eq!(placeholders(en), placeholders(zh), "{en} -> {zh}");
+            for p in placeholders(en) {
+                assert!(!p.contains(':'), "format specs are preformatted, not in ZH: {en}");
+            }
+        }
+    }
+
+    #[test]
+    fn fill_replaces_positional_and_named_values_once() {
+        assert_eq!(fill("{n} of {all}", &[("n", &2), ("all", &"4")]), "2 of 4");
+        assert_eq!(fill("{} · {}", &[("", &"A"), ("", &"B")]), "A · B");
+        assert_eq!(fill("{tool} 需要 {0} 步", &[("0", &3), ("tool", &"X")]), "X 需要 3 步");
+        assert_eq!(fill("no placeholders", &[]), "no placeholders");
+        assert_eq!(fill("{kept} {x}", &[("x", &"1")]), "{kept} 1");
+    }
+
+    #[test]
+    fn every_preset_and_tab_has_chinese() {
+        for p in crate::theme::PRESETS {
+            assert!(lookup_zh(p.name).is_some(), "missing theme name: {}", p.name);
+        }
+        for tab in [
+            "Appearance", "Island", "Bar", "Alerts", "Music", "AI tools", "Calls",
+            "Focus timer", "To-do", "Shortcuts", "General",
+        ] {
+            assert!(lookup_zh(tab).is_some(), "missing tab: {tab}");
+        }
+        assert!(lookup_zh("Language").is_some() && lookup_zh("System").is_some());
+    }
+
+    #[test]
+    fn language_names_round_trip() {
+        for (code, lang) in [("system", Lang::System), ("english", Lang::English), ("chinese", Lang::Chinese)] {
+            assert_eq!(Lang::from_code(code), lang);
+            assert_eq!(Lang::from_code(code).code(), code);
+        }
+        assert_eq!(Lang::from_code("other"), Lang::System);
+    }
+}

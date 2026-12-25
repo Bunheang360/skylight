@@ -2,9 +2,15 @@
 //! and says what was changed. Changes show on the island at once.
 
 use crate::guide::{Button, Shown, Step};
+use crate::i18n::{fill, tr};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
-use crate::theme::{from_hsv, Back, Theme, LIGHT, PRESETS};
+use crate::sources::picture;
+use crate::theme::{from_hsv, rgb, to_hsv, Back, Corner, Kit, Theme, LIGHT, PRESETS};
+use crate::angel;
+use crate::ribbon;
+use crate::theme;
+use crate::tree;
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
@@ -62,14 +68,16 @@ const LINK: f32 = 68.0;
 const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
-const TABS: [Tab; 9] = [
+const TABS: [Tab; 11] = [
     (Page::Look, "Appearance", &icons::DROP, (0.35, 0.34, 0.84)),
     (Page::Island, "Island", &icons::ISLAND, (0.3, 0.3, 0.33)),
+    (Page::Bar, "Bar", &icons::STAR, (0.93, 0.42, 0.62)),
     (Page::Notices, "Alerts", &icons::BELL, (1.0, 0.27, 0.23)),
     (Page::Music, "Music", &icons::NOTE, (0.98, 0.18, 0.38)),
     (Page::Ai, "AI tools", &icons::PROMPT, (0.85, 0.47, 0.2)),
     (Page::Talk, "Calls", &icons::MIC, (0.19, 0.72, 0.35)),
     (Page::Focus, "Focus timer", &icons::TIMER, (1.0, 0.58, 0.0)),
+    (Page::Todo, "To-do", &icons::CHECK, (0.0, 0.6, 0.65)),
     (Page::Keys, "Shortcuts", &icons::KEYBOARD, (0.2, 0.55, 0.95)),
     (Page::General, "General", &icons::MIXER, (0.45, 0.45, 0.5)),
 ];
@@ -107,7 +115,18 @@ impl Item {
 
 /// Width of a button, from the text in it.
 fn wide(text: &str) -> f32 {
-    text.chars().count() as f32 * 7.6 + 36.0
+    units(text) * 7.6 + 36.0
+}
+
+/// Character count where CJK and full-width glyphs count for almost two Latin ones.
+fn units(text: &str) -> f32 {
+    text.chars().map(|c| if fullwidth(c) { 1.85 } else { 1.0 }).sum()
+}
+
+fn fullwidth(c: char) -> bool {
+    matches!(c as u32,
+        0x2e80..=0x303f | 0x3040..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff
+        | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x20000..=0x3ffff)
 }
 
 fn inside((x, y, w, h): Area, (px, py): (f32, f32)) -> bool {
@@ -145,7 +164,7 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
 
 /// Widths of the parts of a choice, from the text in them.
 fn parts(options: &[&str]) -> Vec<f32> {
-    options.iter().map(|o| o.chars().count() as f32 * 7.1 + 22.0).collect()
+    options.iter().map(|o| units(o) * 7.1 + 22.0).collect()
 }
 
 pub struct Settings {
@@ -167,6 +186,10 @@ pub struct Settings {
     art: Option<Guide>,
     /// The page turned without a click.
     turned: Option<Instant>,
+    /// Pieces of the pictures that come with themes, and their size.
+    samples: [Option<(Vec<u8>, u32)>; Kit::ALL.len()],
+    /// What the other themes are shown on.
+    sky: Option<(Vec<u8>, u32)>,
 }
 
 impl Settings {
@@ -177,9 +200,12 @@ impl Settings {
         root.SetSize(ui.v2(SIZE))?;
         root.Children()?.InsertAtTop(&layer.visual)?;
         let frame = Frame::open(ui, proc, SIZE, &root)?;
+        let tile = |piece| picture::cut(piece, (TILE.1 - 24.0) / TILE.0, 10.0 / TILE.0);
         Ok(Self {
             frame, root, page: Page::Look, title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
             at: None, held: None, listening: None, trouble: None, layer, art: None, turned: None,
+            samples: Kit::ALL.map(|kit| picture::sample(kit).map(tile)),
+            sky: picture::sky().map(tile),
         })
     }
 
@@ -194,7 +220,7 @@ impl Settings {
             self.listening = None;
         }
         self.page = page;
-        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| t.1);
+        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| tr(t.1));
         self.items = items;
         self.theme = theme.clone();
         self.scroll = self.scroll.min(self.longest());
@@ -204,6 +230,10 @@ impl Settings {
 
     /// Puts the drawing that belongs to the page into it, or takes it away.
     fn illustrate(&mut self, ui: &Ui) -> Result<()> {
+        theme::in_the_dark(|| self.sketch(ui))
+    }
+
+    fn sketch(&mut self, ui: &Ui) -> Result<()> {
         let step = self.items.iter().find_map(|i| if let Item::Guide(s) = i { Some(s.step) } else { None });
         let put = self.root.Children()?;
         if self.art.as_ref().map(|a| a.step) != step {
@@ -374,9 +404,9 @@ impl Settings {
         let mut all: Vec<&str> = mods.filter(|m| m.0).map(|m| m.1).collect();
         if !all.iter().any(|m| *m != "Shift") {
             self.trouble = Some(if cfg!(target_os = "macos") {
-                "Hold Control, Option or Command as well"
+                tr("Hold Control, Option or Command as well")
             } else {
-                "Hold Ctrl, Alt or Win as well"
+                tr("Hold Ctrl, Alt or Win as well")
             });
             return Some(Pick::Listen);
         }
@@ -386,6 +416,10 @@ impl Settings {
     }
 
     fn draw(&self, ui: &Ui) -> Result<()> {
+        theme::in_the_dark(|| self.paint(ui))
+    }
+
+    fn paint(&self, ui: &Ui) -> Result<()> {
         self.layer.redraw(ui, |c| {
             c.fill((0.115, 0.115, 0.125));
             self.draw_items(ui, c)?;
@@ -409,7 +443,7 @@ impl Settings {
             }
             c.card((19.0, y + 8.0, 22.0, 22.0), 6.0, &c.color(*tint, 1.0)?);
             icon(c, glyph, (30.0, y + TAB / 2.0), 15.0, 1.0)?;
-            c.text.draw(c.dc, name, style(14.0, 560.0, Align::Left), (51.0, y, SIDE - 66.0, TAB), &c.white(0.95)?)?;
+            c.text.draw(c.dc, tr(name), style(14.0, 560.0, Align::Left), (51.0, y, SIDE - 66.0, TAB), &c.white(0.95)?)?;
         }
         Ok(())
     }
@@ -498,19 +532,21 @@ impl Settings {
                 let knob = x + SLIDER * part;
                 match what {
                     // Colours show what they lead to.
-                    Slide::Hue | Slide::Rich | Slide::Light => {
-                        let (hue, rich, _) = crate::theme::to_hsv(self.theme.tint);
+                    Slide::Hue | Slide::Rich | Slide::Light | Slide::LineHue | Slide::LineRich => {
+                        let (hue, rich, _) = to_hsv(self.theme.tint);
+                        let (line, ..) = to_hsv(self.theme.line);
                         const STEPS: usize = 40;
                         for n in 0..STEPS {
                             let p = (n as f32 + 0.5) / STEPS as f32;
                             let shown = match what {
                                 Slide::Hue => from_hsv(p, 0.75, 0.85),
                                 Slide::Rich => from_hsv(hue, p, 0.7),
+                                Slide::LineHue => from_hsv(p, 0.9, 1.0),
+                                Slide::LineRich => from_hsv(line, p, 1.0),
                                 _ => from_hsv(hue, rich, (p * LIGHT * 1.6).min(1.0)),
                             };
-                            let [r, g, b] = shown.map(|v| v as f32 / 255.0);
                             let w = SLIDER / STEPS as f32;
-                            c.card((x + n as f32 * w, middle - 4.0, w + 0.6, 8.0), 0.0, &c.color((r, g, b), 1.0)?);
+                            c.card((x + n as f32 * w, middle - 4.0, w + 0.6, 8.0), 0.0, &c.color(rgb(shown), 1.0)?);
                         }
                     }
                     _ => {
@@ -560,8 +596,8 @@ impl Settings {
                 let waits = self.listening == Some(*which);
                 self.label(c, label, "", y, h, 260.0, white, 1.0)?;
                 let text = match (waits, value.as_str()) {
-                    (true, _) => self.trouble.unwrap_or("Press the keys\u{2026}"),
-                    (_, "") => "None",
+                    (true, _) => self.trouble.unwrap_or(tr("Press the keys\u{2026}")),
+                    (_, "") => tr("None"),
                     (_, v) => v,
                 };
                 // Stored as on Windows; named as the Mac names them.
@@ -590,9 +626,9 @@ impl Settings {
         let back = buttons(&self.items[0], y).first().map_or((0.0, 0.0, 0.0, 0.0), |b| b.0);
         let ink = if over(back) { 1.0 } else { 0.65 };
         icon(c, &icons::BACK, (X + 5.0, y + 9.0), 16.0, ink)?;
-        c.text.draw(c.dc, "Back", style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
-        let (now, all) = (s.step.number(), Step::ALL.len());
-        let text = format!("Step {now} of {all}");
+        c.text.draw(c.dc, tr("Back"), style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
+        let (now, all) = (s.step.number(), s.step.all().len());
+        let text = fill(tr("Step {now} of {all}"), &[("now", &now), ("all", &all)]);
         c.text.draw(c.dc, &text, style(13.0, 540.0, Align::Right), (X + W - 90.0, y - 2.0, 90.0, 22.0), &c.white(0.6)?)?;
         for i in 0..all {
             // The step of now is a longer dot.
@@ -623,38 +659,120 @@ impl Settings {
         Ok(())
     }
 
-    fn draw_themes(&self, _: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
-        // Something colourful, so glass can be told from colour.
-        const WALL: [Rgb; 5] = [(0.98, 0.45, 0.35), (0.96, 0.7, 0.3), (0.35, 0.75, 0.6), (0.3, 0.55, 0.95), (0.6, 0.4, 0.9)];
-        for (n, (name, back, tint, cover, ..)) in PRESETS.iter().enumerate() {
+    fn draw_themes(&self, ui: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
+        for (n, p) in PRESETS.iter().enumerate() {
             let x = X + INSET + (n % TILES) as f32 * (TILE.0 + 12.0);
             let top = y + INSET + (n / TILES) as f32 * (TILE.1 + 10.0);
             let area = (x, top, TILE.0, TILE.1 - 24.0);
-            c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| {
-                for (i, wall) in WALL.iter().enumerate() {
-                    let w = TILE.0 / 3.2;
-                    c.disc((x + i as f32 * TILE.0 / 4.0, top + if i % 2 == 0 { 14.0 } else { 46.0 }), w, &c.color(*wall, 0.75)?);
-                }
-                Ok(())
-            })?;
-            let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
-            let [r, g, b] = tint.map(|v| v as f32 / 255.0);
-            let alpha = if *back == Back::Solid { 1.0 } else { (*cover as f32 / 100.0 + 0.12).min(1.0) };
-            c.pill(body, &c.color((r, g, b), alpha)?);
-            if *back != Back::Solid {
-                c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.white(0.5)?);
+            let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref()).or(self.sky.as_ref());
+            if p.tree {
+                c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| winter(c, (x, top)))?;
+            } else if p.ribbon {
+                // Its own colour, with the pattern in white.
+                let (r, g, b) = rgb(p.line);
+                c.card(area, 10.0, &c.color((r * 0.75, g * 0.75, b * 0.75), 1.0)?);
+                c.within((x + 3.0, top + 3.0, TILE.0 - 6.0, area.3 - 6.0), |c| ribbon::pattern(c, area, 17.0, (1.0, 1.0, 1.0)))?;
+            } else if p.angel {
+                c.card(area, 10.0, &c.color((1.0, 1.0, 1.0), 1.0)?);
+                c.within((x + 3.0, top + 3.0, TILE.0 - 6.0, area.3 - 6.0), |c| angel::word(c, (area.0 + area.2 / 2.0, area.1 + 17.0), area.2 * 0.55, rgb(p.line)))?;
+            } else if let Some((pixels, side)) = sample {
+                ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)?;
             }
-            if *back == Back::Picture {
+            // Smaller for Angel, to have room for the word and the wings.
+            let body = if p.angel {
+                (x + 20.0, top + 34.0, TILE.0 - 40.0, 24.0)
+            } else {
+                (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0)
+            };
+            let alpha = if p.back == Back::Solid { 1.0 } else { (p.cover as f32 / 100.0 + 0.12).min(1.0) };
+            if p.kit.is_some() {
+                let (fill, line) = match p.corner() {
+                    Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
+                    _ => (&icons::CUT, &icons::CUT_LINE),
+                };
+                let middle = (x + TILE.0 / 2.0, top + 34.0);
+                tinted(c, fill, middle, 72.0, rgb(p.tint), 0.85)?;
+                tinted(c, line, middle, 72.0, rgb(p.line), 1.0)?;
+            } else {
+                c.pill(body, &c.color(rgb(p.tint), alpha)?);
+                if p.back != Back::Solid {
+                    c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.white(0.5)?);
+                }
+            }
+            if p.tree {
+                snowed_in(c, (x, top), body, rgb(p.line))?;
+            }
+            if p.angel {
+                c.frame(body, body.3 / 2.0, 2.0, &c.color(rgb(p.line), 1.0)?);
+                for (x, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
+                    angel::wing(c, (x, body.1 - 3.0), way, 0.26, rgb(p.line))?;
+                }
+            }
+            if p.ribbon {
+                c.frame(body, body.3 / 2.0, 2.0, &c.color(rgb(p.line), 1.0)?);
+                ribbon::pattern(c, (body.0 + 18.0, body.1 + 2.0, body.2 - 30.0, body.3 - 4.0), 11.0, rgb(p.line))?;
+                ribbon::bow(c, (body.0 + 10.0, body.1 + 3.0), 30.0, rgb(p.line))?;
+            }
+            if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
             }
             let on = now == Some(n);
             let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
             c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
             let label = (x, top + TILE.1 - 21.0, TILE.0, 18.0);
-            c.text.draw(c.dc, name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
+            c.text.draw(c.dc, tr(p.name), style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
         }
         Ok(())
     }
+}
+
+/// What is behind the sample of the Christmas theme: hills at night.
+fn winter(c: &Canvas, (x, top): (f32, f32)) -> Result<()> {
+    let middle = (x + TILE.0 / 2.0, top + 34.0);
+    c.card((x + 1.0, top + 1.0, TILE.0 - 2.0, TILE.1 - 26.0), 9.0, &c.color((0.09, 0.15, 0.33), 1.0)?);
+    tinted(c, &icons::HILL_BACK, middle, TILE.0, (0.45, 0.57, 0.8), 1.0)?;
+    for (across, down, side) in [(8.0, 22.0, 1.0), (30.0, 14.5, 0.8), (52.0, 16.0, 1.1), (74.0, 14.0, 0.8), (91.0, 24.0, 1.1), (6.0, 38.0, 0.8), (92.0, 41.0, 0.9)] {
+        c.disc((x + across, top + down), side, &c.white(0.85)?);
+    }
+    // A string of lights in two bows.
+    let half = TILE.0 / 2.0;
+    let string = |i: usize| {
+        let bow = (i % 12) as f32 / 12.0;
+        (x + i as f32 / 12.0 * half, top + 2.5 + 20.0 * bow * (1.0 - bow))
+    };
+    let wire = c.color((0.05, 0.3, 0.17), 1.0)?;
+    for i in 0..24 {
+        c.line(string(i), string(i + 1), 1.0, &wire)?;
+    }
+    for (n, i) in [2, 4, 6, 8, 10, 14, 16, 18, 20, 22].into_iter().enumerate() {
+        let (at, ink) = (string(i), tree::INKS[n % tree::INKS.len()]);
+        c.disc((at.0, at.1 + 1.6), 3.4, &c.color(ink, 0.22)?);
+        c.disc((at.0, at.1 + 1.6), 1.7, &c.color(ink, 1.0)?);
+    }
+    Ok(())
+}
+
+/// Snow in that sample's island, and trees in front of it.
+fn snowed_in(c: &Canvas, (x, top): (f32, f32), body: (f32, f32, f32, f32), line: Rgb) -> Result<()> {
+    let snow = c.color((0.95, 0.97, 1.0), 1.0)?;
+    c.within((body.0, body.1 + body.3 - 5.0, body.2, 5.0), |c| {
+        c.pill(body, &snow);
+        Ok(())
+    })?;
+    c.frame((body.0 + 0.5, body.1 + 0.5, body.2 - 1.0, body.3 - 1.0), body.3 / 2.0, 1.0, &c.color(line, 1.0)?);
+    for (across, down, side) in [(15.0, 9.0, 1.1), (25.0, 16.0, 0.9), (34.0, 7.0, 1.3), (43.0, 14.0, 1.0), (52.0, 8.0, 0.9), (60.0, 15.0, 1.2)] {
+        c.disc((body.0 + across, body.1 + down), side, &c.white(0.9)?);
+    }
+    tinted(c, &icons::HILL, (x + TILE.0 / 2.0, top + 34.0), TILE.0, (0.95, 0.97, 1.0), 1.0)?;
+    tree::plant(c, (x + TILE.0 - 30.0, top + 63.0), 18.0, false)?;
+    tree::plant(c, (x + TILE.0 - 16.0, top + 62.0), 26.0, false)?;
+    let (ground, size) = ((x + 19.0, top + 63.0), 37.0);
+    tree::plant(c, ground, size, true)?;
+    for (i, at) in [(12.6, 7.0), (10.2, 9.3), (14.6, 13.6), (9.2, 13.2), (7.2, 18.4), (12.0, 17.6), (16.6, 18.4)].into_iter().enumerate() {
+        let on = (ground.0 + (at.0 - 12.0) * size / 24.0, ground.1 + (at.1 - 24.0) * size / 24.0);
+        c.disc(on, 1.2, &c.color(tree::INKS[(i + 1) % tree::INKS.len()], 1.0)?);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -673,7 +791,7 @@ mod tests {
     fn a_step_fits_without_scrolling() {
         use crate::guide::{shown, Stage};
         assert!(HEAD_Y + GUIDE + PAD <= SIZE.1);
-        for step in Step::ALL {
+        for step in Step::CALLS.into_iter().chain(Step::MESSAGES) {
             for gone in [false, true] {
                 let s = shown(step, gone, &Stage::Offer, Some("Something is wrong".into()));
                 for (area, _) in buttons(&Item::Guide(Box::new(s)), 0.0) {
@@ -681,5 +799,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn chinese_buttons_and_choices_are_sized_wider_than_latin() {
+        assert_eq!(wide("Allow"), 5.0 * 7.6 + 36.0);
+        assert!(wide("连接 Discord") >= "连接 Discord".chars().filter(|c| !c.is_ascii()).count() as f32 * 14.0 + 20.0);
+        let ws = parts(&["关闭", "跟随系统", "English"]);
+        assert!(ws[0] >= 2.0 * 13.0 + 16.0);
+        assert!(ws[1] >= 4.0 * 13.0 + 16.0);
+        assert_eq!(ws[2], 7.0 * 7.1 + 22.0);
     }
 }

@@ -14,6 +14,11 @@ pub struct Shot {
     pub real: (u32, u32),
 }
 
+/// The island never sees itself here.
+pub fn hides() -> bool {
+    false
+}
+
 #[derive(Clone)]
 pub struct Behind(std::rc::Rc<Cell<Option<(u32, u32)>>>);
 

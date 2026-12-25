@@ -40,7 +40,8 @@ The third tool counts as busy while the island waits for your reply, which is wh
 
 ## Connecting
 
-The island connects to every tool it finds when it opens. It adds a few entries to that tool's own
+The island connects to every tool it finds when it opens for the first time. For one you install
+later, right-click, then "AI tools", and turn it on. Connecting adds a few entries to that tool's own
 settings, after saving a copy of the file beside it, with `.before-skylight` at the end of its name. "AI tools" in the settings shows each tool by name.
 
 The tool that keeps logs runs nothing of others until you agree: type `/hooks` in it once and trust
@@ -48,7 +49,8 @@ Skylight. Its usage and replies work without that. The hooked tool's usage appea
 message in a terminal.
 
 To disconnect a tool, right-click, then "AI tools", and turn it off. That removes the entries, and
-it stays off.
+it stays off. Turning it off in `settings.txt` does the same, but turning it on there does not
+connect it: only the switch does.
 
 "Show AI usage" on the same page takes usage out of the bar.
 

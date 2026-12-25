@@ -34,7 +34,7 @@ pub mod web;
 mod pipewire;
 #[cfg(target_os = "linux")]
 #[path = "../linux/sources/bus.rs"]
-mod bus;
+pub mod bus;
 
 /// The Core Audio calls that several Mac sources share.
 #[cfg(target_os = "macos")]
@@ -46,8 +46,10 @@ use std::sync::OnceLock;
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Event {
-    /// Song on show, every player, and the favourite's id.
-    Media(Option<Box<media::Track>>, Vec<media::Player>, Option<String>),
+    /// A complete settings file changed outside the app, with the save generation seen before reading it.
+    Config(String, u64),
+    /// Song on show, every player, the favourite's id, and its ordering ack.
+    Media(Option<Box<media::Track>>, Vec<media::Player>, Option<String>, media::FavouriteAck),
     Levels([f32; levels::BANDS]),
     Lyrics(String, Vec<lyrics::Line>),
     /// Tool index and what changed.
@@ -76,8 +78,12 @@ pub enum Event {
     Memory(Vec<memory::App>),
     /// A picture for the background was chosen, or why that failed.
     Picture(std::result::Result<Box<picture::Picture>, String>),
+    /// The user's icon for the bar was read, as a square and its side.
+    Icon(Option<(Vec<u8>, u32)>),
+    /// One was chosen, and where its copy is, or why that failed.
+    IconChosen(std::result::Result<String, String>),
     /// The screen behind the island changed.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),
     /// A drop-in plugin reported its state.
     Plugin(plugins::PluginState),
@@ -94,6 +100,8 @@ pub enum Desktop {
     Again,
     /// The charger or the battery changed.
     Power,
+    /// Windows moved, opened or closed.
+    Windows,
 }
 
 /// Tells the UI thread that events are waiting.

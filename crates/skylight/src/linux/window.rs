@@ -185,8 +185,25 @@ impl Windows {
             screen: Cell::default(),
         };
         me.place()?;
+        me.settle();
         me.show(true);
         Ok(me)
+    }
+
+    /// Waits until the desktop looks after windows. The first X program after
+    /// signing in is a little early, and what it opens then is never shown.
+    fn settle(&self) {
+        let start = std::time::Instant::now();
+        let ready = || {
+            let root = self.x.conn.get_window_attributes(self.x.root).ok()?.reply().ok()?;
+            let list = self.x.conn.get_property(false, self.x.root, self.x.atoms._NET_CLIENT_LIST, AtomEnum::ANY, 0, 0);
+            let listed = list.ok()?.reply().ok()?.type_ != x11rb::NONE;
+            Some(listed && root.all_event_masks.contains(EventMask::SUBSTRUCTURE_REDIRECT))
+        };
+        // There may be nobody to do so.
+        while ready() == Some(false) && start.elapsed() < std::time::Duration::from_secs(1) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Time between two pictures on the display.
@@ -240,8 +257,13 @@ impl Windows {
 
     /// True while an app window covers part of `area`.
     pub fn covered(&self, area: RECT) -> bool {
+        crate::launch::covered(&self.whole(area))
+    }
+
+    /// The same area, from the corner of all displays together.
+    pub fn whole(&self, area: RECT) -> RECT {
         let (x, y, ..) = self.screen.get();
-        crate::launch::covered(&RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y })
+        RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y }
     }
 
     fn origin(&self) -> i32 {
@@ -352,6 +374,15 @@ impl Windows {
 }
 
 impl X {
+    /// Names a window, for old desktops and for current ones.
+    pub fn rename(&self, window: Window, title: &str) -> Result<()> {
+        let names = [(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()), (self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)];
+        for (what, kind) in names {
+            self.conn.change_property8(PropMode::REPLACE, window, what, kind, title.as_bytes()).map(drop).map_err(failed)?;
+        }
+        Ok(())
+    }
+
     /// Makes a window that the desktop manages and gives the keyboard to. A
     /// `helper` is never seen.
     pub fn managed(&self, title: &str, (x, y, w, h): (i32, i32, u16, u16), helper: bool, events: EventMask) -> Result<Window> {
@@ -363,8 +394,7 @@ impl X {
         let text = |what: Atom, kind: Atom, value: &[u8]| {
             self.conn.change_property8(PropMode::REPLACE, window, what, kind, value).map(drop).map_err(failed)
         };
-        text(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), title.as_bytes())?;
-        text(a._NET_WM_NAME, a.UTF8_STRING, title.as_bytes())?;
+        self.rename(window, title)?;
         text(AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into(), b"skylight\0Skylight\0")?;
         text(a._GTK_THEME_VARIANT, a.UTF8_STRING, b"dark")?;
         let numbers = |what: Atom, kind: AtomEnum, value: &[u32]| {

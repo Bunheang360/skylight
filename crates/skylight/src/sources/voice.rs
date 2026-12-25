@@ -2,6 +2,7 @@
 //! chat app itself over its local pipe. No sound is read here. Needs the
 //! user's permission once, asked by the chat app.
 
+use crate::i18n::tr;
 use super::apps::app;
 use super::media::Art;
 use super::{post, web, Event};
@@ -100,7 +101,7 @@ impl Room {
         let id = user["id"].as_str()?.to_string();
         let flag = |k: &str| d["voice_state"][k].as_bool().unwrap_or(false);
         let name = [&d["nick"], &user["global_name"], &user["username"]]
-            .into_iter().filter_map(Value::as_str).find(|n| !n.is_empty()).unwrap_or("Someone").to_string();
+            .into_iter().filter_map(Value::as_str).find(|n| !n.is_empty()).unwrap_or(tr("Someone")).to_string();
         let (muted, deaf) = (flag("mute") || flag("self_mute"), flag("deaf") || flag("self_deaf"));
         let new = self.person(&id).is_none();
         if new {
@@ -408,7 +409,7 @@ impl Worker {
                         post(Event::Linked(None));
                         self.sign_in(&key);
                     }
-                    Ok(_) => self.failed(Trouble::Other("the sign-in could not be kept".into())),
+                    Ok(_) => self.failed(Trouble::Other(tr("the sign-in could not be kept").into())),
                     Err(said) => self.failed(unsigned(&self.app, said)),
                 }
             }
@@ -548,7 +549,7 @@ fn refusal(app: &str, code: i64, said: &str) -> Trouble {
     } else if low.contains("redirect") {
         Trouble::Redirect
     } else {
-        Trouble::Other(if said.is_empty() { "it said no".into() } else { said.into() })
+        Trouble::Other(if said.is_empty() { tr("it said no").into() } else { said.into() })
     }
 }
 
@@ -623,7 +624,7 @@ impl Key {
         Self::read(&answer, app).ok_or_else(|| {
             let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
             let said = v["error_description"].as_str().or(v["error"].as_str());
-            Some(said.unwrap_or("signing in did not work").into())
+            Some(said.unwrap_or(tr("signing in did not work")).into())
         })
     }
 

@@ -3,7 +3,12 @@
 
 pub mod ai;
 pub mod call;
+#[cfg_attr(windows, path = "../windows/views/clock.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/views/clock.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
+mod clock;
 pub mod draft;
+pub mod extras;
 pub mod focus;
 pub mod guide;
 pub mod lyrics;
@@ -17,12 +22,24 @@ pub mod plugin;
 pub mod run;
 pub mod status;
 pub mod tick;
+pub mod todo;
 pub mod touch;
 pub mod voice;
 
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;
 use windows::core::Result;
+
+/// The time now, as the desktop writes it.
+pub fn time() -> String {
+    let now = crate::sources::ai::now();
+    clock::moment(now, now)
+}
+
+/// Today, as the weekday and the day of the month.
+pub fn date() -> String {
+    clock::date(crate::sources::ai::now())
+}
 
 /// A camera housing at the top of the screen, which the island hangs from.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,8 +50,10 @@ pub struct Camera {
 
 /// Height of the resting pill.
 pub const PILL: f32 = 36.67;
-/// As wide as the bar gets, so opening it only makes it taller.
+/// Usual width of an open card. One opened from a longer bar is as wide as it.
 pub const EXPANDED_WIDTH: f32 = 460.0;
+/// Width of the open card with the lyrics beside the player, half for each.
+pub const SONG_WIDTH: f32 = 700.0;
 
 /// Where on the canvas an open view is laid out: usually one card in the
 /// middle, or one side of a wide panel.
@@ -74,7 +93,7 @@ pub trait Activity {
     /// Moves content to its place for `form`.
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()>;
     /// Lays the open view out in `column`, before it is measured or arranged.
-    /// Only views that can be narrower or wider than a card do anything.
+    /// Views with one size of their own ignore it.
     fn set_column(&mut self, _: &Ui, _: Column) -> Result<()> {
         Ok(())
     }

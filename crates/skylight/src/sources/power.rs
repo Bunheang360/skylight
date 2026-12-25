@@ -29,6 +29,13 @@ pub struct Reading {
     saver: bool,
 }
 
+impl Reading {
+    /// Battery level in percent, and whether it is plugged in.
+    pub fn level(self) -> (u8, bool) {
+        (self.percent, self.plugged)
+    }
+}
+
 /// Tells what is news from one reading to the next.
 #[derive(Default)]
 pub struct Power {

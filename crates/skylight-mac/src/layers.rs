@@ -92,12 +92,26 @@ struct Placed {
     opacity: f32,
 }
 
+/// The corners of a turned box, one after the other.
+type Turned = [(f64, f64); 4];
+
+/// What can be seen of a layer, in window coordinates.
+#[derive(Clone, Copy)]
+struct Crop {
+    frame: CGRect,
+    radius: f64,
+    /// It is also cut to this.
+    turned: Option<Turned>,
+}
+
 /// A part of the window that shows what is behind it.
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Glass {
     frame: CGRect,
     radius: f64,
     opacity: f64,
+    /// Seen from the upper left corner of the frame.
+    turned: Option<Turned>,
 }
 
 pub struct Screen {
@@ -204,7 +218,7 @@ impl Screen {
     #[allow(clippy::too_many_arguments)]
     fn visit(
         &mut self, visual: &Handle, parent: [f32; 2], above: CGAffineTransform, shown: f64,
-        clip: Option<(CGRect, f64)>, scale: f64, glass: &mut Vec<Glass>,
+        clip: Option<Crop>, scale: f64, glass: &mut Vec<Glass>,
     ) -> *const AnyObject {
         let data = visual.get();
         let mut node = self.nodes.remove(&visual.id).unwrap_or_else(Node::new);
@@ -245,7 +259,14 @@ impl Screen {
         let outline = data.clip.as_ref().map(|c| clip_of(c, size));
         set_mask(&mut node, outline.as_ref(), bounds, scale);
         let clip = match &outline {
-            Some(o) => Some((bounding(o.rect, to_window), o.radius)),
+            Some(o) if o.turned => {
+                let turned = Some(corners(o.rect, then(o.place, to_window)));
+                let frame = bounding(o.rect, then(o.place, to_window));
+                Some(Crop { turned, ..clip.unwrap_or(Crop { frame, radius: 0.0, turned }) })
+            }
+            Some(o) => Some(Crop {
+                frame: bounding(o.rect, to_window), radius: o.radius, turned: clip.and_then(|c| c.turned),
+            }),
             None => clip,
         };
 
@@ -253,8 +274,9 @@ impl Screen {
         if data.kind == Kind::Sprite {
             let brush = data.brush.clone();
             if brush.as_ref().is_some_and(behind) {
-                if let (Some((frame, radius)), true) = (clip, shown > 0.01) {
-                    glass.push(Glass { frame, radius, opacity: shown });
+                if let (Some(Crop { frame, radius, turned }), true) = (clip, shown > 0.01) {
+                    let turned = turned.map(|t| t.map(|(x, y)| (x - frame.origin.x, y - frame.origin.y)));
+                    glass.push(Glass { frame, radius, opacity: shown, turned });
                 }
                 node.paint = None;
                 node.painted.clear();
@@ -323,8 +345,8 @@ impl Screen {
                 // The window's view counts from the top, as these do.
                 let _: () = msg_send![&**pane, setFrame: want.frame];
                 let _: () = msg_send![&**pane, setAlphaValue: want.opacity];
-                if now.radius != want.radius || now.frame.size != want.frame.size {
-                    let mask = mask_image(want.frame, want.radius);
+                if (now.radius, now.turned) != (want.radius, want.turned) || now.frame.size != want.frame.size {
+                    let mask = mask_image(want.frame, want.radius, want.turned);
                     let _: () = msg_send![&**pane, setMaskImage: &*mask];
                 }
             }
@@ -333,14 +355,28 @@ impl Screen {
     }
 }
 
-/// A rounded oblong as large as the pane.
-fn mask_image(frame: CGRect, radius: f64) -> Object {
+/// A rounded oblong as large as the pane, and what is in a turned box of it.
+fn mask_image(frame: CGRect, radius: f64, turned: Option<Turned>) -> Object {
     let (w, h) = (frame.size.width.max(1.0), frame.size.height.max(1.0));
     let radius = radius.min(w / 2.0).min(h / 2.0).max(0.0);
     let draw = block2::RcBlock::new(move |area: CGRect| -> Bool {
         unsafe {
             let path: Object =
                 msg_send![class!(NSBezierPath), bezierPathWithRoundedRect: area, xRadius: radius, yRadius: radius];
+            if let Some(turned) = turned {
+                let inner: Object = msg_send![class!(NSBezierPath), bezierPath];
+                for (i, (x, y)) in turned.into_iter().enumerate() {
+                    // This picture counts from the bottom.
+                    let at = CGPoint { x, y: h - y };
+                    if i == 0 {
+                        let _: () = msg_send![&*inner, moveToPoint: at];
+                    } else {
+                        let _: () = msg_send![&*inner, lineToPoint: at];
+                    }
+                }
+                let _: () = msg_send![&*inner, closePath];
+                let _: () = msg_send![&*inner, addClip];
+            }
             let black: Object = msg_send![class!(NSColor), blackColor];
             let _: () = msg_send![&*black, set];
             let _: () = msg_send![&*path, fill];
@@ -387,13 +423,18 @@ fn transform(data: &Data) -> CGAffineTransform {
     then(then(back, size), turn)
 }
 
-/// The box around a box once transformed.
-fn bounding(r: CGRect, t: CGAffineTransform) -> CGRect {
+/// The corners of a box once transformed, going round.
+fn corners(r: CGRect, t: CGAffineTransform) -> Turned {
     let (w, h) = (r.size.width, r.size.height);
-    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| {
+    [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| {
         let (x, y) = (x + r.origin.x, y + r.origin.y);
         (t.a * x + t.c * y + t.tx, t.b * x + t.d * y + t.ty)
-    });
+    })
+}
+
+/// The box around a box once transformed.
+fn bounding(r: CGRect, t: CGAffineTransform) -> CGRect {
+    let corners = corners(r, t);
     let low = corners.iter().fold((f64::MAX, f64::MAX), |m, p| (m.0.min(p.0), m.1.min(p.1)));
     let high = corners.iter().fold((f64::MIN, f64::MIN), |m, p| (m.0.max(p.0), m.1.max(p.1)));
     cf::rect(low.0, low.1, high.0 - low.0, high.1 - low.1)
@@ -406,6 +447,9 @@ struct Outline {
     key: Vec<u64>,
     /// The geometry, or none for plain insets.
     shape: Option<Handle>,
+    /// Where the clip puts it, and whether that turns it.
+    place: CGAffineTransform,
+    turned: bool,
 }
 
 struct Path(CGPathRef);
@@ -478,8 +522,11 @@ fn clip_of(clip: &Handle, size: [f32; 2]) -> Outline {
     let c = clip.get();
     match &c.geometry {
         Some(g) => {
-            let (rect, radius, key) = measure(&g.get());
-            Outline { rect, radius, key, shape: Some(g.clone()) }
+            let (rect, radius, mut key) = measure(&g.get());
+            key.extend(bits(&c.offset[..2]).chain(bits(&[c.rotation])));
+            let (sin, cos) = (c.rotation as f64).to_radians().sin_cos();
+            let place = CGAffineTransform { a: cos, b: sin, c: -sin, d: cos, tx: c.offset[0] as f64, ty: c.offset[1] as f64 };
+            Outline { rect, radius, key, shape: Some(g.clone()), place, turned: c.rotation != 0.0 }
         }
         None => {
             let [left, top, right, bottom] = c.insets;
@@ -488,7 +535,7 @@ fn clip_of(clip: &Handle, size: [f32; 2]) -> Outline {
                 (size[0] - left - right).max(0.0) as f64, (size[1] - top - bottom).max(0.0) as f64,
             );
             let key = bits(&c.insets).chain(bits(&size)).collect();
-            Outline { rect, radius: 0.0, key, shape: None }
+            Outline { rect, radius: 0.0, key, shape: None, place: cf::IDENTITY, turned: false }
         }
     }
 }
@@ -496,6 +543,11 @@ fn clip_of(clip: &Handle, size: [f32; 2]) -> Outline {
 impl Outline {
     fn path(&self) -> Path {
         match &self.shape {
+            Some(g) if self.turned => {
+                let (path, plain) = (Path(unsafe { cf::CGPathCreateMutable() }), outline(&g.get()));
+                unsafe { cf::CGPathAddPath(path.0, &self.place, plain.0) };
+                path
+            }
             Some(g) => outline(&g.get()),
             None => {
                 let path = Path(unsafe { cf::CGPathCreateMutable() });

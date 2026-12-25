@@ -106,7 +106,7 @@ pub fn draw(c: &Canvas, draft: &Draft, typing: bool, hint: &str, ready: bool, (x
     }
     let at = (x + w - FIELD / 2.0, y + FIELD / 2.0);
     c.disc(at, FIELD / 2.0, &c.white(if ready { 0.95 } else { 0.1 })?);
-    tinted(c, &icons::SEND, at, 19.0, if ready { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) }, if ready { 1.0 } else { 0.4 })
+    tinted(c, &icons::SEND, at, 19.0, if ready { crate::theme::inverse() } else { crate::theme::ink() }, if ready { 1.0 } else { 0.4 })
 }
 
 /// True when `px` is on the button rather than the text.
