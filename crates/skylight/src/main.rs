@@ -37,6 +37,7 @@ mod settings;
 mod shape;
 mod snow;
 mod ribbon;
+mod pets;
 mod tree;
 mod sources;
 mod theme;

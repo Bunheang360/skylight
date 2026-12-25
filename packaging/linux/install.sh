@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs for the current user on Linux. No root needed.
 # Uses the programs beside this script, or else the ones just built.
-# When it opens, the island connects to your AI tools by adding entries to
-# their settings files. Its settings can undo that.
+# The island asks before connecting to a new AI tool. If you agree, it saves
+# a copy of the tool's settings file before adding entries to it.
 # Opens at sign-in, unless that was turned off in the island or with --no-startup.
 # On GNOME it also adds a small extension, which tells the island where windows
 # are and what is behind it. --no-extension leaves that out.
@@ -85,7 +85,7 @@ if [ $launch = yes ]; then
     systemd-run --user --quiet --collect --slice=app.slice -p KillMode=process "$to/skylight" 2>/dev/null ||
         nohup "$to/skylight" >/dev/null 2>&1 &
 fi
-echo "It connects to your AI tools through their settings files. Turn that off under AI tools."
+echo "Skylight asks before connecting to new AI tools. You can change your choice under AI tools."
 echo "Installed to $to. The sky command is in ~/.local/bin."
 [ $startup = no ] || echo "It opens when you sign in. Turn that off in its settings, under General."
 [ $again = no ] || echo "Sign out and in once. Until then it cannot see all windows, and glass is not blurred."
