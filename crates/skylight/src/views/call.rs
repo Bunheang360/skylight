@@ -4,6 +4,7 @@ use super::parts::{tinted, Slider};
 use super::menu::Pick;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::guide::Stage;
+use crate::i18n::tr;
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -158,7 +159,7 @@ impl Call {
                 }
                 let (x, w) = (PAD + ICON + 14.0, self.wide_card - PAD * 2.0 - ICON - 14.0 - 80.0);
                 c.text.draw(c.dc, &self.data.name, style(16.0, 620.0, Align::Left), (x, TOP, w, 24.0), &c.white(1.0)?)?;
-                let what = if muted { "Microphone off" } else { "Microphone on" };
+                let what = if muted { tr("Microphone off") } else { tr("Microphone on") };
                 c.text.draw(c.dc, what, style(14.0, 500.0, Align::Left), (x, TOP + 22.0, w, 20.0), &c.color(tint, 1.0)?)?;
                 let area = (self.wide_card - PAD - 90.0, TOP, 90.0, ICON);
                 c.text.draw(c.dc, &time, style(20.0, 600.0, Align::Right), area, &c.white(1.0)?)?;
@@ -167,7 +168,7 @@ impl Call {
                     let ink = if muted { RED } else { crate::theme::ink() };
                     let y = MUTE.1 + MUTE.3 / 2.0;
                     tinted(c, glyph, (MUTE.0 + 38.0, y), 20.0, ink, 1.0)?;
-                    let word = "Mute";
+                    let word = tr("Mute");
                     let area = (MUTE.0 + 54.0, MUTE.1, MUTE.2 - 60.0, MUTE.3);
                     c.text.draw(c.dc, word, style(15.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)?;
                 }

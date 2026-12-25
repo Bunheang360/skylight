@@ -8,7 +8,7 @@ use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
 use crate::sources::voice::Trouble;
-use crate::sources::{self, ai, behind, lyrics, media, memory, notices, power, Event};
+use crate::sources::{self, ai, behind, lyrics, media, memory, notices, plugins, power, Event};
 use crate::render::icons;
 use crate::ui::{Layer, Ui};
 use crate::views::parts::icon;
@@ -19,6 +19,7 @@ use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
+use crate::views::plugin::Plugins;
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::todo::Todo;
@@ -127,6 +128,8 @@ enum Timer {
     Clock,
     /// A task of the to-do is being crossed out.
     Cross,
+    /// The power mode changed, and an app may tell of that too.
+    Mode,
 }
 
 pub struct App {
@@ -191,6 +194,8 @@ pub struct App {
     /// Shortcuts another app already has.
     taken: Vec<String>,
     power: power::Power,
+    /// A new power mode that was not told yet.
+    held: Option<power::Change>,
     /// Memory is low, until it is well below that again.
     tight: bool,
     beat: u32,
@@ -248,6 +253,7 @@ struct Views {
     todo: Option<Todo>,
     status: Option<StatusView>,
     memory: Option<Memory>,
+    plugins: Option<Plugins>,
     menu: Option<Menu>,
 }
 
@@ -266,6 +272,7 @@ impl Views {
             Kind::Todo => self.todo.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
@@ -362,7 +369,9 @@ pub fn run() -> Result<()> {
         a.start(Timer::Trim, Duration::from_secs(8));
     });
     ai::start();
+    plugins::sync();
     let done = os::listen();
+    plugins::stop();
     // Stop and join the config watcher before destroying windows or host state.
     with(|a| a.config_watch = None);
     APP.set(None);
@@ -423,6 +432,7 @@ fn cover(old: Area, new: Area) -> Area {
 impl App {
     fn new() -> Result<Self> {
         let mut config = Config::load();
+        crate::i18n::set(config.lang);
         let custom_store = crate::custom::CustomStore::load();
         let custom_trouble = custom_store.trouble.clone();
         if let Some(id) = config.active_custom.clone() {
@@ -499,6 +509,7 @@ impl App {
             edge: Edge::default(),
             usual: 0.0,
             power: power::Power::default(),
+            held: None,
             tight: false,
             beat: 0,
             settings: None,
@@ -841,7 +852,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -1093,9 +1104,23 @@ impl App {
                 Event::PowerMode(mode) => {
                     let change = self.power.mode(mode, Instant::now());
                     if let Some(change) = change.filter(|_| self.config.power) {
-                        self.status(Status::Power(change))?;
+                        // The app of a plugin may have done it, and says so in a moment.
+                        if self.views.plugins.is_some() {
+                            self.held = Some(change);
+                            self.start(Timer::Mode, Duration::from_millis(300));
+                        } else {
+                            self.status(Status::Power(change))?;
+                        }
                     }
                 }
+                Event::Alert(alert) => {
+                    if matches!(alert.about.as_str(), "mode" | "power") {
+                        self.held = None;
+                        self.power.told(Instant::now());
+                    }
+                    self.status(Status::App(alert))?;
+                }
+                Event::Plugin(news) => self.plugin(news)?,
                 Event::Memory(apps) => {
                     if let Some(view) = &mut self.views.memory {
                         view.list(&self.ui, apps)?;
@@ -1343,6 +1368,45 @@ impl App {
         self.start(Timer::Second, Duration::from_secs(1));
         self.shown = None;
         if news { self.alert(Kind::Run) } else { self.refresh() }
+    }
+
+    fn plugin(&mut self, news: plugins::News) -> Result<()> {
+        // Switched off while this was on its way.
+        if !plugins::fresh(&news) {
+            return Ok(());
+        }
+        let card = match news.what {
+            plugins::What::Card(card) => Some(Some(*card)),
+            plugins::What::Nothing => Some(None),
+            plugins::What::Failed => None,
+        };
+        if let Some(card) = card {
+            if self.views.plugins.is_none() && card.is_some() {
+                self.views.plugins = Some(Plugins::new(&self.ui, &self.main, &self.bubble)?);
+            }
+            if let Some(view) = &mut self.views.plugins {
+                if view.put(&self.ui, &news.id, card)? {
+                    self.plugins_changed()?;
+                }
+            }
+        }
+        // It says there what went wrong.
+        self.fill_settings(Some(Page::Plugins), None)
+    }
+
+    /// Goes by which plugins are there and switched on now.
+    fn sync_plugins(&mut self) -> Result<()> {
+        plugins::sync();
+        let Some(view) = &mut self.views.plugins else { return Ok(()) };
+        if view.keep(&self.ui, plugins::runs)? { self.plugins_changed() } else { Ok(()) }
+    }
+
+    fn plugins_changed(&mut self) -> Result<()> {
+        let (any, live) = self.views.plugins.as_ref().map_or((false, false), Plugins::state);
+        self.state.set_ready(Kind::Plugin, any);
+        self.state.set_live(Kind::Plugin, live);
+        self.shown = None;
+        self.refresh()
     }
 
     /// Once a second while a build or the focus timer runs.
@@ -2028,6 +2092,11 @@ impl App {
         } else if id == Timer::Talk as usize {
             self.stop(Timer::Talk);
             self.quieten()?;
+        } else if id == Timer::Mode as usize {
+            self.stop(Timer::Mode);
+            if let Some(change) = self.held.take() {
+                self.status(Status::Power(change))?;
+            }
         } else if id == Timer::Asks as usize {
             self.asked()?;
         } else if id == Timer::Desks as usize {

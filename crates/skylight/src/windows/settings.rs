@@ -1,7 +1,8 @@
 //! The settings window on Windows, with a dark title bar.
 
+use crate::i18n::tr;
 use crate::ui::Ui;
-use windows::core::{w, Interface, Result, BOOL};
+use windows::core::{w, HSTRING, Interface, Result, BOOL};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -37,8 +38,9 @@ impl Frame {
             AdjustWindowRectEx(&mut r, kind, false, WS_EX_NOREDIRECTIONBITMAP)?;
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let title = HSTRING::from(tr("Skylight settings"));
             let window = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP, w!("SkylightSettings"), w!("Skylight settings"), kind,
+                WS_EX_NOREDIRECTIONBITMAP, w!("SkylightSettings"), &title, kind,
                 // Lower than the middle, so the island stays in view.
                 (sw - w) / 2, ((sh - h) * 2 / 3).max(0), w, h, None, None, Some(instance), None,
             )?;
@@ -58,6 +60,13 @@ impl Frame {
         unsafe {
             let _ = ShowWindow(self.window, SW_RESTORE);
             let _ = SetForegroundWindow(self.window);
+        }
+    }
+
+    /// Changes the title bar after a language switch.
+    pub fn set_title(&self, title: &str) {
+        unsafe {
+            let _ = SetWindowTextW(self.window, &HSTRING::from(title));
         }
     }
 

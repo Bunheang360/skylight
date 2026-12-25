@@ -253,6 +253,15 @@ fn hear(text: Vec<u8>, line: Line, saved: &mut Vec<u8>) {
         }
         return;
     }
+    if v["kind"] == "alert" {
+        // Only for a plugin the user switched on. Without an answer the app
+        // shows it by itself.
+        if let Some(alert) = super::alert::parse(&v).filter(|a| super::plugins::runs(&a.from)) {
+            line.say("shown".into());
+            post(Event::Alert(alert));
+        }
+        return;
+    }
     let Some(update) = message(&v, now()) else { return };
     if matches!(update, Update::Limits(_)) && text != *saved {
         let _ = fs::write(store(), &text);
@@ -307,7 +316,7 @@ fn want(v: &Value) -> Option<Want> {
 }
 
 /// Shows characters that could hide or reorder text as a plain mark.
-fn visible(text: &str) -> String {
+pub(super) fn visible(text: &str) -> String {
     let hides = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
             || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')

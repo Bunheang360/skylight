@@ -1,6 +1,7 @@
 //! Where activities get their data. Workers post events to the UI thread.
 
 pub mod ai;
+pub mod alert;
 pub mod apps;
 #[cfg_attr(windows, path = "../windows/sources/behind.rs")]
 #[cfg_attr(target_os = "macos", path = "../mac/sources/behind.rs")]
@@ -18,6 +19,7 @@ pub mod memory;
 pub mod mixer;
 pub mod notices;
 pub mod picture;
+pub mod plugins;
 pub mod power;
 pub mod run;
 pub mod voice;
@@ -86,6 +88,10 @@ pub enum Event {
     /// The screen behind the island changed.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),
+    /// A plugin ran.
+    Plugin(plugins::News),
+    /// The app of a plugin tells something at once.
+    Alert(alert::Alert),
     /// What Windows sends to a window arrives this way.
     #[cfg(target_os = "linux")]
     Desktop(Desktop),

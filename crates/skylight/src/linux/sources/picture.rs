@@ -1,5 +1,6 @@
 //! Pictures through the `image` crate, and the file dialog of the desktop.
 
+use crate::i18n::tr;
 use super::Pixels;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::io::Cursor;
@@ -12,10 +13,15 @@ pub(super) fn ready(_: bool) {}
 
 pub(super) fn ask() -> Result<PathBuf> {
     const KINDS: &str = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico";
+    let pick_title = tr("Choose a picture");
+    let pictures = tr("Pictures");
     let mut zenity = Command::new("zenity");
-    zenity.args(["--file-selection", "--title=Choose a picture", &format!("--file-filter=Pictures | {KINDS}")]);
+    let z_title = format!("--title={pick_title}");
+    let z_filter = format!("--file-filter={pictures} | {KINDS}");
+    zenity.args(["--file-selection", &z_title, &z_filter]);
     let mut other = Command::new("kdialog");
-    other.args(["--title", "Choose a picture", "--getopenfilename", ".", &format!("{KINDS}|Pictures")]);
+    let k_filter = format!("{KINDS}|{pictures}");
+    other.args(["--title", pick_title, "--getopenfilename", ".", &k_filter]);
     // Whichever of them the desktop comes with.
     let (first, then) = if crate::kde::session() { (&mut other, &mut zenity) } else { (&mut zenity, &mut other) };
     let done = first.output().or_else(|_| then.output())?;

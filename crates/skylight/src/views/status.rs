@@ -1,16 +1,20 @@
-//! Charger, battery, power mode and Bluetooth devices, each with a short
-//! animation. The compositor runs all of them.
+//! Charger, battery, power mode, Bluetooth devices and what the apps of
+//! plugins tell, each with a short animation. The compositor runs all of them.
 
 use super::parts::{color, tinted};
 use super::touch::pop;
 use super::{left, Activity, Form, Pointer, PILL};
+use crate::i18n::{fill, tr, tr_ctx};
 use crate::launch::Place;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::bluetooth::{Device, Kind};
-use crate::sources::power::Change;
+use crate::sources::alert::Alert;
+use crate::sources::plugins;
+use crate::sources::power::{Change, TOGETHER};
 use crate::ui::{ms, Layer, Ui};
+use std::time::Instant;
 use windows::core::{Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Vector2;
 use windows::UI::Composition::*;
@@ -26,6 +30,12 @@ const WIDE: f32 = 360.0;
 const TALL: f32 = 78.0;
 /// The charger only stretches the pill, like on a phone.
 const SLIM: (f32, f32) = (300.0, PILL + 4.0);
+/// With a second thing on it.
+const SLIM_MORE: f32 = 360.0;
+/// An alert of an app with more letters than this gets a card.
+const SHORT: usize = 34;
+/// The bar that shows a level other than the battery's.
+const BAR: (f32, f32) = (76.0, 5.0);
 const PAD: f32 = 20.0;
 const SIGN: f32 = 44.0;
 /// Inside of the drawn battery.
@@ -35,6 +45,8 @@ const CELL: (f32, f32) = (21.0, 9.0);
 pub enum Status {
     Power(Change),
     Device(Device),
+    /// Told by the app of a plugin.
+    App(Alert),
 }
 
 /// How a message looks.
@@ -44,43 +56,56 @@ struct Look {
     icon: &'static Icon,
     tint: Rgb,
     level: Option<u8>,
+    bar: Option<u8>,
     slim: bool,
 }
 
 impl Status {
+    fn charger(&self) -> bool {
+        matches!(self, Self::Power(Change::Plugged(_) | Change::Unplugged(_)))
+    }
+
+    /// What an app did because of the charger.
+    fn follows(&self) -> Option<&str> {
+        match self {
+            Self::App(a) if a.about == "power" => Some(&a.text),
+            _ => None,
+        }
+    }
+
     fn look(&self) -> Look {
         let look = |title: &str, note: &str, icon, tint| {
-            Look { title: title.into(), note: note.into(), icon, tint, level: None, slim: false }
+            Look { title: title.into(), note: note.into(), icon, tint, level: None, bar: None, slim: false }
         };
         match self {
             Self::Power(Change::Plugged(level)) => {
                 let full = *level >= 100;
-                Look { level: Some(*level), slim: true, ..look(if full { "Charged" } else { "Charging" }, "", &icons::BOLT, GREEN) }
+                Look { level: Some(*level), slim: true, ..look(if full { tr("Charged") } else { tr("Charging") }, "", &icons::BOLT, GREEN) }
             }
             Self::Power(Change::Unplugged(level)) => {
-                Look { level: Some(*level), slim: true, ..look("On battery", "", &icons::BOLT, GREY) }
+                Look { level: Some(*level), slim: true, ..look(tr("On battery"), "", &icons::BOLT, GREY) }
             }
             Self::Power(Change::Low(level)) => {
-                Look { level: Some(*level), ..look("Low battery", &format!("{level}% left. Plug in soon"), &icons::BOLT, RED) }
+                Look { level: Some(*level), ..look(tr("Low battery"), &fill(tr("{level}% left. Plug in soon"), &[("level", &level)]), &icons::BOLT, RED) }
             }
             Self::Power(Change::Saver(true)) => {
                 let saving = if cfg!(windows) {
-                    "On. Windows is saving battery"
+                    tr("On. Windows is saving battery")
                 } else if cfg!(target_os = "macos") {
-                    "On. Your Mac is saving battery"
+                    tr("On. Your Mac is saving battery")
                 } else {
-                    "On. Saving battery"
+                    tr("On. Saving battery")
                 };
-                look("Energy saver", saving, &icons::LEAF, YELLOW)
+                look(tr("Energy saver"), saving, &icons::LEAF, YELLOW)
             },
-            Self::Power(Change::Saver(false)) => look("Energy saver", "Off", &icons::LEAF, GREY),
+            Self::Power(Change::Saver(false)) => look(tr("Energy saver"), tr_ctx("Off", "saver"), &icons::LEAF, GREY),
             Self::Power(Change::Mode(name)) => {
                 let tint = match *name {
                     "Best efficiency" => GREEN,
                     "Best performance" => RED,
                     _ => BLUE,
                 };
-                look("Power mode", name, &icons::GAUGE, tint)
+                look(tr("Power mode"), tr(name), &icons::GAUGE, tint)
             }
             Self::Device(d) => {
                 let icon = match d.kind {
@@ -94,8 +119,13 @@ impl Status {
                     Kind::Watch => &icons::WATCH,
                     Kind::Other => &icons::BLUETOOTH,
                 };
-                let (note, tint) = if d.on { ("Connected", BLUE) } else { ("Disconnected", GREY) };
+                let (note, tint) = if d.on { (tr("Connected"), BLUE) } else { (tr("Disconnected"), GREY) };
                 Look { level: d.battery.filter(|_| d.on), ..look(&d.name, note, icon, tint) }
+            }
+            Self::App(a) => {
+                let slim = a.title.chars().count() + a.text.chars().count() <= SHORT;
+                let tint = a.tint.map_or(crate::theme::ink(), super::plugin::light);
+                Look { bar: a.level.filter(|_| slim), slim, ..look(&a.title, &a.text, super::plugin::glyph(&a.icon), tint) }
             }
         }
     }
@@ -103,6 +133,9 @@ impl Status {
 
 pub struct StatusView {
     data: Status,
+    /// What an app did because of the charger, on the same alert.
+    more: String,
+    since: Instant,
     card: Layer,
     /// The icon, and the ring that closes around it.
     sign: Layer,
@@ -149,6 +182,8 @@ impl StatusView {
 
         let me = Self {
             data,
+            more: String::new(),
+            since: Instant::now(),
             card: ui.layer((WIDE, TALL), |_| Ok(()))?,
             sign: ui.layer((SIGN, SIGN), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
@@ -167,6 +202,36 @@ impl StatusView {
     /// Shows something new. True when it needs an alert of its own, false when
     /// it only adds to what is already open.
     pub fn replace(&mut self, ui: &Ui, data: Status) -> Result<bool> {
+        let soon = self.since.elapsed() < TOGETHER;
+        self.since = Instant::now();
+        // The charger and what an app did about it are one alert, whichever came first.
+        if soon && self.data.charger() {
+            if let Some(more) = data.follows() {
+                self.more = more.into();
+                self.draw(ui)?;
+                self.place(ui)?;
+                return Ok(true);
+            }
+        }
+        if let Some(more) = self.data.follows().filter(|_| soon && data.charger()) {
+            self.more = more.into();
+            self.data = data;
+            self.draw(ui)?;
+            if self.open {
+                self.place(ui)?;
+                self.charge_up(ui, 0)?;
+            }
+            return Ok(true);
+        }
+        self.more.clear();
+        if let (Status::App(a), Status::App(b)) = (&self.data, &data) {
+            // A key held down moves the bar, and does not start over.
+            if self.open && (&a.from, &a.about) == (&b.from, &b.about) && self.data.look().slim == data.look().slim {
+                self.data = data;
+                self.draw(ui)?;
+                return Ok(true);
+            }
+        }
         let late = match (&self.data, &data) {
             (Status::Device(a), Status::Device(b)) => a.name == b.name && a.on == b.on && b.battery.is_some(),
             _ => false,
@@ -184,6 +249,11 @@ impl StatusView {
             self.open = false;
         }
         Ok(!late)
+    }
+
+    /// Redraws the card in place after the language changes.
+    pub fn refresh_text(&self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
     }
 
     fn draw(&self, ui: &Ui) -> Result<()> {
@@ -208,12 +278,33 @@ impl StatusView {
             if look.slim {
                 tinted(c, look.icon, (PAD + 6.0, middle), 19.0, look.tint, ink)?;
                 let area = (PAD + 22.0, middle - 12.0, room - PAD - 22.0, 24.0);
-                return c.text.draw(c.dc, &look.title, style(15.0, 620.0, Align::Left), area, &c.white(ink)?);
+                let name = style(15.0, 620.0, Align::Left);
+                c.text.draw(c.dc, &look.title, name, area, &c.white(ink)?)?;
+                let note = if self.more.is_empty() { &look.note } else { &self.more };
+                if let Some(bar) = look.bar {
+                    let (x, y) = (right - BAR.0, middle - BAR.1 / 2.0);
+                    c.pill((x, y, BAR.0, BAR.1), &c.white(0.2)?);
+                    c.pill((x, y, (BAR.0 * bar as f32 / 100.0).max(BAR.1), BAR.1), &c.white(1.0)?);
+                    room = x - 10.0;
+                }
+                let x = area.0 + c.text.width(&look.title, name)? + 10.0;
+                if note.is_empty() || x >= room {
+                    return Ok(());
+                }
+                return c.text.draw(c.dc, note, style(14.0, 500.0, Align::Left), (x, middle - 12.0, room - x, 24.0), &c.white(0.55)?);
             }
             let x = PAD + SIGN + 14.0;
-            c.text.draw(c.dc, &look.title, style(16.0, 640.0, Align::Left), (x, middle - 21.0, room - x, 23.0), &c.white(1.0)?)?;
-            let under = c.color(if look.tint == GREY { crate::theme::ink() } else { look.tint }, if look.tint == GREY { 0.55 } else { 1.0 })?;
-            c.text.draw(c.dc, &look.note, style(13.5, 520.0, Align::Left), (x, middle + 1.0, room - x, 20.0), &under)
+            let plain = look.tint == GREY || look.tint == crate::theme::ink();
+            let under = c.color(if plain { crate::theme::ink() } else { look.tint }, if plain { 0.55 } else { 1.0 })?;
+            let small = style(13.5, 520.0, Align::Left);
+            // Only an app says more than fits on one line.
+            let long = c.text.width(&look.note, small)? > room - x;
+            let up = if long { 9.0 } else { 0.0 };
+            c.text.draw(c.dc, &look.title, style(16.0, 640.0, Align::Left), (x, middle - 21.0 - up, room - x, 23.0), &c.white(1.0)?)?;
+            if long {
+                return c.text.wrap(c.dc, &look.note, small, (x, middle - 6.0, room - x, 38.0), &under);
+            }
+            c.text.draw(c.dc, &look.note, small, (x, middle + 1.0, room - x, 20.0), &under)
         })?;
         self.sign.redraw(ui, |c| {
             if look.slim {
@@ -306,7 +397,11 @@ fn soft(ui: &Ui) -> Result<CubicBezierEasingFunction> {
 
 impl Activity for StatusView {
     fn size(&self, _: Form) -> (f32, f32) {
-        if self.data.look().slim { SLIM } else { (WIDE, TALL) }
+        match self.data.look().slim {
+            true if self.more.is_empty() => SLIM,
+            true => (SLIM_MORE, SLIM.1),
+            false => (WIDE, TALL),
+        }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
@@ -334,9 +429,15 @@ impl Activity for StatusView {
 
     /// Goes to the page of the system settings this is about.
     fn open(&self) {
-        crate::launch::settings(match self.data {
+        crate::launch::settings(match &self.data {
             Status::Power(_) => Place::Power,
             Status::Device(_) => Place::Bluetooth,
+            Status::App(a) => {
+                if let Some(action) = &a.action {
+                    plugins::click(&a.from, action);
+                }
+                return;
+            }
         });
     }
 }

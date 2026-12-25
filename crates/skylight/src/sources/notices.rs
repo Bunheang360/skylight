@@ -2,6 +2,7 @@
 //! events to packaged apps, so this looks every couple of seconds, and only
 //! while at least one app is picked.
 
+use crate::i18n::{fill, tr};
 use super::media::Art;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -38,9 +39,9 @@ pub fn chat(app: &str) -> bool {
 fn message(lines: &[String]) -> Option<(String, String)> {
     let (title, rest) = lines.split_first()?;
     let body = match rest {
-        [who, _] => format!("{} sent a message", who.trim_end_matches(':')),
+        [who, _] => fill(tr("{} sent a message"), &[("", &who.trim_end_matches(':'))]),
         // With one line it is not certain that it is a name.
-        _ => "Sent a message".into(),
+        _ => tr("Sent a message").into(),
     };
     Some((title.clone(), body))
 }

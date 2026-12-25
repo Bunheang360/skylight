@@ -3,6 +3,7 @@
 use crate::render::icons::{self, Icon};
 use crate::sources::levels::BANDS;
 use crate::sources::media::Art;
+use crate::sources::plugins::Logo;
 use crate::ui::{ms, Canvas, Ui};
 use windows::core::Result;
 use windows::Foundation::Numerics::{Vector2, Vector3};
@@ -12,6 +13,13 @@ use windows::UI::Composition::*;
 pub fn color((r, g, b): (f32, f32, f32), a: f32) -> Color {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
     Color { A: byte(a), R: byte(r), G: byte(g), B: byte(b) }
+}
+
+/// The logo of a plugin on a dark tile, as many are white and see-through.
+pub fn logo(ui: &Ui, c: &Canvas, logo: &Logo, at: (f32, f32), size: f32) -> Result<()> {
+    let round = size * 0.23;
+    c.card((at.0 - size / 2.0, at.1 - size / 2.0, size, size), round, &c.color((0.12, 0.12, 0.14), 1.0)?);
+    ui.gpu.rounded(c.dc, &logo.0, logo.1, at, size, round)
 }
 
 pub fn icon(c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {

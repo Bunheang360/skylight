@@ -42,7 +42,7 @@ Quit Skylight, then install the newer version the same way and let it replace th
 
 ## Open at login
 
-It does, unless you turn off **Start at login** in the settings, under **General**.
+It does not at first. Turn on **Start at login** in the settings, under **General**.
 
 ## Remove
 

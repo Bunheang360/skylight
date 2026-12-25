@@ -1,5 +1,6 @@
 //! Adds this app's hooks to the AI tools' settings, and removes them.
 
+use crate::i18n::tr;
 use crate::sources::ai::{home, AGENT, HOOKED, LOGGED, TOOLS};
 use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
@@ -272,7 +273,7 @@ fn place() -> io::Result<String> {
 }
 
 fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, commands: bool) -> io::Result<()> {
-    let odd = || io::Error::other("unexpected settings layout");
+    let odd = || io::Error::other(tr("unexpected settings layout"));
     // For tools that take one line instead of a program and its arguments.
     let line = |mode: &str| if exe.contains(' ') { format!("\"{exe}\" {mode}") } else { format!("{exe} {mode}") };
     let run = |mode: &str, time: u32| json!({ "type": "command", "command": line(&format!("{mode} {tool}")), "timeout": time });

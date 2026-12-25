@@ -31,6 +31,7 @@ pub enum Page {
     Island,
     Focus,
     Todo,
+    Plugins,
     Bar,
     Keys,
     Music,
@@ -83,6 +84,7 @@ pub enum Which {
     Swipe,
     Memory,
     Font,
+    Language,
     NotchLayout,
     SplitLength,
 }
@@ -194,6 +196,11 @@ pub enum Pick {
     Popups,
     /// Notifications of this app.
     App(String),
+    /// Switches a plugin on or off: its id, and the command the row shows.
+    Plugin(String, Vec<String>),
+    PluginFolder,
+    /// The website a plugin names.
+    PluginSite(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]

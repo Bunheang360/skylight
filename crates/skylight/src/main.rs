@@ -22,6 +22,7 @@ mod config;
 mod connect;
 mod custom;
 mod guide;
+mod i18n;
 mod island;
 #[cfg_attr(windows, path = "windows/keys.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/keys.rs")]

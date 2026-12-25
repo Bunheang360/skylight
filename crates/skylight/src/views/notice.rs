@@ -2,6 +2,7 @@
 
 use super::parts::tinted;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::{fill, tr};
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -49,6 +50,11 @@ impl Notice {
         self.draw(ui)
     }
 
+    /// Redraws the card in place after the language changes.
+    pub fn refresh_text(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn draw(&mut self, ui: &Ui) -> Result<()> {
         let d = &self.data;
         let width = self.wide_card;
@@ -69,7 +75,7 @@ impl Notice {
             c.text.draw(c.dc, &d.title, title, (TEXT_X, top, text_w - more, 22.0), &c.white(1.0)?)?;
             if count > 1 {
                 let area = (width - PAD - more, top, more, 22.0);
-                c.text.draw(c.dc, &format!("{count} new"), style(13.0, 560.0, Align::Right), area, &c.white(0.5)?)?;
+                c.text.draw(c.dc, &fill(tr("{count} new"), &[("count", &count)]), style(13.0, 560.0, Align::Right), area, &c.white(0.5)?)?;
             }
             let area = (TEXT_X, top + 22.0, text_w, lines as f32 * LINE);
             if lines > 0 { c.text.wrap(c.dc, &d.body, body, area, &c.white(0.65)?) } else { Ok(()) }

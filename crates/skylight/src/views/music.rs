@@ -4,6 +4,7 @@ use super::lyrics::Sheet;
 use super::touch::{pop, slide, Ripple, Skip, Toggle};
 use super::parts::{icon, tinted, Bars, Cover, Slider, BARS};
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::tr;
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -707,6 +708,11 @@ impl Music {
         })
     }
 
+    /// Redraws the strip that carries "App volume" after the language changes.
+    pub fn refresh_text(&self, ui: &Ui) -> Result<()> {
+        self.draw_strip(ui)
+    }
+
     fn draw_strip(&self, ui: &Ui) -> Result<()> {
         self.strip.redraw(ui, |c| {
             let y = STRIP_H / 2.0;
@@ -723,7 +729,7 @@ impl Music {
             if self.mixes() {
                 icon(c, &icons::MIXER, (output_x(w), y), 24.0, 0.85)?;
                 let area = (output_x(w) - 20.0 - MIX_W, y - 10.0, MIX_W, 20.0);
-                c.text.draw(c.dc, "App volume", style(12.5, 550.0, Align::Right), area, &c.white(0.55)?)?;
+                c.text.draw(c.dc, tr("App volume"), style(12.5, 550.0, Align::Right), area, &c.white(0.55)?)?;
                 end = area.0 - 8.0;
             }
             // Which app the song comes from, by name.

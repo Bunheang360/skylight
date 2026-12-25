@@ -3,6 +3,7 @@
 use super::parts::icon;
 use super::touch::Ripple;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::tr;
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -176,7 +177,7 @@ impl Focus {
                 c.text.draw(c.dc, &time, style(14.0, 600.0, Align::Right), area, &c.color(tint, 1.0)?)
             }),
             Form::Expanded => self.card.redraw(ui, |c| {
-                let name = if self.clock.resting { "Break" } else { "Focus" };
+                let name = if self.clock.resting { tr("Break") } else { tr("Focus") };
                 c.text.draw(c.dc, name, style(14.0, 600.0, Align::Left), (PAD, 16.0, 150.0, 20.0), &c.color(tint, 1.0)?)?;
                 c.text.draw(c.dc, &time, style(34.0, 600.0, Align::Left), (PAD, 34.0, 160.0, 42.0), &c.white(1.0)?)?;
                 let y = TALL / 2.0;
