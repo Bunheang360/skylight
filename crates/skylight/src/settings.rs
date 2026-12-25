@@ -6,6 +6,7 @@ use crate::i18n::{fill, tr};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::sources::picture;
+use crate::sources::plugins::Listed;
 use crate::theme::{from_hsv, rgb, to_hsv, Back, Corner, Kit, Theme, LIGHT, PRESETS};
 use crate::angel;
 use crate::ribbon;
@@ -15,7 +16,7 @@ use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
 use crate::views::menu::{End, Page, Pick, Row, Slide, Which};
-use crate::views::parts::{icon, tinted};
+use crate::views::parts::{self, icon, tinted};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use windows::core::Result;
@@ -63,6 +64,9 @@ const DRAWING_Y: f32 = 94.0;
 const MAIN_H: f32 = 42.0;
 const GUIDE: f32 = 500.0;
 const LINK: f32 = 68.0;
+/// The logo of a plugin, and the switch beside it.
+const BADGE: f32 = 38.0;
+const SWITCH: (f32, f32) = (42.0, 25.0);
 /// A click this soon after the page turned by itself was meant for the page
 /// before. Coming back to the window turns it, often with that same click.
 const SETTLE: Duration = Duration::from_millis(350);
@@ -95,6 +99,8 @@ pub enum Item {
     Key { label: &'static str, value: String, which: usize },
     /// Something to connect: its name, how that is going, and the button.
     Link { label: String, note: String, good: Option<bool>, button: Button },
+    /// A plugin: what it says about itself, its command, and its switch.
+    Plugin(Box<Listed>),
     /// One step of the guide. It has the page to itself.
     Guide(Box<Shown>),
 }
@@ -107,6 +113,7 @@ impl Item {
             Self::Row(r) if !r.note.is_empty() => 56.0,
             Self::Choice { note, .. } if !note.is_empty() => 58.0,
             Self::Link { .. } => LINK,
+            Self::Plugin(p) => if p.about.text.is_empty() { 66.0 } else { 85.0 },
             Self::Guide(_) => GUIDE,
             Self::Themes(_) => INSET * 2.0 + (TILE.1 + 10.0) * PRESETS.len().div_ceil(TILES) as f32 - 10.0,
             _ => 46.0,
@@ -151,6 +158,13 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
         Item::Link { button, .. } => {
             let w = wide(&button.text);
             vec![((X + W - INSET - w, y + LINK / 2.0 - 17.0, w, 34.0), button.pick.clone())]
+        }
+        Item::Plugin(p) => {
+            // The command has the whole width below, so that all of it is seen.
+            let right = X + W - INSET - if p.command.is_some() { SWITCH.0 + 10.0 } else { 0.0 };
+            let site = p.about.website.clone().map(|w| ((right - 28.0, y + 10.0, 28.0, 28.0), Pick::PluginSite(w)));
+            let turn = p.command.clone().map(|c| ((X, y, W, item.height()), Pick::Plugin(p.id.clone(), c)));
+            site.into_iter().chain(turn).collect()
         }
         Item::Guide(s) => {
             let back = s.step.before().map_or(Pick::Unguide, Pick::Guide);
@@ -351,7 +365,7 @@ impl Settings {
         let (i, from) = self.placed().find(|(_, _, r)| r.contains(&y)).map(|(i, _, r)| (i, r.start))?;
         match &self.items[i] {
             Item::Row(row) => row.pick.clone(),
-            item @ (Item::Link { .. } | Item::Guide(_)) => {
+            item @ (Item::Link { .. } | Item::Plugin(_) | Item::Guide(_)) => {
                 buttons(item, from).into_iter().find(|b| inside(b.0, (x, y))).map(|b| b.1)
             }
             Item::Slide { .. } if x >= X + W - INSET - SLIDER - 12.0 => {
@@ -511,11 +525,7 @@ impl Settings {
                 self.label(c, &row.label, &row.note, y, h, room, ink, if row.pick.is_some() { 1.0 } else { 0.5 })?;
                 match row.end {
                     End::Switch(on) => {
-                        let (sw, sh) = (42.0, 25.0);
-                        let x = right - sw;
-                        c.pill((x, middle - sh / 2.0, sw, sh), &if on { c.color(GREEN, 1.0)? } else { c.white(0.2)? });
-                        c.disc((if on { x + sw - sh / 2.0 } else { x + sh / 2.0 }, middle), sh / 2.0 - 2.0, &c.white(1.0)?);
-                        Ok(())
+                        draw_switch(c, on, right, middle)
                     }
                     End::More => icon(c, &icons::MORE, (right - 5.0, middle), 17.0, 0.45),
                     End::Word(word) => {
@@ -592,6 +602,7 @@ impl Settings {
                 c.text.draw(c.dc, note, style(13.0, 480.0, Align::Left), (x, middle, w, 20.0), &c.white(0.65)?)?;
                 self.draw_button(c, button, area, 13.5)
             }
+            Item::Plugin(p) => self.draw_plugin(ui, c, p, buttons(item, y), y),
             Item::Guide(shown) => self.draw_guide(c, shown, y),
             Item::Key { label, value, which } => {
                 let waits = self.listening == Some(*which);
@@ -610,6 +621,45 @@ impl Settings {
                 c.text.draw(c.dc, text, style(13.5, 580.0, Align::Center), area, &c.white(1.0)?)
             }
         }
+    }
+
+    fn draw_plugin(&self, ui: &Ui, c: &Canvas, p: &Listed, buttons: Vec<(Area, Pick)>, y: f32) -> Result<()> {
+        let alpha = if p.command.is_some() { 1.0 } else { 0.5 };
+        let at = (X + INSET + BADGE / 2.0, y + 14.0 + BADGE / 2.0);
+        if let Some(logo) = &p.logo {
+            parts::logo(ui, c, logo, at, BADGE)?;
+        } else {
+            c.card((at.0 - BADGE / 2.0, at.1 - BADGE / 2.0, BADGE, BADGE), 9.0, &c.white(0.1)?);
+            icon(c, &icons::BOLT, at, 22.0, 0.7)?;
+        }
+        let (x, right) = (X + INSET + BADGE + 12.0, X + W - INSET);
+        let mut room = right - x;
+        let site = buttons.iter().find(|b| matches!(b.1, Pick::PluginSite(_))).map(|b| b.0);
+        if p.command.is_some() {
+            draw_switch(c, p.on, right, y + 24.0)?;
+            room -= SWITCH.0 + 10.0;
+        }
+        if let Some(area) = site {
+            let over = self.at.is_some_and(|at| inside(area, at));
+            icon(c, &icons::GO, (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 20.0, if over { 1.0 } else { 0.5 })?;
+            room -= area.2 + 6.0;
+        }
+        let name = style(14.5, 560.0, Align::Left);
+        c.text.draw(c.dc, &p.name, name, (x, y + 11.0, room, 22.0), &c.white(alpha)?)?;
+        let by = if p.about.author.is_empty() { String::new() } else { fill(tr("by {author}"), &[("author", &p.about.author)]) };
+        let from = [by.as_str(), &p.about.version].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let start = c.text.width(&p.name, name)? + 9.0;
+        if start + 40.0 < room {
+            c.text.draw(c.dc, &from, style(12.5, 460.0, Align::Left), (x + start, y + 11.5, room - start, 22.0), &c.white(0.45)?)?;
+        }
+        let mut top = y + 33.0;
+        if !p.about.text.is_empty() {
+            c.text.draw(c.dc, &p.about.text, style(13.0, 480.0, Align::Left), (x, top, room, 19.0), &c.white(0.75 * alpha)?)?;
+            top += 20.0;
+        }
+        // The user agrees to this command, so none of it is cut off.
+        let how = c.text.fit(&p.note, style(12.0, 460.0, Align::Left), right - x)?;
+        c.text.draw(c.dc, &p.note, how, (x, top, right - x, 17.0), &c.white(0.5)?)
     }
 
     fn draw_button(&self, c: &Canvas, button: &Button, area: Area, size: f32) -> Result<()> {
@@ -727,6 +777,14 @@ impl Settings {
     }
 }
 
+/// A switch that ends at `right`.
+fn draw_switch(c: &Canvas, on: bool, right: f32, middle: f32) -> Result<()> {
+    let ((w, h), x) = (SWITCH, right - SWITCH.0);
+    c.pill((x, middle - h / 2.0, w, h), &if on { c.color(GREEN, 1.0)? } else { c.white(0.2)? });
+    c.disc((if on { x + w - h / 2.0 } else { x + h / 2.0 }, middle), h / 2.0 - 2.0, &c.white(1.0)?);
+    Ok(())
+}
+
 /// What is behind the sample of the Christmas theme: hills at night.
 fn winter(c: &Canvas, (x, top): (f32, f32)) -> Result<()> {
     let middle = (x + TILE.0 / 2.0, top + 34.0);
@@ -800,6 +858,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_plugin_that_cannot_run_has_no_switch() {
+        use crate::sources::plugins::About;
+        let item = |command: Option<&str>, website: Option<&str>| Item::Plugin(Box::new(Listed {
+            id: "p".into(), name: "P".into(), on: false, note: String::new(), logo: None, command: command.map(|c| vec![c.into()]),
+            about: About { website: website.map(Into::into), ..Default::default() },
+        }));
+        let site = Pick::PluginSite("https://a".into());
+        let turn = Pick::Plugin("p".into(), vec!["c".into()]);
+        let picks = |item: &Item| buttons(item, 0.0).into_iter().map(|b| b.1).collect::<Vec<_>>();
+        assert!(picks(&item(None, None)) == []);
+        assert!(picks(&item(None, Some("https://a"))) == std::slice::from_ref(&site));
+        // The link comes first, as the switch takes the whole row.
+        assert!(picks(&item(Some("c"), Some("https://a"))) == [site, turn]);
+        let (link, _) = buttons(&item(Some("c"), Some("https://a")), 0.0).remove(0);
+        assert!(link.0 + link.2 <= X + W - INSET - SWITCH.0);
     }
 
     #[test]

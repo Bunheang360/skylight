@@ -1,5 +1,9 @@
 {
   "name": "Pull requests",
+  "description": "Your pull request that changed last, and its checks",
+  "author": "Skylight",
+  "version": "1.0",
+  "website": "https://github.com/COPPSARY/skylight",
   "command": {
     "windows": ["python", "main.py"],
     "macos": ["python3", "main.py"],

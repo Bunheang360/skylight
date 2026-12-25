@@ -9,8 +9,10 @@ Skylight runs the program now and then, reads the card it prints, and draws it i
 - [Is it safe?](#is-it-safe)
 - [Make one](#make-one)
 - [plugin.json](#pluginjson)
+- [Its logo](#its-logo)
 - [The card](#the-card)
 - [Buttons](#buttons)
+- [An app as its own plugin](#an-app-as-its-own-plugin)
 - [Limits](#limits)
 - [Problems](#problems)
 
@@ -64,6 +66,12 @@ Turn it on in the settings, and swipe to it on the open island.
 | `command` | The program and its arguments, as a list. It is not run through a shell | Needed |
 | `name` | What it is called on its card and in the settings | The name of the folder |
 | `interval` | Seconds from one run to the next, from 5 to 86400 | 60 |
+| `description` | What it does, in one short line | |
+| `author` | Who made it | |
+| `version` | Such as `1.0` | |
+| `website` | An address that starts with `https://`. The arrow in the settings opens it | |
+
+The last four are only shown in the settings. Nobody checks that they are true.
 
 The program starts in the folder of the plugin. If it has a `/` in it, such as `./run.sh`, it is looked for
 there, and otherwise where your system looks for programs. On macOS that includes the folders of Homebrew.
@@ -80,6 +88,13 @@ Python is often `python` on Windows and `python3` elsewhere, so `command` can al
 
 On a system that is left out, the plugin cannot be turned on. The command has to fit on its line in the
 settings, about 60 characters. Put more than that in a script.
+
+## Its logo
+
+Put a `logo.png` in the folder of the plugin. It is shown in the settings and on the card. Make it square, such
+as 256 by 256 pixels. Up to 1024 pixels on a side and 1 MB are read. Where it is see-through, a dark tile shows.
+
+If the card has an `icon` as well, that sits on the corner of the logo, to tell how things are.
 
 ## The card
 
@@ -108,6 +123,25 @@ When one is clicked, the program runs at once, with the button's `id` in the env
 see what changed.
 
 These are always set as well: `SKYLIGHT_PLUGIN_ID`, the name of the folder, and `SKYLIGHT_PLUGIN_DIR`, where it is.
+
+## An app as its own plugin
+
+An app that is installed anyway can print its card itself. Its plugin is then a `plugin.json` and a logo, and
+needs no Python:
+
+```json
+{ "name": "Armourless", "command": ["../../../../Local/Armourless/armourless.exe", "card"], "interval": 10 }
+```
+
+[Armourless](https://github.com/nithkidd/Armourless), a control panel for ASUS laptops, does this:
+
+- `armourless card` asks the Armourless that runs, prints the card and ends.
+- With `SKYLIGHT_ACTION` set to `set mode silent`, the same command does that and prints nothing, so Skylight asks for a new card.
+- When Armourless is not running, it prints `{"hidden": true}`, and there is no card.
+- A switch in its own settings writes the `plugin.json`. The user still has to turn the plugin on in Skylight.
+
+The card then changes along with the app, and updates come the way the app gets them. As long as the command
+stays the same, the plugin stays on.
 
 ## Limits
 

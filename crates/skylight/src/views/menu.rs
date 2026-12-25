@@ -168,6 +168,8 @@ pub enum Pick {
     /// Switches a plugin on or off: its id, and the command the row shows.
     Plugin(String, Vec<String>),
     PluginFolder,
+    /// The website a plugin names.
+    PluginSite(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
