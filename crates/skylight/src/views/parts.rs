@@ -4,7 +4,7 @@ use crate::render::icons::{self, Icon};
 use crate::sources::levels::BANDS;
 use crate::sources::media::Art;
 use crate::sources::plugins::Logo;
-use crate::ui::{ms, Canvas, Ui};
+use crate::ui::{ms, Canvas, Kept, Ui};
 use windows::core::Result;
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Color;
@@ -43,17 +43,19 @@ pub struct Slider {
     size: (f32, f32),
     /// How full it was last said to be.
     part: std::cell::Cell<f32>,
+    _ink: [Kept; 2],
 }
 
 impl Slider {
     pub fn new(ui: &Ui, size: (f32, f32)) -> Result<Self> {
-        let sprite = |alpha| -> Result<SpriteVisual> {
+        let sprite = |alpha| -> Result<(SpriteVisual, Kept)> {
             let v = ui.c.CreateSpriteVisual()?;
             v.SetSize(ui.v2(size))?;
-            v.SetBrush(&ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), alpha))?)?;
-            Ok(v)
+            let (brush, ink) = ui.ink_brush(alpha)?;
+            v.SetBrush(&brush)?;
+            Ok((v, ink))
         };
-        let (track, fill) = (sprite(0.22)?, sprite(0.92)?);
+        let ((track, under), (fill, over)) = (sprite(0.22)?, sprite(0.92)?);
         let outline = ui.c.CreateRoundedRectangleGeometry()?;
         outline.SetSize(ui.v2(size))?;
         outline.SetCornerRadius(ui.v2((size.1 / 2.0, size.1 / 2.0)))?;
@@ -63,7 +65,7 @@ impl Slider {
         root.SetClip(&ui.c.CreateGeometricClipWithGeometry(&outline)?)?;
         root.Children()?.InsertAtTop(&track)?;
         root.Children()?.InsertAtTop(&fill)?;
-        Ok(Self { root, track, fill, outline, size, part: Default::default() })
+        Ok(Self { root, track, fill, outline, size, part: Default::default(), _ink: [under, over] })
     }
 
     /// Makes it `long`, as full as it was.

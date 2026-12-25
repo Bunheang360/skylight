@@ -102,6 +102,11 @@ impl Extras {
         self.tasks.is_some_and(|(from, to)| (from..to).contains(&x))
     }
 
+    /// Makes the next `set` draw, though nothing on it changed.
+    pub fn stale(&mut self) {
+        self.parts.clear();
+    }
+
     /// Draws again if something on it changed.
     pub fn set(&mut self, ui: &Ui, parts: Vec<Part>) -> Result<()> {
         if parts == self.parts {

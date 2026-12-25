@@ -3,6 +3,7 @@
 use super::parts::icon;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::guide::Step;
+use crate::pets::Animal;
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -25,18 +26,30 @@ pub enum Page {
     Main,
     /// Themes. In the window also colours, glass and the picture.
     Look,
+    /// Custom theme library and editor in the settings window.
+    Studio,
+    Editor,
     /// Only in the window, like the ones below it.
     Island,
     Focus,
     Todo,
     Plugins,
     Bar,
+    Pet,
     Keys,
     Music,
     Ai,
     Notices,
     Talk,
     General,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomFlag {
+    Snow,
+    Tree,
+    Ribbon,
+    Angel,
 }
 
 /// Settings that are a number.
@@ -59,6 +72,7 @@ pub enum Slide {
     LineHue,
     LineRich,
     Low,
+    Visits,
     Work,
     Rest,
 }
@@ -82,6 +96,32 @@ pub enum Which {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     Theme(usize),
+    /// Applies a user-created custom theme by stable unique ID.
+    CustomTheme(String),
+    /// Opens the Custom Theme Studio library.
+    OpenStudio,
+    NewCustom,
+    EditCustom(String),
+    RenameCustom(String),
+    RenameDraft,
+    /// Puts the clipboard into the name being typed.
+    PasteName,
+    SetCustomName(Option<String>, String),
+    DuplicateCustom(String),
+    AskDeleteCustom(String, String),
+    CancelDeleteCustom,
+    ConfirmDeleteCustom(String),
+    SaveCustom,
+    /// Back to what the editor was opened with.
+    ResetCustom,
+    ExportCustom,
+    ImportCustom,
+    ChooseCustomImage,
+    RemoveCustomImage,
+    CustomBack(crate::theme::Back),
+    CustomCorner(crate::theme::Corner),
+    CustomToggle(CustomFlag),
+    CustomSlide(Slide, u32),
     /// New value, and whether it was let go.
     Slide(Slide, u32, bool),
     Choose(Which, usize),
@@ -100,6 +140,11 @@ pub enum Pick {
     Edge,
     Alerts,
     Stretchy,
+    /// Another pet, or none.
+    Pet(Option<Animal>),
+    Visits,
+    VisitDone,
+    VisitNotice,
     Power,
     Devices,
     Page(Page),
@@ -316,6 +361,10 @@ impl Menu {
 }
 
 impl Activity for Menu {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, _: Form) -> (f32, f32) {
         (self.wide_card, HEAD + ROW * self.rows.len().clamp(1, SHOWN) as f32 + FOOT)
     }

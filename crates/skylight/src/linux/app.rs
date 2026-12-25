@@ -590,11 +590,22 @@ impl Loop {
                 with(|a| a.adjust(|s, ui| s.left(ui).map(|_| None)))
             }
             Event::KeyPress(e) if e.event == window => {
-                let number = self.board.number(e.detail)?;
-                with(|a| a.adjust(|s, _| {
-                    s.frame.mods.set(held(e.state.into()));
-                    Ok(if s.listens() { s.key(number) } else { None })
-                }))
+                if let Some(number) = self.board.number(e.detail) {
+                    let done = with(|a| a.adjust(|s, _| {
+                        s.frame.mods.set(held(e.state.into()));
+                        Ok(if s.listens() { s.key(number) } else { None })
+                    }));
+                    if matches!(done, Some(Err(_))) {
+                        return done;
+                    }
+                }
+                for unit in self.board.text(e.detail, e.state.into()) {
+                    let done = with(|a| a.adjust(|s, _| Ok(s.typed(unit))));
+                    if matches!(done, Some(Err(_))) {
+                        return done;
+                    }
+                }
+                None
             }
             Event::FocusIn(e) if e.event == window && e.mode == NotifyMode::NORMAL => with(App::returned),
             // Another window takes the keys now, so stop waiting for them.

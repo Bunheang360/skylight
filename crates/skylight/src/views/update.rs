@@ -116,6 +116,10 @@ fn pressed(x: f32, y: f32, width: f32) -> Option<Pick> {
 }
 
 impl Activity for UpdateView {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         match form {
             Form::Expanded => (self.wide, if self.asks() { TALL } else { HEAD }),

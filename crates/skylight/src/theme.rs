@@ -16,8 +16,16 @@ pub enum Corner {
     Round,
     /// Straight across.
     Cut,
-    /// Two opposite corners straight across, and the others square.
+    /// Top-left and bottom-right straight across, and the others square.
     Slash,
+    /// Top-right and bottom-left straight across, and the others square.
+    Backslash,
+    /// Crisp square corners.
+    Sharp,
+    /// Hexagonal pointed left and right ends.
+    Hex,
+    /// Sharp rectangular body framed by architectural bracket end-caps.
+    Bracket,
 }
 
 /// A theme that comes with a picture and corners of its own.
@@ -66,8 +74,10 @@ pub enum Art {
     Own(Kit),
 }
 
-/// Themes with a picture each: the user's own, and the kits.
-pub const SLOTS: usize = 1 + Kit::ALL.len();
+/// Themes with a picture each: the user's own, the kits, and the custom theme
+/// in use, so that one never takes the place of the user's picture.
+pub const SLOTS: usize = 2 + Kit::ALL.len();
+pub const LENT: usize = SLOTS - 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -99,6 +109,8 @@ pub struct Theme {
     /// The user's corners, to go back to after a kit, which has its own.
     pub kept: Option<(Corner, u32)>,
     pub kit: Option<Kit>,
+    /// The picture is that of a custom theme.
+    pub lent: bool,
     /// Files the user chose, by slot. Kept when another theme is chosen. A kit
     /// shows its own picture without one.
     pub pictures: [Option<String>; SLOTS],
@@ -273,9 +285,9 @@ impl Default for Theme {
         let p = &PRESETS[0];
         Self {
             back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
-            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, angel: p.angel, corner: Corner::Round, round: 42, kept: None, kit: None,
+            line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, angel: p.angel, corner: Corner::Round, round: 42, kept: None, kit: None, lent: false,
             pictures: Default::default(),
-            spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot()],
+            spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot(), Spot::default()],
         }
     }
 }
@@ -292,6 +304,7 @@ impl Theme {
         };
         (self.corner, self.round) = corners;
         self.kept = kept;
+        self.lent = false;
         (self.back, self.tint, self.cover, self.blur, self.vivid) = (p.back, p.tint, p.cover, p.blur, p.vivid);
         (self.edge, self.shine, self.line, self.pen, self.kit) = (p.edge, p.shine, p.line, p.pen, p.kit);
         (self.snow, self.tree, self.ribbon, self.angel) = (p.snow, p.tree, p.ribbon, p.angel);
@@ -317,6 +330,9 @@ impl Theme {
 
     /// Which of the pictures belongs to this theme.
     pub fn slot(&self) -> usize {
+        if self.lent {
+            return LENT;
+        }
         self.kit.map_or(0, |k| 1 + k as usize)
     }
 
@@ -359,6 +375,7 @@ impl Theme {
         // A kit is its picture.
         if self.kit.is_some() {
             self.back = Back::Picture;
+            self.lent = false;
         }
         for s in &mut self.spots {
             *s = Spot { zoom: within(s.zoom, ZOOM), across: s.across.min(100), down: s.down.min(100) };
@@ -420,7 +437,7 @@ mod tests {
     #[test]
     fn presets_know_themselves_and_are_in_range() {
         for (i, p) in PRESETS.iter().enumerate() {
-            let mut t = Theme { pictures: [Some("a.png".into()), None, None, None], ..Default::default() };
+            let mut t = Theme { pictures: [Some("a.png".into()), None, None, None, None], ..Default::default() };
             t.apply(i);
             assert_eq!((t.preset(), t.pictures[0].as_deref()), (Some(i), Some("a.png")));
             assert_eq!(t.clone().tidy(), t, "{}", p.name);

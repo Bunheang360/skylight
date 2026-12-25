@@ -1,7 +1,8 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
 use crate::i18n::Lang;
-use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
+use crate::pets::Animal;
+use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme, LENT};
 use notify::{event::{ModifyKind, RenameMode}, EventKind, RecursiveMode, Watcher};
 use std::{
     ffi::OsStr,
@@ -115,6 +116,8 @@ pub enum Memory {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub theme: Theme,
+    /// Stable ID of the active custom theme, or None when using a built-in preset.
+    pub active_custom: Option<String>,
     /// Hangs from the edge of the screen instead of floating below it.
     pub notch: bool,
     /// In the notch style on a Mac with a camera housing, the closed bar has a
@@ -141,6 +144,15 @@ pub struct Config {
     /// Battery level to warn at.
     pub low: u32,
     pub memory: Memory,
+    /// The animal that lives on the closed bar, if one does.
+    pub pet: Option<Animal>,
+    /// It comes by in a card of its own now and then.
+    pub visits: bool,
+    /// About how many minutes until it does so again.
+    pub visit_minutes: u32,
+    /// It also comes when an AI tool is done, and after a notification.
+    pub visit_done: bool,
+    pub visit_notice: bool,
     /// Slide away when nothing is active instead of leaving an empty pill.
     pub hide_when_idle: bool,
     /// Wide bar instead of the small pill.
@@ -155,11 +167,11 @@ pub struct Config {
     pub private: bool,
     /// Look for newer versions of this app.
     pub updates: bool,
-    /// Connect to the AI tool that needs it when the island opens.
+    /// Keep the first AI tool connected, or ask before connecting it.
     pub hooked: bool,
-    /// Follow the AI tool that keeps logs.
+    /// Follow local logs even while waiting to connect the second tool.
     pub logged: bool,
-    /// Connect to the third AI tool.
+    /// Keep the third AI tool connected, or ask before connecting it.
     pub agent: bool,
     /// Ask on the island before each command of that tool.
     pub commands: bool,
@@ -234,10 +246,10 @@ fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::default(), notch: false, notch_split: false, split_long: false, fullscreen: false,
+        Self { theme: Theme::default(), active_custom: None, notch: false, notch_split: false, split_long: false, fullscreen: false,
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
-            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
+            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
             hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::System, font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
@@ -253,7 +265,15 @@ fn kit_name(kit: Kit) -> &'static str {
     }
 }
 
-const CORNERS: [(&str, Corner); 3] = [("round", Corner::Round), ("cut", Corner::Cut), ("slash", Corner::Slash)];
+const CORNERS: [(&str, Corner); 7] = [
+    ("round", Corner::Round),
+    ("cut", Corner::Cut),
+    ("slash", Corner::Slash),
+    ("backslash", Corner::Backslash),
+    ("sharp", Corner::Sharp),
+    ("hex", Corner::Hex),
+    ("bracket", Corner::Bracket),
+];
 
 fn corner_name(corner: Corner) -> &'static str {
     CORNERS.iter().find(|c| c.1 == corner).map_or("", |c| c.0)
@@ -265,6 +285,9 @@ fn corner(name: &str) -> Option<Corner> {
 
 /// The slot a line about a picture is for, and what else its name says.
 fn slot(key: &str) -> Option<(usize, &str)> {
+    if let Some(rest) = key.strip_prefix("custom_picture") {
+        return Some((LENT, rest));
+    }
     if let Some(rest) = key.strip_prefix("theme_picture") {
         return Some((0, rest));
     }
@@ -509,6 +532,11 @@ impl Config {
                         _ => Memory::Open,
                     }
                 }
+                "pet" => c.pet = Animal::named(value),
+                "pet_visits" => c.visits = on,
+                "pet_minutes" => c.visit_minutes = number(45).clamp(5, 600),
+                "pet_after_ai" => c.visit_done = on,
+                "pet_after_notifications" => c.visit_notice = on,
                 "hide_when_idle" => c.hide_when_idle = on,
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
@@ -547,6 +575,7 @@ impl Config {
                     c.notify = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                 }
                 "discord_app" => c.discord_app = discord_id(value).unwrap_or_default(),
+                "custom_theme" => c.active_custom = (!value.is_empty()).then(|| value.into()),
                 other => match slot(other) {
                     Some((i, "")) => c.theme.pictures[i] = (!value.is_empty()).then(|| value.into()),
                     Some((i, "_place")) => {
@@ -555,6 +584,7 @@ impl Config {
                             c.theme.spots[i] = Spot { zoom, across, down };
                         }
                     }
+                    Some((LENT, "_shown")) => c.theme.lent = value == "yes",
                     _ => {}
                 },
             }
@@ -566,7 +596,7 @@ impl Config {
     fn text(&self) -> String {
         let yes = |b| if b { "yes" } else { "no" };
         let t = &self.theme;
-        let names = std::iter::once("theme").chain(Kit::ALL.into_iter().map(kit_name));
+        let names = std::iter::once("theme").chain(Kit::ALL.into_iter().map(kit_name)).chain(["custom"]);
         let pictures: String = names.zip(&t.pictures).zip(&t.spots).map(|((name, file), s)| {
             let file = file.as_deref().unwrap_or("");
             format!("{name}_picture = {file}\n{name}_picture_place = {} {} {}\n", s.zoom, s.across, s.down)
@@ -592,7 +622,7 @@ impl Config {
              theme_ribbon = {}\n\
              # Wings at the sides, with a pearly inside.\n\
              theme_angel = {}\n\
-             # Size of the corners, and their style: round, cut or slash.\n\
+             # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
              # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
@@ -602,6 +632,8 @@ impl Config {
              # Your picture for each theme that has one, and how it sits: zoom, from the\n\
              # left and from the top, in percent.\n\
              {}\
+             # Whether the custom picture is the one shown.\n\
+             custom_picture_shown = {}\n\
              # Hang from the edge of the screen like a notch.\n\
              notch = {}\n\
              # On a Mac with a camera notch: a part of the bar on each side of it.\n\
@@ -624,7 +656,16 @@ impl Config {
              low_battery = {}\n\
              bluetooth_alerts = {}\n\
              # Memory use: off, open (in the open island), or bar (always).\n\
-             memory = {}\n",
+             memory = {}\n\
+             # A small animal on the closed bar that reacts to music and builds.\n\
+             pet = {}\n\
+             # The pet comes by in a card of its own now and then.\n\
+             pet_visits = {}\n\
+             # About how many minutes until it does so again.\n\
+             pet_minutes = {}\n\
+             # It also comes when an AI tool is done, and after notifications.\n\
+             pet_after_ai = {}\n\
+             pet_after_notifications = {}\n",
             match t.back {
                 Back::Solid => "solid",
                 Back::Glass => "glass",
@@ -634,6 +675,7 @@ impl Config {
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
+            yes(t.lent),
             yes(self.notch), yes(self.notch_split), yes(self.split_long), yes(self.fullscreen),
             match self.hide {
                 Hide::Off => "off",
@@ -652,6 +694,7 @@ impl Config {
                 Memory::Open => "open",
                 Memory::Bar => "bar",
             },
+            self.pet.map_or("no".into(), |p| p.name().to_lowercase()), yes(self.visits), self.visit_minutes, yes(self.visit_done), yes(self.visit_notice),
         );
         looks + &format!(
             "\
@@ -714,7 +757,9 @@ impl Config {
              # ID of your own Discord app, or empty for the built-in one.\n\
              discord_app = {}\n\
              # Look for a newer version once a day. It is only installed after a click.\n\
-             look_for_updates = {}\n",
+             look_for_updates = {}\n\
+             # ID of the active custom theme, or empty for a built-in one.\n\
+             custom_theme = {}\n",
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
@@ -735,6 +780,7 @@ impl Config {
             self.notify.join(", "),
             self.discord_app,
             yes(self.updates),
+            self.active_custom.as_deref().unwrap_or(""),
         )
     }
 }
@@ -1133,7 +1179,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
-        "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates",
+        "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
     ];
     if BOOLS.contains(&key) { return matches!(value, "yes" | "true" | "on" | "1" | "no" | "false" | "off" | "0"); }
     match key {
@@ -1145,8 +1191,9 @@ fn valid_value(key: &str, value: &str) -> bool {
         "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
         "auto_hide" => matches!(value, "off" | "apps" | "always"),
         "animations" => matches!(value, "windows" | "on" | "off"),
-        "low_battery" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
+        "low_battery" | "pet_minutes" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
         "memory" => matches!(value, "off" | "open" | "bar"),
+        "pet" => matches!(value, "no" | "off") || Animal::named(value).is_some(),
         "language" => matches!(value, "system" | "english" | "chinese"),
         "discord_app" => value.is_empty() || discord_id(value).is_some(),
         _ => match slot(key) {
@@ -1199,12 +1246,13 @@ mod tests {
     fn survives_a_round_trip() {
         let c = Config {
             theme: Theme {
-                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, ribbon: true, angel: true, corner: Corner::Slash, round: 8,
+                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, ribbon: true, angel: true, corner: Corner::Backslash, round: 8,
                 kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
-                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
-                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],
+                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into()), Some("/g.png".into())],
+                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }, Spot { zoom: 140, across: 5, down: 6 }],
                 ..Default::default()
             },
+            active_custom: Some("ct-42".into()),
             notch: true,
             notch_split: true,
             split_long: true,
@@ -1219,6 +1267,11 @@ mod tests {
             devices: false,
             low: 15,
             memory: Memory::Bar,
+            pet: Some(Animal::RedPanda),
+            visits: false,
+            visit_minutes: 90,
+            visit_done: true,
+            visit_notice: true,
             hide_when_idle: true,
             wide: false,
             lyrics: false,
@@ -1259,6 +1312,18 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_themes_picture_is_kept_beside_the_users_own() {
+        let mut c = Config::default();
+        c.theme.back = Back::Picture;
+        c.theme.lent = true;
+        c.theme.pictures[0] = Some("/mine.png".into());
+        c.theme.pictures[LENT] = Some("/theirs.png".into());
+        let read = Config::parse(&c.text());
+        assert_eq!(read, c);
+        assert_eq!(read.theme.art(), Some(crate::theme::Art::File("/theirs.png".into())));
+    }
+
+    #[test]
     fn a_file_from_an_older_version_keeps_the_old_look() {
         let c = Config::parse("wide = no\nlyrics = no");
         assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), false, false));
@@ -1294,6 +1359,27 @@ mod tests {
             assert_eq!(discord_id(junk), None, "{junk}");
         }
         assert_eq!(Config::parse("discord_app = hello").discord_app, "");
+    }
+
+    #[test]
+    fn there_is_no_pet_until_someone_wants_one() {
+        for none in ["wide = yes", "pet = no", "pet = dragon"] {
+            assert_eq!(Config::parse(none), Config { pet: None, ..Config::parse(none) }, "{none}");
+        }
+        for pet in Animal::ALL {
+            let text = format!("pet = {}", pet.name().to_lowercase());
+            assert_eq!(Config::parse(&text).pet, Some(pet));
+            assert!(valid_value("pet", pet.name()));
+        }
+        assert!(valid_value("pet", "no") && !valid_value("pet", "dragon"));
+        // It comes by unless told not to.
+        assert!(Config::parse("pet = fox").visits && !Config::parse("pet_visits = no").visits);
+        // How often is up to the user, within reason, and the rest is off at first.
+        let every = |text: &str| Config::parse(text).visit_minutes;
+        assert_eq!((every("pet = fox"), every("pet_minutes = 20"), every("pet_minutes = 0"), every("pet_minutes = x")), (45, 20, 5, 45));
+        assert!(!Config::default().visit_done && !Config::default().visit_notice);
+        assert!(valid_value("pet_minutes", "20") && !valid_value("pet_minutes", "often"));
+        assert!(valid_value("pet_visits", "no") && !valid_value("pet_visits", "often"));
     }
 
     #[test]

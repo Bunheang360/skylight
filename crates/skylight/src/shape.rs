@@ -49,10 +49,13 @@ pub struct Shape {
     haze: CompositionEffectBrush,
     /// Children here are clipped to the outline.
     pub content: ContainerVisual,
+    /// The same for what stays put when the views slide.
+    pub lodge: ContainerVisual,
     /// Pill-sized box that stays centred on the shape as it slides.
     pub pinned: ContainerVisual,
-    /// How far the content sits below its usual place.
+    /// How far the content sits below its usual place, and to the side of it.
     low: f32,
+    aside: f32,
     /// Corner radius of the theme, and the one in use.
     corners: (f32, f32),
     /// Height of the camera housing it hangs against, and whether it is black
@@ -120,10 +123,14 @@ fn inset(theme: &Theme) -> f32 {
 /// one, and the two others. None stays square.
 fn cuts(corner: Corner) -> Option<(Option<String>, Option<String>)> {
     let cut = || Some(format!("{ROUND} * {CUT}"));
+    let hex = || Some("Min((b.Size.Y - p.up) / 2, b.Size.X / 2)".to_owned());
     match corner {
         Corner::Round => None,
         Corner::Cut => Some((cut(), cut())),
         Corner::Slash => Some((cut(), None)),
+        Corner::Backslash => Some((None, cut())),
+        Corner::Sharp | Corner::Bracket => Some((None, None)),
+        Corner::Hex => Some((hex(), hex())),
     }
 }
 
@@ -161,14 +168,17 @@ impl Shape {
         }
         content.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         frame.Children()?.InsertAtTop(&content)?;
+        let lodge = c.CreateContainerVisual()?;
+        lodge.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        frame.Children()?.InsertAtTop(&lodge)?;
         frame.SetClip(&c.CreateGeometricClipWithGeometry(&body)?)?;
         let pinned = c.CreateContainerVisual()?;
         pinned.SetSize(ui.v2((PILL, PILL)))?;
         content.Children()?.InsertAtTop(&pinned)?;
         let haze = ui.haze()?;
         let me = Self {
-            size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, layer, haze, content, pinned,
-            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size,
+            size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, layer, haze, content, lodge, pinned,
+            low: 0.0, aside: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size,
         };
 
         // Everything follows the animated values every frame.
@@ -256,8 +266,8 @@ impl Shape {
         // The snow goes along with the cards.
         self.jolt(ui, -way, 1.0)?;
         self.content.StopAnimation(&"Offset.X".into())?;
-        self.content.SetOffset(Vector3 { x: way * 54.0 * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
-        ui.spring(&self.content, "Offset.X", 0.0)
+        self.content.SetOffset(Vector3 { x: (self.aside + way * 54.0) * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
+        ui.spring(&self.content, "Offset.X", self.aside * ui.scale)
     }
 
     /// Blurring the whole view costs a little even at zero, so end it.
@@ -277,6 +287,16 @@ impl Shape {
         }
         self.low = by;
         ui.spring(&self.content, "Offset.Y", by * ui.scale)
+    }
+
+    /// Moves the content to the side, by whole pixels so that text stays sharp.
+    pub fn shift(&mut self, ui: &Ui, by: f32) -> Result<()> {
+        let by = (by * ui.scale).round() / ui.scale;
+        if self.aside == by {
+            return Ok(());
+        }
+        self.aside = by;
+        ui.spring(&self.content, "Offset.X", by * ui.scale)
     }
 
     /// Moves the whole shape down.
@@ -402,27 +422,45 @@ impl Shape {
         let (left, right) = ("p.x - b.Size.X / 2 + p.in", "p.x + b.Size.X / 2 - p.in");
         let (top, bottom) = ("p.in - p.up", "b.Size.Y - p.up - p.in");
         let at = |x: &str, y: &str| format!("Vector2({x}, {y})");
-        let mut lines = vec![
-            (at(right, &format!("{top} + {b}")), at(right, &format!("{bottom} - {a}"))),
-            (at(&format!("{right} - {a}"), bottom), at(&format!("{left} + {b}"), bottom)),
-            (at(left, &format!("{bottom} - {b}")), at(left, &format!("{top} + {a}"))),
-        ];
-        if one.is_some() {
-            lines.push((at(right, &format!("{bottom} - {a}")), at(&format!("{right} - {a}"), bottom)));
-        }
-        if other.is_some() {
-            lines.push((at(&format!("{left} + {b}"), bottom), at(left, &format!("{bottom} - {b}"))));
-        }
-        // The top of a notch is above the screen.
-        if !paint.notch {
-            lines.push((at(&format!("{left} + {a}"), top), at(&format!("{right} - {b}"), top)));
+        let lines = if self.corner == Corner::Bracket {
+            let arm = format!("Min(b.Size.X * 0.16, {})", 22.0 * ui.scale);
+            let mut segs = vec![
+                // Left vertical cap and bottom arm.
+                (at(left, top), at(left, bottom)),
+                (at(left, bottom), at(&format!("{left} + {arm}"), bottom)),
+                // Right vertical cap and bottom arm.
+                (at(right, top), at(right, bottom)),
+                (at(right, bottom), at(&format!("{right} - {arm}"), bottom)),
+            ];
+            if !paint.notch {
+                segs.push((at(left, top), at(&format!("{left} + {arm}"), top)));
+                segs.push((at(right, top), at(&format!("{right} - {arm}"), top)));
+            }
+            segs
+        } else {
+            let mut segs = vec![
+                (at(right, &format!("{top} + {b}")), at(right, &format!("{bottom} - {a}"))),
+                (at(&format!("{right} - {a}"), bottom), at(&format!("{left} + {b}"), bottom)),
+                (at(left, &format!("{bottom} - {b}")), at(left, &format!("{top} + {a}"))),
+            ];
             if one.is_some() {
-                lines.push((at(left, &format!("{top} + {a}")), at(&format!("{left} + {a}"), top)));
+                segs.push((at(right, &format!("{bottom} - {a}")), at(&format!("{right} - {a}"), bottom)));
             }
             if other.is_some() {
-                lines.push((at(&format!("{right} - {b}"), top), at(right, &format!("{top} + {b}"))));
+                segs.push((at(&format!("{left} + {b}"), bottom), at(left, &format!("{bottom} - {b}"))));
             }
-        }
+            // The top of a notch is above the screen.
+            if !paint.notch {
+                segs.push((at(&format!("{left} + {a}"), top), at(&format!("{right} - {b}"), top)));
+                if one.is_some() {
+                    segs.push((at(left, &format!("{top} + {a}")), at(&format!("{left} + {a}"), top)));
+                }
+                if other.is_some() {
+                    segs.push((at(&format!("{right} - {b}"), top), at(right, &format!("{top} + {b}"))));
+                }
+            }
+            segs
+        };
         for (from, to) in lines {
             let line = ui.c.CreateLineGeometry()?;
             self.follow(ui, &line, "Start", &from)?;

@@ -35,6 +35,9 @@ when you point at it, and gets out of the way of your windows.
 - **Your look:** sixteen themes, among them Ribbon, Angel, Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
   Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
   the colour and width of the outline, and your own picture, zoomed and placed as you like.
+- **A pet:** choose one of eleven pixel animals, among them a capybara, a fox and a red panda, to live on the bar. It
+  dances to your music, cheers or sulks after a build, naps when nothing happens, and now and then chases a butterfly
+  or kicks a ball. Off until you choose one.
 - **Out of the way:** it can hide while an app window is where it sits, and comes back when that is gone.
 
 | Edgerunners | Spider-Man | Hunter x Hunter |
@@ -87,8 +90,9 @@ over any window, blur what is behind its glass, and bring your player to the fro
 [Full Linux guide](docs/linux.md): what it needs, what is different, updating, removing, problems
 
 > [!NOTE]
-> When it first opens, Skylight connects to the AI tools it finds by adding a few entries to their settings,
-> after saving a copy. [What it adds, and how to turn it off](docs/ai-tools.md#connecting).
+> Skylight asks before connecting to an AI tool for the first time. If you choose **Connect**,
+> it saves a copy of the tool's settings, then adds a few entries.
+> [What it adds, and how to turn it off](docs/ai-tools.md#connecting).
 
 ## First steps
 

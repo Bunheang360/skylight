@@ -7,6 +7,7 @@ pub mod call;
 #[cfg_attr(target_os = "macos", path = "../mac/views/clock.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
 mod clock;
+pub mod connect;
 pub mod draft;
 pub mod extras;
 pub mod focus;
@@ -18,6 +19,7 @@ pub mod menu;
 pub mod music;
 pub mod notice;
 pub mod parts;
+pub mod pet;
 pub mod plugin;
 pub mod run;
 pub mod status;
@@ -25,6 +27,7 @@ pub mod tick;
 pub mod todo;
 pub mod touch;
 pub mod update;
+pub mod visit;
 pub mod voice;
 
 use crate::ui::{Layer, Ui};
@@ -110,6 +113,8 @@ pub trait Activity {
     fn scroll(&mut self, _: &Ui, _: f32) -> Result<bool> {
         Ok(false)
     }
+    /// Draws everything again, after the words, the font or the ink changed.
+    fn repaint(&mut self, ui: &Ui) -> Result<()>;
     /// Opens whatever this activity belongs to.
     fn open(&self);
 }

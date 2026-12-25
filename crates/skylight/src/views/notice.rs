@@ -50,11 +50,6 @@ impl Notice {
         self.draw(ui)
     }
 
-    /// Redraws the card in place after the language changes.
-    pub fn refresh_text(&mut self, ui: &Ui) -> Result<()> {
-        self.draw(ui)
-    }
-
     fn draw(&mut self, ui: &Ui) -> Result<()> {
         let d = &self.data;
         let width = self.wide_card;
@@ -88,6 +83,10 @@ impl Notice {
 }
 
 impl Activity for Notice {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (self.wide_card, self.height()) } else { (126.0, PILL) }
     }

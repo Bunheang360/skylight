@@ -1,8 +1,8 @@
 //! How buttons answer a press. The compositor runs every motion here.
 
-use super::parts::{color, icon};
+use super::parts::icon;
 use crate::render::icons::{self, Icon};
-use crate::ui::{ms, Layer, Ui};
+use crate::ui::{ms, Kept, Layer, Ui};
 use windows::core::{Interface, Result};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::*;
@@ -53,7 +53,7 @@ pub fn slide(ui: &Ui, on: &Visual, home: (f32, f32), way: f32) -> Result<()> {
 }
 
 /// Soft circle behind whatever was pressed.
-pub struct Ripple(SpriteVisual);
+pub struct Ripple(SpriteVisual, #[allow(dead_code)] Kept);
 
 impl Ripple {
     pub fn new(ui: &Ui, put: &ContainerVisual) -> Result<Self> {
@@ -61,14 +61,15 @@ impl Ripple {
         let v = ui.c.CreateSpriteVisual()?;
         v.SetSize(ui.v2((SIDE, SIDE)))?;
         v.SetCenterPoint(ui.v3((SIDE / 2.0, SIDE / 2.0)))?;
-        v.SetBrush(&ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), 1.0))?)?;
+        let (brush, ink) = ui.ink_brush(1.0)?;
+        v.SetBrush(&brush)?;
         let round = ui.c.CreateEllipseGeometry()?;
         round.SetCenter(ui.v2((SIDE / 2.0, SIDE / 2.0)))?;
         round.SetRadius(ui.v2((SIDE / 2.0, SIDE / 2.0)))?;
         v.SetClip(&ui.c.CreateGeometricClipWithGeometry(&round)?)?;
         v.SetOpacity(0.0)?;
         put.Children()?.InsertAtBottom(&v)?;
-        Ok(Self(v))
+        Ok(Self(v, ink))
     }
 
     pub fn remove(&self, put: &VisualCollection) -> Result<()> {
@@ -108,7 +109,7 @@ impl Skip {
         root.SetCenterPoint(ui.v3((SKIP / 2.0, SKIP / 2.0)))?;
         let mut arrows = vec![];
         for _ in 0..3 {
-            let arrow = ui.layer((ARROW, ARROW), |c| icon(c, &icons::PLAY, (ARROW / 2.0 - 1.15, ARROW / 2.0), ARROW, 1.0))?;
+            let arrow = ui.still((ARROW, ARROW), |c| icon(c, &icons::PLAY, (ARROW / 2.0 - 1.15, ARROW / 2.0), ARROW, 1.0))?;
             // The layer's own fade is not needed: its parent is shown or not.
             arrow.show(ui, true)?;
             let holder = ui.c.CreateContainerVisual()?;
@@ -172,7 +173,7 @@ impl Toggle {
         root.SetSize(ui.v2((TOGGLE, TOGGLE)))?;
         root.SetCenterPoint(ui.v3((TOGGLE / 2.0, TOGGLE / 2.0)))?;
         let glyph = |what: &'static Icon| {
-            ui.layer((TOGGLE, TOGGLE), |c| icon(c, what, (TOGGLE / 2.0, TOGGLE / 2.0), 40.0, 1.0))
+            ui.still((TOGGLE, TOGGLE), move |c| icon(c, what, (TOGGLE / 2.0, TOGGLE / 2.0), 40.0, 1.0))
         };
         let me = Self { play: glyph(&icons::PLAY)?, pause: glyph(&icons::PAUSE)?, root, playing };
         me.root.Children()?.InsertAtTop(&me.play.visual)?;

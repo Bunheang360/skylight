@@ -101,6 +101,17 @@ impl Sheet {
         self.accent = accent;
     }
 
+    /// Draws the lines there are again, in the ink of now.
+    pub fn repaint(&self, ui: &Ui) -> Result<()> {
+        for row in &self.rows {
+            if let Some((_, layer)) = &row.drawn {
+                let ink = if row.lit { self.accent } else { crate::theme::ink() };
+                layer.redraw(ui, |c| write(c, &row.text, self.width, row.h, ink))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

@@ -2,6 +2,10 @@
 
 pub use crate::render::Canvas;
 use crate::render::{blur, text::Text, Gpu};
+use crate::theme::ink;
+use crate::views::parts::color;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 use windows::core::{Interface, Param, Result, HSTRING};
 use windows::Foundation::Numerics::{Vector2, Vector3};
@@ -20,7 +24,14 @@ pub struct Ui {
     /// False when the user turned animations off in Windows.
     pub motion: bool,
     blur: CompositionEffectFactory,
+    /// What is painted once, with what paints it again in other colours.
+    kept: RefCell<Vec<(Weak<()>, Repaint)>>,
 }
+
+type Repaint = Box<dyn Fn(&Ui) -> Result<()>>;
+
+/// Held by whatever owns something kept. Without it that is forgotten.
+pub type Kept = Rc<()>;
 
 impl Ui {
     pub fn new(c: Compositor, scale: f32, motion: bool, font: Option<&str>) -> Result<Self> {
@@ -31,6 +42,7 @@ impl Ui {
             c,
             scale,
             motion,
+            kept: Default::default(),
         })
     }
 
@@ -89,6 +101,46 @@ impl Ui {
         start(on, what, &a)
     }
 
+    fn keep(&self, paint: impl Fn(&Ui) -> Result<()> + 'static) -> Kept {
+        let held = Rc::new(());
+        let mut kept = self.kept.borrow_mut();
+        kept.retain(|k| k.0.strong_count() > 0);
+        kept.push((Rc::downgrade(&held), Box::new(paint)));
+        held
+    }
+
+    /// Paints all that is kept again, after the ink or the icons changed.
+    pub fn repaint_kept(&self) -> Result<()> {
+        for (held, paint) in self.kept.borrow().iter() {
+            if held.strong_count() > 0 {
+                paint(self)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A brush of the ink, which follows it.
+    pub fn ink_brush(&self, alpha: f32) -> Result<(CompositionColorBrush, Kept)> {
+        let brush = self.c.CreateColorBrushWithColor(color(ink(), alpha))?;
+        let same = brush.clone();
+        Ok((brush, self.keep(move |_| same.SetColor(color(ink(), alpha)))))
+    }
+
+    /// Like `layer`, for one that nothing else ever draws again.
+    pub fn still(
+        &self,
+        size: (f32, f32),
+        draw: impl Fn(&Canvas) -> Result<()> + 'static,
+    ) -> Result<Layer> {
+        let mut layer = self.layer(size, &draw)?;
+        let brush = layer.brush.clone();
+        layer.kept = Some(self.keep(move |ui| {
+            let surface = ui.gpu.surface(size, ui.scale, |dc| draw(&Canvas { dc, text: &ui.text }))?;
+            brush.SetSurface(&surface)
+        }));
+        Ok(layer)
+    }
+
     /// Hidden layer of `size` with its content drawn once.
     pub fn layer(
         &self,
@@ -103,7 +155,7 @@ impl Ui {
         visual.SetCenterPoint(self.v3((size.0 / 2.0, size.1 / 2.0)))?;
         visual.SetBrush(&blur)?;
         visual.SetOpacity(0.0)?;
-        let layer = Layer { visual, brush, blur, size };
+        let layer = Layer { visual, brush, blur, size, kept: None };
         layer.redraw(self, draw)?;
         Ok(layer)
     }
@@ -125,6 +177,7 @@ pub struct Layer {
     brush: CompositionSurfaceBrush,
     blur: CompositionEffectBrush,
     size: (f32, f32),
+    kept: Option<Kept>,
 }
 
 impl Layer {

@@ -25,10 +25,12 @@ pub(super) fn decode(bytes: &[u8], side: u32) -> Result<Pixels> {
 }
 
 /// Shows the open panel, and waits for the file chosen there.
-pub(super) fn ask() -> Result<PathBuf> {
+pub(super) fn ask(theme: bool) -> Result<PathBuf> {
     const KINDS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "heic", "avif"];
     let (send, chosen) = channel();
-    host::choose_file(tr("Choose a picture"), KINDS, Box::new(move |file| {
+    let (title, kinds): (_, &'static [&'static str]) =
+        if theme { (tr("Choose a theme"), &["skytheme"]) } else { (tr("Choose a picture"), KINDS) };
+    host::choose_file(title, kinds, Box::new(move |file| {
         let _ = send.send(file);
     }));
     chosen.recv().ok().flatten().ok_or_else(|| Error::new("nothing chosen"))
