@@ -1,6 +1,7 @@
 //! The settings window. The app decides what is on each page; this draws it
 //! and says what was changed. Changes show on the island at once.
 
+use crate::custom::{CustomStore, CustomTheme, CustomTile};
 use crate::guide::{Button, Shown, Step};
 use crate::i18n::{fill, tr};
 use crate::pets::{Animal, COLUMNS, ROWS};
@@ -19,6 +20,7 @@ use crate::views::guide::{Guide, SIZE as ART};
 use crate::views::menu::{End, Page, Pick, Row, Slide, Which};
 use crate::views::pet::dot;
 use crate::views::parts::{self, icon, tinted};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use windows::core::Result;
@@ -32,6 +34,7 @@ pub use frame::{Frame, Proc};
 
 /// Keys as Windows numbers them.
 pub const ESCAPE: u32 = 0x1b;
+const ENTER: u32 = 0x0d;
 const BACK: u32 = 0x08;
 const DELETE: u32 = 0x2e;
 
@@ -54,6 +57,12 @@ const PET: (f32, f32) = ((W - 2.0 * INSET - 10.0 * 5.0) / 6.0, 80.0);
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const BLUE: (f32, f32, f32) = (0.04, 0.52, 1.0);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
+/// Red-400 (#F87171) and Red-600 (#DC2626) for custom-theme deletion UI.
+const RED_400: Rgb = (0.973, 0.443, 0.443);
+const RED_600: Rgb = (0.863, 0.149, 0.149);
+const MODAL: (f32, f32) = (380.0, 224.0);
+const PREVIEW_H: f32 = 148.0;
+const CUSTOM_ROW_H: f32 = 72.0;
 
 /// The colour of the logo.
 const SKY: Rgb = (0.25, 0.64, 1.0);
@@ -99,8 +108,30 @@ pub enum Item {
     Row(Row),
     Slide { label: &'static str, unit: &'static str, range: (u32, u32), at: u32, what: Slide },
     Choice { label: &'static str, note: String, options: Vec<&'static str>, at: Option<usize>, what: Which },
-    /// All themes, and the one now in use.
-    Themes(Option<usize>),
+    /// Built-in themes, followed by user-created custom themes, followed by the
+    /// special `Custom` tile (always last).
+    Themes {
+        active_preset: Option<usize>,
+        active_custom: Option<String>,
+        custom: Vec<CustomTile>,
+    },
+    /// Top navigation bar for Custom Theme Studio library and editor.
+    StudioBar {
+        back: Page,
+        action: Option<(&'static str, Pick)>,
+    },
+    /// One custom theme entry inside the Studio library.
+    CustomRow {
+        theme: CustomTheme,
+        active: bool,
+    },
+    /// Live preview card inside the Custom Theme Studio editor.
+    Preview(CustomTheme),
+    /// Inline rename input (None = editor draft, Some(id) = library theme).
+    RenameField {
+        target: Option<String>,
+        name: String,
+    },
     /// All pets, and the one on the bar.
     Pets(Option<Animal>),
     /// A shortcut, by its place in the settings.
@@ -123,11 +154,44 @@ impl Item {
             Self::Link { .. } => LINK,
             Self::Plugin(p) => if p.about.text.is_empty() { 66.0 } else { 85.0 },
             Self::Guide(_) => GUIDE,
-            Self::Themes(_) => INSET * 2.0 + (TILE.1 + 10.0) * PRESETS.len().div_ceil(TILES) as f32 - 10.0,
+            Self::Themes { custom, .. } => {
+                let total = PRESETS.len() + custom.len() + 1;
+                INSET * 2.0 + (TILE.1 + 10.0) * total.div_ceil(TILES) as f32 - 10.0
+            }
+            Self::StudioBar { .. } => 44.0,
+            Self::CustomRow { .. } => CUSTOM_ROW_H,
+            Self::Preview(_) => PREVIEW_H,
+            Self::RenameField { .. } => 54.0,
             Self::Pets(_) => INSET * 2.0 + (PET.1 + 10.0) * (Animal::ALL.len() + 1).div_ceil(PETS) as f32 + 12.0,
             _ => 46.0,
         }
     }
+}
+
+/// Top-left area of tile `index` inside `Item::Themes` starting at `y`.
+fn theme_tile_area(y: f32, index: usize) -> Area {
+    let x = X + INSET + (index % TILES) as f32 * (TILE.0 + 12.0);
+    let top = y + INSET + (index / TILES) as f32 * (TILE.1 + 10.0);
+    (x, top, TILE.0, TILE.1 - 24.0)
+}
+
+/// Hitbox for the top-right delete icon on a user-created custom theme tile.
+fn delete_icon_area(tile: Area) -> Area {
+    let s = 22.0;
+    (tile.0 + tile.2 - s - 3.0, tile.1 + 3.0, s, s)
+}
+
+/// Centered delete confirmation modal card and its Cancel / Delete buttons.
+fn modal_layout() -> (Area, Area, Area) {
+    let card = ((SIZE.0 - MODAL.0) / 2.0, (SIZE.1 - MODAL.1) / 2.0, MODAL.0, MODAL.1);
+    let btn_w = 112.0;
+    let btn_h = 36.0;
+    let gap = 14.0;
+    let row_x = card.0 + (card.2 - (btn_w * 2.0 + gap)) / 2.0;
+    let row_y = card.1 + card.3 - 52.0;
+    let cancel = (row_x, row_y, btn_w, btn_h);
+    let delete = (row_x + btn_w + gap, row_y, btn_w, btn_h);
+    (card, cancel, delete)
 }
 
 /// Width of a button, from the text in it.
@@ -161,6 +225,35 @@ fn drawing(s: &Shown) -> f32 {
     DRAWING_Y + if s.warn.is_some() { WARN } else { 0.0 }
 }
 
+/// Action buttons inside a `CustomRow` item starting at `y`.
+fn custom_row_buttons(theme: &CustomTheme, active: bool, y: f32) -> Vec<(Area, Pick, &'static str, bool)> {
+    let h = 28.0;
+    let by = y + (CUSTOM_ROW_H - h) / 2.0;
+    let mut right = X + W - INSET;
+    let mut out = vec![];
+    // Trash delete icon button (red).
+    let del = (right - 30.0, by, 30.0, h);
+    out.push((del, Pick::AskDeleteCustom(theme.id.clone(), theme.name.clone()), "", true));
+    right -= 38.0;
+    for (label, pick) in [
+        ("Copy", Pick::DuplicateCustom(theme.id.clone())),
+        ("Rename", Pick::RenameCustom(theme.id.clone())),
+        ("Edit", Pick::EditCustom(theme.id.clone())),
+    ] {
+        let w = units(tr(label)) * 7.2 + 20.0;
+        let area = (right - w, by, w, h);
+        out.push((area, pick, label, false));
+        right -= w + 6.0;
+    }
+    if !active {
+        let label = "Apply";
+        let w = units(tr(label)) * 7.2 + 22.0;
+        let area = (right - w, by, w, h);
+        out.push((area, Pick::CustomTheme(theme.id.clone()), label, false));
+    }
+    out
+}
+
 /// The buttons of an item that starts at `y`, and what each one does.
 fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
     match item {
@@ -181,6 +274,29 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
             let mut all = vec![((X - 8.0, y - 6.0, 76.0, 30.0), back), (main, s.main.pick.clone())];
             all.extend(s.other.as_ref().map(|b| (other, b.pick.clone())));
             all
+        }
+        Item::StudioBar { back, action } => {
+            let mut all = vec![((X + 6.0, y + 7.0, 82.0, 30.0), Pick::Page(*back))];
+            if let Some((label, pick)) = action {
+                let w = wide(label);
+                all.push(((X + W - INSET - w, y + 6.0, w, 32.0), pick.clone()));
+            }
+            all
+        }
+        Item::CustomRow { theme, active } => {
+            custom_row_buttons(theme, *active, y)
+                .into_iter()
+                .map(|(a, p, _, _)| (a, p))
+                .collect()
+        }
+        Item::RenameField { target, .. } => {
+            let w = 84.0;
+            let btn = (X + W - INSET - w, y + 12.0, w, 30.0);
+            let pick = match target {
+                Some(id) => Pick::RenameCustom(id.clone()),
+                None => Pick::RenameDraft,
+            };
+            vec![(btn, pick)]
         }
         _ => vec![],
     }
@@ -214,6 +330,18 @@ pub struct Settings {
     samples: [Option<(Vec<u8>, u32)>; Kit::ALL.len()],
     /// What the other themes are shown on.
     sky: Option<(Vec<u8>, u32)>,
+    /// Cached square thumbnails for custom theme images, keyed by theme ID.
+    custom_thumbs: HashMap<String, (Option<String>, crate::theme::Spot, (Vec<u8>, u32))>,
+    /// Centered delete confirmation modal: (theme_id, theme_name).
+    pub delete_modal: Option<(String, String)>,
+    /// Active inline rename input: (target_id or None for draft, edited text).
+    pub rename_edit: Option<(Option<String>, String)>,
+    /// Whether the entire inline rename text is selected (auto Ctrl+A on focus).
+    pub rename_all_selected: bool,
+    /// The first half of a character that comes in two.
+    half: Option<u16>,
+    /// The draft's image, read once while its sliders move.
+    draft_source: Option<(String, Vec<u8>, (u32, u32))>,
 }
 
 impl Settings {
@@ -230,6 +358,12 @@ impl Settings {
             at: None, held: None, listening: None, trouble: None, layer, art: None, turned: None,
             samples: Kit::ALL.map(|kit| picture::sample(kit).map(tile)),
             sky: picture::sky().map(tile),
+            custom_thumbs: HashMap::new(),
+            delete_modal: None,
+            rename_edit: None,
+            rename_all_selected: false,
+            half: None,
+            draft_source: None,
         })
     }
 
@@ -237,14 +371,85 @@ impl Settings {
         self.frame.front();
     }
 
+    pub fn open_delete_modal(&mut self, ui: &Ui, id: String, name: String) -> Result<()> {
+        self.rename_edit = None;
+        self.rename_all_selected = false;
+        self.delete_modal = Some((id, name));
+        self.draw(ui)
+    }
+
+    pub fn start_rename(&mut self, ui: &Ui, target: Option<String>, current: String) -> Result<()> {
+        self.delete_modal = None;
+        self.rename_edit = Some((target, current));
+        self.rename_all_selected = true;
+        self.draw(ui)
+    }
+
+    pub fn sync_custom_thumbs(&mut self, store: &CustomStore, draft: Option<&CustomTheme>) {
+        let tile = |piece| picture::cut(piece, (TILE.1 - 24.0) / TILE.0, 10.0 / TILE.0);
+        let mut active_keys = std::collections::HashSet::new();
+        for t in &store.themes {
+            active_keys.insert(t.id.clone());
+            let wants = t.image.clone();
+            let needs_load = self
+                .custom_thumbs
+                .get(&t.id)
+                .is_none_or(|(cached, spot, _)| *cached != wants || *spot != t.spot);
+            if needs_load {
+                self.custom_thumbs.remove(&t.id);
+                if let Some(filename) = wants.as_deref() {
+                    if let Some(path) = store.image_path(filename) {
+                        if let Some(sample) = picture::custom_sample(&path, t.spot).map(tile) {
+                            self.custom_thumbs.insert(t.id.clone(), (wants, t.spot, sample));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(d) = draft {
+            let key = "__draft__".to_owned();
+            active_keys.insert(key.clone());
+            let wants = d.image.clone();
+            let needs_load = self
+                .custom_thumbs
+                .get(&key)
+                .is_none_or(|(cached, spot, _)| *cached != wants || *spot != d.spot);
+            if needs_load {
+                self.custom_thumbs.remove(&key);
+                if let Some(filename) = wants.as_deref() {
+                    if self.draft_source.as_ref().is_none_or(|s| s.0 != filename) {
+                        self.draft_source = store
+                            .image_path(filename)
+                            .and_then(|path| picture::custom_source(&path))
+                            .map(|(pixels, size)| (filename.to_owned(), pixels, size));
+                    }
+                    if let Some((_, pixels, size)) = &self.draft_source {
+                        let sample = picture::custom_crop(pixels, *size, d.spot);
+                        self.custom_thumbs.insert(key, (wants, d.spot, sample));
+                    }
+                }
+            }
+        }
+        self.custom_thumbs.retain(|k, _| active_keys.contains(k));
+        if draft.is_none() {
+            self.draft_source = None;
+        }
+    }
+
     pub fn fill(&mut self, ui: &Ui, page: Page, items: Vec<Item>, theme: &Theme) -> Result<()> {
         if page != self.page {
             self.scroll = 0.0;
             self.held = None;
             self.listening = None;
+            self.rename_edit = None;
+            self.rename_all_selected = false;
         }
         self.page = page;
-        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| tr(t.1));
+        self.title = match page {
+            Page::Studio => tr("Custom Theme Studio"),
+            Page::Editor => tr("Edit Custom Theme"),
+            _ => TABS.iter().find(|t| t.0 == page).map_or("", |t| tr(t.1)),
+        };
         self.items = items;
         self.theme = theme.clone();
         self.scroll = self.scroll.min(self.longest());
@@ -285,9 +490,9 @@ impl Settings {
         self.art.as_ref().map(|a| a.step)
     }
 
-    /// True while the next keys become a shortcut.
+    /// True while the next keys go to a shortcut, the delete modal, or rename input.
     pub fn listens(&self) -> bool {
-        self.listening.is_some()
+        self.listening.is_some() || self.delete_modal.is_some() || self.rename_edit.is_some()
     }
 
     fn longest(&self) -> f32 {
@@ -358,11 +563,43 @@ impl Settings {
     pub fn down(&mut self, x: f32, y: f32) -> Option<Pick> {
         self.at = Some((x, y));
         self.trouble = None;
+        if let Some((id, _)) = self.delete_modal.clone() {
+            let (card, cancel, delete) = modal_layout();
+            if inside(cancel, (x, y)) || !inside(card, (x, y)) {
+                self.delete_modal = None;
+                return Some(Pick::CancelDeleteCustom);
+            }
+            if inside(delete, (x, y)) {
+                self.delete_modal = None;
+                return Some(Pick::ConfirmDeleteCustom(id));
+            }
+            // Swallow clicks inside the modal so they never hit underlying tiles.
+            return None;
+        }
         if self.turned.take().is_some_and(|t| t.elapsed() < SETTLE) {
             return None;
         }
         if self.listening.take().is_some() {
             return Some(Pick::Quiet);
+        }
+        if let Some((target, name)) = self.rename_edit.take() {
+            let save_hit = self.placed().find_map(|(_, item, r)| {
+                if let Item::StudioBar { action: Some((_, Pick::SaveCustom)), .. } = item {
+                    buttons(item, r.start)
+                        .into_iter()
+                        .find(|(area, pick)| *pick == Pick::SaveCustom && inside(*area, (x, y)))
+                        .map(|_| Pick::SaveCustom)
+                } else {
+                    None
+                }
+            });
+            self.rename_all_selected = false;
+            if save_hit.is_some() {
+                // Put it back temporarily so SaveCustom can validate and commit it.
+                self.rename_edit = Some((target, name));
+                return Some(Pick::SaveCustom);
+            }
+            return Some(Pick::SetCustomName(target, name));
         }
         if x < SIDE {
             let i = ((y - TABS_Y) / TAB).floor();
@@ -374,7 +611,7 @@ impl Settings {
         let (i, from) = self.placed().find(|(_, _, r)| r.contains(&y)).map(|(i, _, r)| (i, r.start))?;
         match &self.items[i] {
             Item::Row(row) => row.pick.clone(),
-            item @ (Item::Link { .. } | Item::Plugin(_) | Item::Guide(_)) => {
+            item @ (Item::Link { .. } | Item::Plugin(_) | Item::Guide(_) | Item::StudioBar { .. } | Item::CustomRow { .. } | Item::RenameField { .. }) => {
                 buttons(item, from).into_iter().find(|b| inside(b.0, (x, y))).map(|b| b.1)
             }
             Item::Slide { .. } if x >= X + W - INSET - SLIDER - 12.0 => {
@@ -392,11 +629,27 @@ impl Settings {
                 }
                 None
             }
-            Item::Themes(_) => {
-                let column = ((x - X - INSET) / (TILE.0 + 12.0)).floor();
-                let row = ((y - from - INSET) / (TILE.1 + 10.0)).floor();
-                let n = row * TILES as f32 + column;
-                (column >= 0.0 && column < TILES as f32 && row >= 0.0 && (n as usize) < PRESETS.len()).then_some(Pick::Theme(n as usize))
+            Item::Themes { custom, .. } => {
+                let total = PRESETS.len() + custom.len() + 1;
+                for n in 0..total {
+                    let tile = theme_tile_area(from, n);
+                    let full = (tile.0, tile.1, tile.2, TILE.1);
+                    if !inside(full, (x, y)) {
+                        continue;
+                    }
+                    if n < PRESETS.len() {
+                        return Some(Pick::Theme(n));
+                    }
+                    let custom_idx = n - PRESETS.len();
+                    if let Some(ct) = custom.get(custom_idx) {
+                        if inside(delete_icon_area(tile), (x, y)) {
+                            return Some(Pick::AskDeleteCustom(ct.id.clone(), ct.name.clone()));
+                        }
+                        return Some(Pick::CustomTheme(ct.id.clone()));
+                    }
+                    return Some(Pick::OpenStudio);
+                }
+                None
             }
             Item::Pets(_) => {
                 let column = ((x - X - INSET) / (PET.0 + 10.0)).floor();
@@ -412,8 +665,74 @@ impl Settings {
         }
     }
 
-    /// A key was pressed. Records it if a shortcut waits for one.
+    /// A character was typed, as the keyboard layout or input method has it.
+    pub fn typed(&mut self, unit: u16) -> Option<Pick> {
+        self.rename_edit.as_ref()?;
+        // Ctrl+V.
+        if unit == 22 {
+            return Some(Pick::PasteName);
+        }
+        if (0xd800..0xdc00).contains(&unit) {
+            self.half = Some(unit);
+            return None;
+        }
+        let units = self.half.take().into_iter().chain([unit]);
+        let text: String = char::decode_utf16(units).filter_map(|c| c.ok()).collect();
+        self.insert(&text);
+        Some(Pick::Quiet)
+    }
+
+    /// Adds to the name being typed, in the place of all that is selected.
+    pub fn insert(&mut self, text: &str) {
+        let Some((_, name)) = &mut self.rename_edit else { return };
+        let mut new = text.chars().filter(|c| !c.is_control()).peekable();
+        if new.peek().is_none() {
+            return;
+        }
+        if std::mem::take(&mut self.rename_all_selected) {
+            name.clear();
+        }
+        let room = 48usize.saturating_sub(name.chars().count());
+        name.extend(new.take(room));
+    }
+
+    /// A key was pressed. Handles delete modal Escape, inline rename keys,
+    /// and shortcut recording.
     pub fn key(&mut self, key: u32) -> Option<Pick> {
+        if self.delete_modal.is_some() {
+            if key == ESCAPE {
+                self.delete_modal = None;
+                return Some(Pick::CancelDeleteCustom);
+            }
+            return None;
+        }
+        if let Some((target, mut name)) = self.rename_edit.take() {
+            let [ctrl, ..] = self.frame.held();
+            if key == ESCAPE {
+                self.rename_all_selected = false;
+                return Some(Pick::Quiet);
+            }
+            if key == ENTER {
+                self.rename_all_selected = false;
+                return Some(Pick::SetCustomName(target, name));
+            }
+            if ctrl && key == 0x41 {
+                // Ctrl+A selects the entire name.
+                self.rename_all_selected = true;
+                self.rename_edit = Some((target, name));
+                return Some(Pick::Quiet);
+            }
+            if key == BACK || key == DELETE {
+                if self.rename_all_selected {
+                    name.clear();
+                    self.rename_all_selected = false;
+                } else {
+                    name.pop();
+                }
+            }
+            self.rename_edit = Some((target, name));
+            return Some(Pick::Quiet);
+        }
         let which = self.listening?;
         if key == ESCAPE {
             self.listening = None;
@@ -456,7 +775,11 @@ impl Settings {
             // Covers what scrolled under the title.
             c.card((SIDE, 0.0, SIZE.0 - SIDE, HEAD_Y - 14.0), 0.0, &c.color((0.115, 0.115, 0.125), 1.0)?);
             c.text.draw(c.dc, self.title, style(22.0, 700.0, Align::Left), (X, 18.0, W, 30.0), &c.white(1.0)?)?;
-            self.draw_tabs(c)
+            self.draw_tabs(c)?;
+            if self.delete_modal.is_some() {
+                self.draw_delete_modal(c)?;
+            }
+            Ok(())
         })
     }
 
@@ -602,7 +925,13 @@ impl Settings {
                 }
                 Ok(())
             }
-            Item::Themes(now) => self.draw_themes(ui, c, *now, y),
+            Item::Themes { active_preset, active_custom, custom } => {
+                self.draw_themes(ui, c, *active_preset, active_custom.as_deref(), custom, y)
+            }
+            Item::StudioBar { back, action } => self.draw_studio_bar(c, *back, action.as_ref(), y),
+            Item::CustomRow { theme, active } => self.draw_custom_row(ui, c, theme, *active, y),
+            Item::Preview(theme) => self.draw_preview(ui, c, theme, y),
+            Item::RenameField { target, name } => self.draw_rename_field(c, target.as_deref(), name, y),
             Item::Pets(now) => draw_pets(ui, c, *now, y),
             Item::Link { label, note, good, button } => {
                 let (area, _) = buttons(item, y).remove(0);
@@ -726,11 +1055,18 @@ impl Settings {
         Ok(())
     }
 
-    fn draw_themes(&self, ui: &Ui, c: &Canvas, now: Option<usize>, y: f32) -> Result<()> {
+    fn draw_themes(
+        &self,
+        ui: &Ui,
+        c: &Canvas,
+        active_preset: Option<usize>,
+        active_custom: Option<&str>,
+        custom: &[CustomTile],
+        y: f32,
+    ) -> Result<()> {
         for (n, p) in PRESETS.iter().enumerate() {
-            let x = X + INSET + (n % TILES) as f32 * (TILE.0 + 12.0);
-            let top = y + INSET + (n / TILES) as f32 * (TILE.1 + 10.0);
-            let area = (x, top, TILE.0, TILE.1 - 24.0);
+            let area = theme_tile_area(y, n);
+            let (x, top) = (area.0, area.1);
             let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref()).or(self.sky.as_ref());
             if p.tree {
                 c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| winter(c, (x, top)))?;
@@ -755,6 +1091,10 @@ impl Settings {
             if p.kit.is_some() {
                 let (fill, line) = match p.corner() {
                     Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
+                    Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
+                    Corner::Sharp => (&icons::SHARP, &icons::SHARP_LINE),
+                    Corner::Hex => (&icons::HEX, &icons::HEX_LINE),
+                    Corner::Bracket => (&icons::BRACKET, &icons::BRACKET_LINE),
                     _ => (&icons::CUT, &icons::CUT_LINE),
                 };
                 let middle = (x + TILE.0 / 2.0, top + 34.0);
@@ -783,12 +1123,359 @@ impl Settings {
             if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
             }
-            let on = now == Some(n);
+            let on = active_custom.is_none() && active_preset == Some(n);
             let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
             c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
             let label = (x, top + TILE.1 - 21.0, TILE.0, 18.0);
             c.text.draw(c.dc, tr(p.name), style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
         }
+
+        // User-created custom theme tiles, always before the special Custom tile.
+        for (idx, ct) in custom.iter().enumerate() {
+            let n = PRESETS.len() + idx;
+            let area = theme_tile_area(y, n);
+            let (x, top) = (area.0, area.1);
+            let thumb = self
+                .custom_thumbs
+                .get(&ct.id)
+                .map(|(_, _, sample)| sample)
+                .or(self.sky.as_ref());
+            if let Some((pixels, side)) = thumb {
+                c.within(area, |c| {
+                    ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)
+                })?;
+            } else {
+                c.card(area, 10.0, &c.color(rgb(ct.tint), 1.0)?);
+            }
+            let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
+            self.draw_custom_badge(
+                c,
+                area,
+                body,
+                ct.back,
+                ct.tint,
+                ct.cover,
+                ct.line,
+                ct.pen,
+                ct.corner,
+                ct.snow,
+                ct.tree,
+                ct.ribbon,
+                ct.angel,
+                ct.has_image,
+            )?;
+            let on = active_custom == Some(ct.id.as_str());
+            let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
+            c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
+
+            // Top-right red delete icon (user-created themes only).
+            let del = delete_icon_area(area);
+            let hover_del = self.at.is_some_and(|at| inside(del, at));
+            let del_bg = if hover_del { RED_600 } else { (0.08, 0.08, 0.1) };
+            c.disc((del.0 + del.2 / 2.0, del.1 + del.3 / 2.0), del.2 / 2.0, &c.color(del_bg, if hover_del { 0.95 } else { 0.72 })?);
+            let trash_color = if hover_del { (1.0, 1.0, 1.0) } else { RED_400 };
+            tinted(c, &icons::TRASH, (del.0 + del.2 / 2.0, del.1 + del.3 / 2.0), 13.0, trash_color, 1.0)?;
+
+            let label = (x, top + TILE.1 - 21.0, TILE.0, 18.0);
+            c.text.draw(c.dc, &ct.name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
+        }
+
+        // Special Custom tile — ALWAYS LAST.
+        let last = PRESETS.len() + custom.len();
+        let area = theme_tile_area(y, last);
+        let over = self.at.is_some_and(|at| inside((area.0, area.1, area.2, TILE.1), at));
+        c.card(area, 10.0, &c.white(if over { 0.14 } else { 0.08 })?);
+        c.frame(area, 10.0, 1.2, &c.white(if over { 0.35 } else { 0.18 })?);
+        tinted(c, &icons::PLUS, (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 22.0, (1.0, 1.0, 1.0), if over { 1.0 } else { 0.75 })?;
+        let label = (area.0, area.1 + TILE.1 - 21.0, TILE.0, 18.0);
+        c.text.draw(c.dc, tr("Custom"), style(12.5, 580.0, Align::Center), label, &c.white(if over { 1.0 } else { 0.8 })?)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_custom_badge(
+        &self,
+        c: &Canvas,
+        tile: Area,
+        body: Area,
+        back: Back,
+        tint: [u8; 3],
+        cover: u32,
+        line: [u8; 3],
+        pen: u32,
+        corner: Corner,
+        snow: bool,
+        tree: bool,
+        ribbon: bool,
+        angel: bool,
+        has_image: bool,
+    ) -> Result<()> {
+        let alpha = if back == Back::Solid { 1.0 } else { (cover as f32 / 100.0 + 0.12).min(1.0) };
+        let mid = (body.0 + body.2 / 2.0, body.1 + body.3 / 2.0);
+        match corner {
+            Corner::Round => {
+                c.pill(body, &c.color(rgb(tint), alpha)?);
+                c.frame(body, body.3 / 2.0, (pen as f32).clamp(1.0, 2.5), &c.color(rgb(line), 0.9)?);
+            }
+            Corner::Cut | Corner::Slash | Corner::Backslash | Corner::Sharp | Corner::Hex | Corner::Bracket => {
+                let (fill, stroke) = match corner {
+                    Corner::Cut => (&icons::CUT, &icons::CUT_LINE),
+                    Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
+                    Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
+                    Corner::Hex => (&icons::HEX, &icons::HEX_LINE),
+                    Corner::Bracket => (&icons::BRACKET, &icons::BRACKET_LINE),
+                    _ => (&icons::SHARP, &icons::SHARP_LINE),
+                };
+                tinted(c, fill, mid, body.2 + 8.0, rgb(tint), alpha)?;
+                tinted(c, stroke, mid, body.2 + 8.0, rgb(line), 0.95)?;
+            }
+        }
+        if tree {
+            snowed_in(c, (tile.0, tile.1), body, rgb(line))?;
+        } else if snow {
+            for (dx, dy, r) in [(16.0_f32, 9.0_f32, 1.0_f32), (29.0, 15.0, 0.9), (44.0, 8.0, 1.1), (56.0, 16.0, 0.9)] {
+                c.disc((body.0 + dx.min(body.2 - 8.0), body.1 + dy.min(body.3 - 4.0)), r, &c.white(0.85)?);
+            }
+        }
+        if ribbon {
+            ribbon::bow(c, (body.0 + 10.0, body.1 + 3.0), 22.0, rgb(line))?;
+        }
+        if angel {
+            for (wx, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
+                angel::wing(c, (wx, body.1 - 2.0), way, 0.2, rgb(line))?;
+            }
+        }
+        if back == Back::Picture && !has_image {
+            tinted(c, &icons::PHOTO, mid, 16.0, (1.0, 1.0, 1.0), 0.9)?;
+        }
+        Ok(())
+    }
+
+    fn draw_studio_bar(&self, c: &Canvas, back: Page, action: Option<&(&'static str, Pick)>, y: f32) -> Result<()> {
+        let back_area = (X + 6.0, y + 7.0, 82.0, 30.0);
+        let over_back = self.at.is_some_and(|at| inside(back_area, at));
+        let ink = if over_back { 1.0 } else { 0.72 };
+        icon(c, &icons::BACK, (back_area.0 + 10.0, back_area.1 + 15.0), 15.0, ink)?;
+        let back_label = if back == Page::Studio { tr("Library") } else { tr("Themes") };
+        c.text.draw(c.dc, back_label, style(13.5, 560.0, Align::Left), (back_area.0 + 22.0, back_area.1, 60.0, 30.0), &c.white(ink)?)?;
+        if let Some((label, _)) = action {
+            let w = wide(label);
+            let area = (X + W - INSET - w, y + 6.0, w, 32.0);
+            let over = self.at.is_some_and(|at| inside(area, at));
+            c.pill(area, &c.color(if over { (0.2, 0.61, 1.0) } else { BLUE }, 1.0)?);
+            c.text.draw(c.dc, label, style(13.5, 620.0, Align::Center), area, &c.white(1.0)?)?;
+        }
+        Ok(())
+    }
+
+    fn draw_custom_row(&self, ui: &Ui, c: &Canvas, theme: &CustomTheme, active: bool, y: f32) -> Result<()> {
+        let thumb_area = (X + INSET, y + 10.0, 74.0, 52.0);
+        let thumb = self
+            .custom_thumbs
+            .get(&theme.id)
+            .map(|(_, _, sample)| sample)
+            .or(self.sky.as_ref());
+        if let Some((pixels, side)) = thumb {
+            c.within(thumb_area, |c| {
+                ui.gpu.rounded(c.dc, pixels, *side, (thumb_area.0 + thumb_area.2 / 2.0, thumb_area.1 + thumb_area.3 / 2.0), thumb_area.2, 8.0)
+            })?;
+        } else {
+            c.card(thumb_area, 8.0, &c.color(rgb(theme.tint), 1.0)?);
+        }
+        let body = (thumb_area.0 + 9.0, thumb_area.1 + 14.0, thumb_area.2 - 18.0, 24.0);
+        self.draw_custom_badge(
+            c,
+            thumb_area,
+            body,
+            theme.back,
+            theme.tint,
+            theme.cover,
+            theme.line,
+            theme.pen,
+            theme.corner,
+            theme.snow,
+            theme.tree,
+            theme.ribbon,
+            theme.angel,
+            theme.image.is_some(),
+        )?;
+        c.frame(thumb_area, 8.0, if active { 2.0 } else { 1.0 }, &if active { c.color(BLUE, 1.0)? } else { c.white(0.15)? });
+
+        let text_x = thumb_area.0 + thumb_area.2 + 14.0;
+        let sub = if active { format!("{} \u{b7} {}", theme.summary(), tr("Active")) } else { theme.summary() };
+        c.text.draw(c.dc, &theme.name, style(14.5, 620.0, Align::Left), (text_x, y + 14.0, 190.0, 22.0), &c.white(1.0)?)?;
+        c.text.draw(c.dc, &sub, style(12.0, 480.0, Align::Left), (text_x, y + 36.0, 190.0, 18.0), &c.white(if active { 0.78 } else { 0.52 })?)?;
+
+        for (area, _, label, is_delete) in custom_row_buttons(theme, active, y) {
+            let over = self.at.is_some_and(|at| inside(area, at));
+            if is_delete {
+                c.card(area, 7.0, &c.color(if over { RED_600 } else { RED_400 }, if over { 0.95 } else { 0.18 })?);
+                tinted(c, &icons::TRASH, (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 14.0, if over { (1.0, 1.0, 1.0) } else { RED_400 }, 1.0)?;
+            } else {
+                let bg = if label == "Apply" {
+                    c.color(if over { (0.2, 0.61, 1.0) } else { BLUE }, 0.92)?
+                } else {
+                    c.white(if over { 0.2 } else { 0.11 })?
+                };
+                c.card(area, 7.0, &bg);
+                c.text.draw(c.dc, tr(label), style(12.0, 580.0, Align::Center), area, &c.white(1.0)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_preview(&self, ui: &Ui, c: &Canvas, theme: &CustomTheme, y: f32) -> Result<()> {
+        let box_area = (X + INSET, y + 12.0, W - INSET * 2.0, PREVIEW_H - 24.0);
+        let bg = self
+            .custom_thumbs
+            .get("__draft__")
+            .or_else(|| self.custom_thumbs.get(&theme.id))
+            .map(|(_, _, sample)| sample)
+            .or(self.sky.as_ref());
+        // Always clip strictly to box_area so large imported images never overflow
+        // into the Save button, header, or controls below.
+        c.within(box_area, |c| {
+            if let Some((pixels, side)) = bg.filter(|_| theme.back != Back::Solid) {
+                let size = box_area.2.max(box_area.3);
+                ui.gpu.rounded(
+                    c.dc,
+                    pixels,
+                    *side,
+                    (box_area.0 + box_area.2 / 2.0, box_area.1 + box_area.3 / 2.0),
+                    size,
+                    0.0,
+                )?;
+            } else {
+                c.card(box_area, 12.0, &c.color((0.08, 0.09, 0.12), 1.0)?);
+            }
+
+            let body_w = 248.0;
+            let body_h = 60.0;
+            let body = (
+                box_area.0 + (box_area.2 - body_w) / 2.0,
+                box_area.1 + (box_area.3 - body_h) / 2.0,
+                body_w,
+                body_h,
+            );
+            let alpha = if theme.back == Back::Solid { 1.0 } else { (theme.cover as f32 / 100.0 + 0.12).min(1.0) };
+            let radius = (theme.round as f32).min(body_h / 2.0);
+            match theme.corner {
+                Corner::Round => {
+                    c.card(body, radius, &c.color(rgb(theme.tint), alpha)?);
+                    c.frame(body, radius, theme.pen as f32, &c.color(rgb(theme.line), theme.edge as f32 / 100.0)?);
+                }
+                Corner::Cut | Corner::Slash | Corner::Backslash | Corner::Sharp | Corner::Hex | Corner::Bracket => {
+                    let (fill, stroke) = match theme.corner {
+                        Corner::Cut => (&icons::CUT, &icons::CUT_LINE),
+                        Corner::Slash => (&icons::SLASH, &icons::SLASH_LINE),
+                        Corner::Backslash => (&icons::BACKSLASH, &icons::BACKSLASH_LINE),
+                        Corner::Hex => (&icons::HEX, &icons::HEX_LINE),
+                        Corner::Bracket => (&icons::BRACKET, &icons::BRACKET_LINE),
+                        _ => (&icons::SHARP, &icons::SHARP_LINE),
+                    };
+                    let mid = (body.0 + body.2 / 2.0, body.1 + body.3 / 2.0);
+                    tinted(c, fill, mid, body.2 + 28.0, rgb(theme.tint), alpha)?;
+                    tinted(c, stroke, mid, body.2 + 28.0, rgb(theme.line), (theme.edge as f32 / 100.0).max(0.25))?;
+                }
+            }
+            if theme.snow {
+                for (dx, dy, r) in [(32.0, 14.0, 1.5), (70.0, 24.0, 1.2), (118.0, 12.0, 1.6), (170.0, 20.0, 1.3), (212.0, 15.0, 1.4)] {
+                    c.disc((body.0 + dx, body.1 + dy), r, &c.white(0.85)?);
+                }
+            }
+            if theme.tree {
+                tree::plant(c, (body.0 + 36.0, body.1 + body.3 - 6.0), 22.0, true)?;
+                tree::plant(c, (body.0 + body.2 - 36.0, body.1 + body.3 - 6.0), 18.0, false)?;
+            }
+            if theme.ribbon {
+                ribbon::bow(c, (body.0 + 18.0, body.1 + 8.0), 34.0, rgb(theme.line))?;
+            }
+            if theme.angel {
+                for (wx, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
+                    angel::wing(c, (wx, body.1 + 2.0), way, 0.34, rgb(theme.line))?;
+                }
+            }
+            let ink = if theme.back == Back::Solid && theme.tint == theme::PAPER {
+                (0.17, 0.09, 0.11)
+            } else {
+                (1.0, 1.0, 1.0)
+            };
+            c.text.draw(c.dc, &theme.name, style(14.5, 640.0, Align::Center), body, &c.color(ink, 0.95)?)?;
+            Ok(())
+        })?;
+        c.frame(box_area, 12.0, 1.0, &c.white(0.14)?);
+        Ok(())
+    }
+
+    fn draw_rename_field(&self, c: &Canvas, target: Option<&str>, name: &str, y: f32) -> Result<()> {
+        let editing = self.rename_edit.as_ref().filter(|(t, _)| t.as_deref() == target);
+        let shown = editing.map_or(name, |(_, s)| s.as_str());
+        let field = (X + INSET, y + 10.0, W - INSET * 2.0 - 96.0, 34.0);
+        let field_bg = if editing.is_some() { (0.06, 0.07, 0.1) } else { (0.09, 0.09, 0.11) };
+        c.card(field, 8.0, &c.color(field_bg, 1.0)?);
+        let border = if editing.is_some() { c.color(BLUE, 0.95)? } else { c.white(0.16)? };
+        c.frame(field, 8.0, if editing.is_some() { 1.6 } else { 1.0 }, &border);
+
+        let text_x = field.0 + 10.0;
+        let text_style = style(14.0, 520.0, Align::Left);
+        let text_w = c.text.width(shown, text_style).unwrap_or(0.0).min(field.2 - 22.0);
+        if editing.is_some() && self.rename_all_selected && !shown.is_empty() {
+            c.card((text_x - 2.0, field.1 + 7.0, text_w + 4.0, 20.0), 4.0, &c.color(BLUE, 0.42)?);
+        }
+        c.text.draw(c.dc, shown, text_style, (text_x, field.1, field.2 - 20.0, field.3), &c.white(1.0)?)?;
+        if editing.is_some() {
+            // Visible caret at the end of the editable text.
+            let cx = (text_x + text_w + 2.0).min(field.0 + field.2 - 8.0);
+            c.card((cx, field.1 + 8.0, 1.8, 18.0), 0.9, &c.color((1.0, 1.0, 1.0), 0.95)?);
+        }
+
+        let btn = (X + W - INSET - 84.0, y + 12.0, 84.0, 30.0);
+        let over = self.at.is_some_and(|at| inside(btn, at));
+        c.card(btn, 8.0, &if editing.is_some() { c.color(BLUE, 0.9)? } else { c.white(if over { 0.2 } else { 0.12 })? });
+        c.text.draw(c.dc, if editing.is_some() { tr("Editing") } else { tr("Rename") }, style(13.0, 580.0, Align::Center), btn, &c.white(1.0)?)?;
+        Ok(())
+    }
+
+    fn draw_delete_modal(&self, c: &Canvas) -> Result<()> {
+        // Backdrop dims the underlying settings UI.
+        c.card((0.0, 0.0, SIZE.0, SIZE.1), 0.0, &c.color((0.0, 0.0, 0.0), 0.58)?);
+        let (card, cancel, delete) = modal_layout();
+        c.card((card.0, card.1 + 6.0, card.2, card.3), 18.0, &c.color((0.0, 0.0, 0.0), 0.4)?);
+        c.card(card, 16.0, &c.color((0.145, 0.145, 0.16), 1.0)?);
+        c.frame(card, 16.0, 1.0, &c.white(0.14)?);
+
+        // 1. Centered trash-can icon at the top.
+        let cx = card.0 + card.2 / 2.0;
+        let icon_y = card.1 + 42.0;
+        c.disc((cx, icon_y), 22.0, &c.color(RED_400, 0.16)?);
+        tinted(c, &icons::TRASH, (cx, icon_y), 22.0, RED_400, 1.0)?;
+
+        // 2. Centered heading.
+        c.text.draw(
+            c.dc,
+            tr("Are you sure you want to delete this theme?"),
+            style(15.5, 680.0, Align::Center),
+            (card.0 + 18.0, card.1 + 78.0, card.2 - 36.0, 30.0),
+            &c.white(1.0)?,
+        )?;
+
+        // 3. Centered warning.
+        c.text.draw(
+            c.dc,
+            tr("This action cannot be undone."),
+            style(13.0, 460.0, Align::Center),
+            (card.0 + 18.0, card.1 + 114.0, card.2 - 36.0, 24.0),
+            &c.white(0.65)?,
+        )?;
+
+        // 4. Centered horizontal row: Cancel (neutral) | Delete (red).
+        let over_cancel = self.at.is_some_and(|at| inside(cancel, at));
+        c.card(cancel, 9.0, &c.white(if over_cancel { 0.22 } else { 0.13 })?);
+        c.text.draw(c.dc, tr("Cancel"), style(13.5, 600.0, Align::Center), cancel, &c.white(1.0)?)?;
+
+        let over_delete = self.at.is_some_and(|at| inside(delete, at));
+        c.card(delete, 9.0, &c.color(if over_delete { (0.93, 0.2, 0.2) } else { RED_600 }, 1.0)?);
+        c.text.draw(c.dc, tr("Delete"), style(13.5, 620.0, Align::Center), delete, &c.white(1.0)?)?;
         Ok(())
     }
 }
@@ -904,6 +1591,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn custom_tile_is_always_last_and_delete_icon_sits_top_right() {
+        for count in [0usize, 1, 7] {
+            let custom: Vec<CustomTile> = (0..count)
+                .map(|i| CustomTile {
+                    id: format!("custom-{i}"),
+                    name: format!("Theme {i}"),
+                    back: crate::theme::Back::Solid,
+                    tint: [20, 30, 40],
+                    cover: 50,
+                    line: [255, 255, 255],
+                    pen: 1,
+                    corner: crate::theme::Corner::Round,
+                    snow: false,
+                    tree: false,
+                    ribbon: false,
+                    angel: false,
+                    has_image: false,
+                })
+                .collect();
+            let item = Item::Themes { active_preset: None, active_custom: None, custom };
+            let total = PRESETS.len() + count + 1;
+            let expected_rows = total.div_ceil(TILES);
+            let h = item.height();
+            let min_h = INSET * 2.0 + expected_rows as f32 * TILE.1 + (expected_rows - 1) as f32 * 10.0;
+            assert!(h >= min_h, "height {h} too small for {count} custom themes (expected >= {min_h})");
+            let custom_btn = theme_tile_area(0.0, total - 1);
+            for i in 0..count {
+                let tile = theme_tile_area(0.0, PRESETS.len() + i);
+                assert!(tile.1 < custom_btn.1 || (tile.1 == custom_btn.1 && tile.0 < custom_btn.0));
+                let del = delete_icon_area(tile);
+                assert!(del.0 >= tile.0 + tile.2 / 2.0);
+                assert!(del.1 >= tile.1 && del.1 + del.3 <= tile.1 + tile.3);
+                assert!(del.0 + del.2 <= tile.0 + tile.2);
+            }
+        }
+    }
+
+    #[test]
+    fn delete_modal_is_centered_with_side_by_side_buttons() {
+        let (card, cancel, delete) = modal_layout();
+        assert!(((card.0 + card.2 / 2.0) - SIZE.0 / 2.0).abs() < 0.01);
+        assert!(((card.1 + card.3 / 2.0) - SIZE.1 / 2.0).abs() < 0.01);
+        assert!((cancel.1 - delete.1).abs() < 0.01);
+        assert!(cancel.0 + cancel.2 < delete.0);
+        assert!(cancel.0 >= card.0 && delete.0 + delete.2 <= card.0 + card.2);
+        assert!(cancel.1 + cancel.3 <= card.1 + card.3);
     }
 
     #[test]

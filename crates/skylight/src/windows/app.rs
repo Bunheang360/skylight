@@ -288,6 +288,7 @@ unsafe extern "system" fn adjust_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         WM_KEYDOWN | WM_SYSKEYDOWN if with(|a| a.settings.as_ref().is_some_and(Settings::listens)) == Some(true) => {
             with(|a| a.adjust(|s, _| Ok(s.key(w.0 as u32))))
         }
+        WM_CHAR => with(|a| a.adjust(|s, _| Ok(s.typed(w.0 as u16)))),
         WM_CLOSE => with(App::close_settings),
         WM_ACTIVATE if w.0 & 0xffff != 0 => {
             let _ = with(App::returned);
