@@ -11,7 +11,7 @@
 use crate::config::Config;
 use crate::i18n::{fill, tr};
 use crate::theme::{
-    from_hsv, hex, to_hsv, unhex, Back, Corner, Spot, Theme, BLUR, COVER, LENT, LIGHT, PEN,
+    from_hsv, hex, to_hsv, unhex, Art, Back, Corner, Spot, Theme, BLUR, COVER, LENT, LIGHT, PEN,
     ROUND, VIVID, ZOOM,
 };
 use serde_json::{json, Map, Value};
@@ -71,6 +71,42 @@ impl CustomTheme {
             image: None,
             spot: Spot::default(),
         }
+    }
+
+    /// A theme that starts as the island looks now. Its picture is copied into
+    /// the store, so the two never depend on each other.
+    pub fn from_theme(id: String, name: String, theme: &Theme, store: &CustomStore) -> Self {
+        let image = match theme.art() {
+            Some(Art::File(path)) => store.import_image(Path::new(&path)).ok(),
+            Some(Art::Own(kit)) => store.import_bytes(crate::sources::picture::packed(kit)).ok(),
+            None => None,
+        };
+        // Without its picture that theme is a plain colour.
+        let back = match theme.back {
+            Back::Picture if image.is_none() => Back::Solid,
+            back => back,
+        };
+        Self {
+            back,
+            tint: theme.tint,
+            cover: theme.cover,
+            blur: theme.blur,
+            vivid: theme.vivid,
+            edge: theme.edge,
+            shine: theme.shine,
+            line: theme.line,
+            pen: theme.pen,
+            corner: theme.corner,
+            round: theme.round,
+            snow: theme.snow,
+            tree: theme.tree,
+            ribbon: theme.ribbon,
+            angel: theme.angel,
+            image,
+            spot: theme.spot(),
+            ..Self::new(id, name)
+        }
+        .tidy()
     }
 
     /// The look of this theme over `base`, whose pictures all stay.
@@ -544,6 +580,29 @@ impl CustomStore {
         Ok(filename)
     }
 
+    /// Like `import_image`, for a picture that comes with the program.
+    fn import_bytes(&self, bytes: &[u8]) -> std::io::Result<String> {
+        let images = self.images_dir();
+        fs::create_dir_all(&images)?;
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let filename = format!("img-{stamp}-{}-{seq}.img", std::process::id());
+        fs::write(images.join(&filename), bytes)?;
+        Ok(filename)
+    }
+
+    /// The first "Custom n" that no theme has.
+    pub fn free_name(&self) -> String {
+        let mut n = self.themes.len() + 1;
+        loop {
+            let name = fill(tr("Custom {n}"), &[("n", &n)]);
+            if self.validate_name(&name, None).is_ok() {
+                return name;
+            }
+            n += 1;
+        }
+    }
+
     pub fn is_image_referenced(&self, filename: &str) -> bool {
         self.themes
             .iter()
@@ -902,6 +961,22 @@ mod tests {
         let copy = fs::read_dir(&dir).unwrap().flatten()
             .find(|f| f.file_name().to_string_lossy().starts_with("themes.json.damaged-")).unwrap();
         assert_eq!(fs::read_to_string(copy.path()).unwrap(), "{ not json");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_theme_starts_from_the_current_look() {
+        let dir = temp_store_dir("current");
+        let mut store = CustomStore::load_from(dir.clone());
+        let mut now = Theme::default();
+        now.apply(11);
+        let made = CustomTheme::from_theme("id".into(), store.free_name(), &now, &store);
+        assert_eq!((made.back, made.tint, made.line, made.corner), (Back::Picture, now.tint, now.line, now.corner));
+        assert!(store.image_path(made.image.as_deref().unwrap()).is_some());
+        assert_eq!(made.spot, now.spot());
+        // A name that is taken is passed over.
+        store.upsert(CustomTheme::new("other".into(), "Custom 2".into())).unwrap();
+        assert_eq!(store.free_name(), "Custom 3");
         fs::remove_dir_all(&dir).unwrap();
     }
 

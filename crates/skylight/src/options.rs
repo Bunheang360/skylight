@@ -348,7 +348,7 @@ impl App {
                     items.push(Item::Head(tr("Your themes")));
                     items.push(Item::Row(
                         Row::new(tr("No custom themes yet"), End::Word(tr("Create")), Pick::NewCustom)
-                            .note(tr("Create unlimited themes with your own image, shape, and colours").into()),
+                            .note(tr("A new theme starts from the look you have now").into()),
                     ));
                 } else {
                     items.push(Item::Head(tr("Your themes")));
@@ -635,11 +635,7 @@ impl App {
             self.sync_plugins()?;
         }
         let items = self.items(page, trouble);
-        let theme = if page == Page::Editor {
-            self.studio_draft.as_ref().map(|d| d.to_theme(&self.custom_store, &self.config.theme)).unwrap_or_else(|| self.config.theme.clone())
-        } else {
-            self.config.theme.clone()
-        };
+        let theme = self.shown_theme();
         match &mut self.settings {
             Some(s) => {
                 s.sync_custom_thumbs(&self.custom_store, self.studio_draft.as_ref());
@@ -761,6 +757,7 @@ impl App {
         self.studio_draft = None;
         self.custom_store.live = crate::custom::lent_image(&self.config.theme);
         self.custom_store.sweep();
+        self.dress()?;
         self.state.quiet = self.config.hide_when_idle;
         self.start(Timer::Trim, Duration::from_secs(1));
         self.look()?;
@@ -810,8 +807,8 @@ impl App {
             }
             Pick::NewCustom => {
                 let id = self.custom_store.next_id();
-                let count = self.custom_store.themes.len() + 1;
-                let draft = CustomTheme::new(id, fill(tr("Custom {n}"), &[("n", &count)]));
+                let name = self.custom_store.free_name();
+                let draft = CustomTheme::from_theme(id, name, &c.theme, &self.custom_store);
                 self.studio_shades = draft.to_theme(&self.custom_store, &c.theme).shades();
                 self.studio_draft = Some(draft);
                 self.custom_trouble = None;
@@ -958,15 +955,14 @@ impl App {
                                 match self.custom_store.upsert(to_save) {
                                     Ok(saved_id) => {
                                         self.custom_trouble = None;
-                                        if c.active_custom.as_deref() == Some(saved_id.as_str()) {
-                                            if let Some(ct) = self.custom_store.get(&saved_id) {
-                                                let old_art = c.theme.art();
-                                                c.theme = ct.to_theme(&self.custom_store, &c.theme);
-                                                if c.theme.art() != old_art {
-                                                    self.loaded = None;
-                                                }
-                                                self.shades = c.theme.shades();
+                                        if let Some(ct) = self.custom_store.get(&saved_id) {
+                                            let old_art = c.theme.art();
+                                            c.active_custom = Some(saved_id);
+                                            c.theme = ct.to_theme(&self.custom_store, &c.theme);
+                                            if c.theme.art() != old_art {
+                                                self.loaded = None;
                                             }
+                                            self.shades = c.theme.shades();
                                         }
                                         self.studio_draft = None;
                                         page = Page::Studio;
@@ -1278,6 +1274,11 @@ impl App {
             self.custom_store.sweep();
         }
         self.follow(&before)?;
+        // Shows the draft as it changes, and the saved look again after it.
+        if window && (page == Page::Editor || (was == Page::Editor && self.config.theme == before.theme)) {
+            self.dress()?;
+            self.refresh()?;
+        }
         // Leaves edits made in the file alone unless something changed here.
         if let_go || (save && (self.config != before || self.save_trouble.is_some())) {
             self.save_config();
@@ -1474,15 +1475,24 @@ impl App {
         }
     }
 
-    /// Gives the island the look from the settings.
+    /// The look on the island: the draft in the theme editor, or else the saved one.
+    pub(super) fn shown_theme(&self) -> Theme {
+        let saved = &self.config.theme;
+        self.studio_draft.as_ref().map_or_else(|| saved.clone(), |d| d.to_theme(&self.custom_store, saved))
+    }
+
+    /// Gives the island the look from the settings, or that of a draft.
     pub(super) fn dress(&mut self) -> Result<()> {
-        let mut theme = self.config.theme.clone();
+        let mut theme = self.shown_theme();
+        // Text and icons stay as the saved look has them, as a change of those
+        // starts the program afresh and would lose a draft.
+        let saved = self.config.theme.clone();
         // A camera is black, so a white island cannot join it.
         if theme.paper() && self.windows.camera().is_some() {
             theme.tint = if theme.angel { [10, 18, 48] } else { [98, 10, 22] };
         }
         // Much is drawn only once, so a change of ink or icons starts afresh.
-        if self.dressed && (theme.paper(), theme.ribbon, theme.angel) != (on_paper(), cute(), angel()) {
+        if self.dressed && (saved.paper(), saved.ribbon, saved.angel) != (on_paper(), cute(), angel()) {
             // Saving can bring in an edit of the file and come back here, and
             // one new start is enough.
             self.dressed = false;
@@ -1495,10 +1505,11 @@ impl App {
             }
             self.dressed = true;
         }
-        set_paper(theme.paper());
-        set_cute(theme.ribbon);
-        set_angel(theme.angel);
-        set_accent(theme.line);
+        // As above, with no white island under a camera.
+        set_paper(saved.paper() && self.windows.camera().is_none());
+        set_cute(saved.ribbon);
+        set_angel(saved.angel);
+        set_accent(saved.line);
         let glass = theme.back == Back::Glass;
         // Glass must not see itself where it looks at the whole screen.
         self.windows.private(self.config.private || (glass && behind::hides()));
@@ -1528,7 +1539,7 @@ impl App {
     /// Looks at the screen only while glass is on it.
     pub(super) fn watch(&self) {
         let Some(behind) = &self.behind else { return };
-        let seen = self.config.theme.back == Back::Glass && self.drawn.2 > 0.0 && !self.unseen();
+        let seen = self.shown_theme().back == Back::Glass && self.drawn.2 > 0.0 && !self.unseen();
         // A little more than the island, for springs that overshoot.
         behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
     }
@@ -1580,6 +1591,7 @@ impl App {
                 Some(err)
             }
         };
+        self.dress()?;
         self.fill_settings(Some(Page::Editor), trouble)
     }
 
@@ -1605,7 +1617,7 @@ impl App {
             self.save_config();
         }
         // The theme may be another one by now.
-        if self.config.theme.art().as_ref() == Some(&picture.art) {
+        if self.shown_theme().art().as_ref() == Some(&picture.art) {
             self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
             let aspect = picture.size.1 as f32 / picture.size.0.max(1) as f32;
             self.loaded = Some((picture.art, aspect));

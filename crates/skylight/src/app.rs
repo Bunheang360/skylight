@@ -956,7 +956,7 @@ impl App {
         };
         let width = if open { wide } else { size.0 };
         // The Angel theme's wings stick out, and what is beside stays clear.
-        let ears = if self.config.theme.angel { crate::angel::reach(open) } else { 0.0 };
+        let ears = if self.shown_theme().angel { crate::angel::reach(open) } else { 0.0 };
         let reach = if out { width / 2.0 + ears + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + shift + reach)?;
         // Smaller while hidden, so its outline never peeks out.

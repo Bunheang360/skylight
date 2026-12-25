@@ -29,7 +29,7 @@ pub struct Picture {
 }
 
 /// The file that comes with a theme.
-fn packed(kit: Kit) -> &'static [u8] {
+pub fn packed(kit: Kit) -> &'static [u8] {
     match kit {
         Kit::Edgerunners => include_bytes!("../../assets/themes/edgerunners.jpg"),
         Kit::Spider => include_bytes!("../../assets/themes/spider.jpg"),
