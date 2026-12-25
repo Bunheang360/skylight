@@ -1,6 +1,7 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
 use crate::i18n::Lang;
+use crate::pets::Animal;
 use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
 use notify::{event::{ModifyKind, RenameMode}, EventKind, RecursiveMode, Watcher};
 use std::{
@@ -141,6 +142,15 @@ pub struct Config {
     /// Battery level to warn at.
     pub low: u32,
     pub memory: Memory,
+    /// The animal that lives on the closed bar, if one does.
+    pub pet: Option<Animal>,
+    /// It comes by in a card of its own now and then.
+    pub visits: bool,
+    /// About how many minutes until it does so again.
+    pub visit_minutes: u32,
+    /// It also comes when an AI tool is done, and after a notification.
+    pub visit_done: bool,
+    pub visit_notice: bool,
     /// Slide away when nothing is active instead of leaving an empty pill.
     pub hide_when_idle: bool,
     /// Wide bar instead of the small pill.
@@ -235,7 +245,7 @@ impl Default for Config {
         Self { theme: Theme::default(), notch: false, notch_split: false, split_long: false, fullscreen: false,
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
-            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
+            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
             hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::System, font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
@@ -507,6 +517,11 @@ impl Config {
                         _ => Memory::Open,
                     }
                 }
+                "pet" => c.pet = Animal::named(value),
+                "pet_visits" => c.visits = on,
+                "pet_minutes" => c.visit_minutes = number(45).clamp(5, 600),
+                "pet_after_ai" => c.visit_done = on,
+                "pet_after_notifications" => c.visit_notice = on,
                 "hide_when_idle" => c.hide_when_idle = on,
                 "wide" => c.wide = on,
                 "lyrics" => c.lyrics = on,
@@ -621,7 +636,16 @@ impl Config {
              low_battery = {}\n\
              bluetooth_alerts = {}\n\
              # Memory use: off, open (in the open island), or bar (always).\n\
-             memory = {}\n",
+             memory = {}\n\
+             # A small animal on the closed bar that reacts to music and builds.\n\
+             pet = {}\n\
+             # The pet comes by in a card of its own now and then.\n\
+             pet_visits = {}\n\
+             # About how many minutes until it does so again.\n\
+             pet_minutes = {}\n\
+             # It also comes when an AI tool is done, and after notifications.\n\
+             pet_after_ai = {}\n\
+             pet_after_notifications = {}\n",
             match t.back {
                 Back::Solid => "solid",
                 Back::Glass => "glass",
@@ -649,6 +673,7 @@ impl Config {
                 Memory::Open => "open",
                 Memory::Bar => "bar",
             },
+            self.pet.map_or("no".into(), |p| p.name().to_lowercase()), yes(self.visits), self.visit_minutes, yes(self.visit_done), yes(self.visit_notice),
         );
         looks + &format!(
             "\
@@ -1127,7 +1152,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
-        "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
+        "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "pet_visits", "pet_after_ai", "pet_after_notifications",
     ];
     if BOOLS.contains(&key) { return matches!(value, "yes" | "true" | "on" | "1" | "no" | "false" | "off" | "0"); }
     match key {
@@ -1139,8 +1164,9 @@ fn valid_value(key: &str, value: &str) -> bool {
         "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
         "auto_hide" => matches!(value, "off" | "apps" | "always"),
         "animations" => matches!(value, "windows" | "on" | "off"),
-        "low_battery" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
+        "low_battery" | "pet_minutes" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
         "memory" => matches!(value, "off" | "open" | "bar"),
+        "pet" => matches!(value, "no" | "off") || Animal::named(value).is_some(),
         "language" => matches!(value, "system" | "english" | "chinese"),
         "discord_app" => value.is_empty() || discord_id(value).is_some(),
         _ => match slot(key) {
@@ -1213,6 +1239,11 @@ mod tests {
             devices: false,
             low: 15,
             memory: Memory::Bar,
+            pet: Some(Animal::RedPanda),
+            visits: false,
+            visit_minutes: 90,
+            visit_done: true,
+            visit_notice: true,
             hide_when_idle: true,
             wide: false,
             lyrics: false,
@@ -1287,6 +1318,27 @@ mod tests {
             assert_eq!(discord_id(junk), None, "{junk}");
         }
         assert_eq!(Config::parse("discord_app = hello").discord_app, "");
+    }
+
+    #[test]
+    fn there_is_no_pet_until_someone_wants_one() {
+        for none in ["wide = yes", "pet = no", "pet = dragon"] {
+            assert_eq!(Config::parse(none), Config { pet: None, ..Config::parse(none) }, "{none}");
+        }
+        for pet in Animal::ALL {
+            let text = format!("pet = {}", pet.name().to_lowercase());
+            assert_eq!(Config::parse(&text).pet, Some(pet));
+            assert!(valid_value("pet", pet.name()));
+        }
+        assert!(valid_value("pet", "no") && !valid_value("pet", "dragon"));
+        // It comes by unless told not to.
+        assert!(Config::parse("pet = fox").visits && !Config::parse("pet_visits = no").visits);
+        // How often is up to the user, within reason, and the rest is off at first.
+        let every = |text: &str| Config::parse(text).visit_minutes;
+        assert_eq!((every("pet = fox"), every("pet_minutes = 20"), every("pet_minutes = 0"), every("pet_minutes = x")), (45, 20, 5, 45));
+        assert!(!Config::default().visit_done && !Config::default().visit_notice);
+        assert!(valid_value("pet_minutes", "20") && !valid_value("pet_minutes", "often"));
+        assert!(valid_value("pet_visits", "no") && !valid_value("pet_visits", "often"));
     }
 
     #[test]

@@ -18,12 +18,14 @@ pub mod menu;
 pub mod music;
 pub mod notice;
 pub mod parts;
+pub mod pet;
 pub mod plugin;
 pub mod run;
 pub mod status;
 pub mod tick;
 pub mod todo;
 pub mod touch;
+pub mod visit;
 pub mod voice;
 
 use crate::ui::{Layer, Ui};

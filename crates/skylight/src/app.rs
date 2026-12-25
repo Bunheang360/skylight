@@ -2,6 +2,7 @@
 
 use crate::config::{Config, Hide, Memory as Shown, Motion};
 use crate::guide::{self, Stage};
+use crate::island::pet::{Errand, Mind, Why};
 use crate::island::pull::{self, Bend, Pull, Step};
 use crate::island::state::{Edge, Kind, State, View};
 use crate::settings::Settings;
@@ -19,11 +20,13 @@ use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
+use crate::views::pet::{self, Pet};
 use crate::views::plugin::Plugins;
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::todo::Todo;
 use crate::views::extras::{self, Extras, Part};
+use crate::views::visit::{self, Visit};
 use crate::views::voice::Voice;
 use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
@@ -60,6 +63,11 @@ const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
+/// Seconds until the pet comes by again, for each minute the user chose. They
+/// take turns, so that it stays a surprise. When it would be in the way it tries
+/// again a little later.
+const VISITS: [u64; 4] = [54, 72, 60, 48];
+const LATER: Duration = Duration::from_secs(5 * 60);
 /// How long a crossed out task stays to be seen.
 const CROSSED: Duration = Duration::from_millis(700);
 /// Called back over an app window, it opens only after this long.
@@ -130,6 +138,10 @@ enum Timer {
     Cross,
     /// The power mode changed, and an app may tell of that too.
     Mode,
+    /// The pet's mood changes, or its nap ends.
+    Pet,
+    /// The pet comes by in a card of its own.
+    Visit,
 }
 
 pub struct App {
@@ -199,6 +211,15 @@ pub struct App {
     /// Memory is low, until it is well below that again.
     tight: bool,
     beat: u32,
+    pet: Option<Pet>,
+    mind: Mind,
+    /// The pet's part of the closed bar, on the canvas, while it is there.
+    perch: Option<(f32, f32)>,
+    /// The pointer is on it.
+    petted: bool,
+    /// How often it came by in a card of its own.
+    visits: usize,
+    errand: Errand,
     settings: Option<Settings>,
     /// Colours of the theme as the sliders have them. Black alone would forget
     /// its hue.
@@ -250,6 +271,7 @@ struct Views {
     status: Option<StatusView>,
     memory: Option<Memory>,
     plugins: Option<Plugins>,
+    visit: Option<Visit>,
     menu: Option<Menu>,
 }
 
@@ -269,6 +291,7 @@ impl Views {
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
             Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
+            Kind::Pet => self.visit.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
@@ -326,6 +349,7 @@ pub fn run() -> Result<()> {
         a.battery = power::read().map(power::Reading::level);
         a.load_icon();
         a.clock();
+        a.keep_pet()?;
         // To see how a trouble looks without being in a call.
         if guide::pretended().is_some() {
             let found = sources::calls::running().into_iter().find(|p| sources::voice::is(&p.1));
@@ -498,6 +522,12 @@ impl App {
             held: None,
             tight: false,
             beat: 0,
+            pet: None,
+            mind: Mind::default(),
+            perch: None,
+            petted: false,
+            visits: 0,
+            errand: Errand::default(),
             settings: None,
             seen: None,
             behind: None,
@@ -578,7 +608,7 @@ impl App {
         self.extras_right.set(&self.ui, right)
     }
 
-    /// What music, AI and a bubble leave free on a bar that is not split.
+    /// What music, AI, a bubble and the pet leave free on a bar that is not split.
     fn room(&mut self) -> f32 {
         let view = self.state.view();
         let (music, ai) = self.parts(view);
@@ -586,7 +616,7 @@ impl App {
         // What opens is as wide as the bar, with the gear where a bubble is. The
         // bar is in the middle, so what is at one end counts for both.
         let ball = bubble.and_then(|k| self.views.get(k)).map_or(PILL, |a| a.ball());
-        CANVAS.0 - music - ai - (GAP + ball + GAP) * 2.0
+        CANVAS.0 - music - ai - self.pet_room() - (GAP + ball + GAP) * 2.0
     }
 
     /// Whether `x`, from the left end of the closed bar, is on the tasks count.
@@ -597,7 +627,7 @@ impl App {
         if self.pad(view) == 0.0 {
             return false;
         }
-        let right = self.size(view).0 - self.extras_right.width();
+        let right = self.size(view).0 - self.den(view) - self.extras_right.width();
         self.extras.on_tasks(x) || self.extras_right.on_tasks(x - right)
     }
 
@@ -625,9 +655,9 @@ impl App {
         let View::Bar { bubble, .. } = view else { return 0.0 };
         let pad = self.extras.width().max(self.extras_right.width());
         let (one, other) = self.base_wings(view);
-        // A bubble hangs off the right end.
+        // The pet is at the right end, and a bubble hangs off it.
         let ball = bubble.and_then(|k| self.views.get(k)).map_or(0.0, |a| GAP + a.ball());
-        let room = (CANVAS.0 - camera.width) / 2.0 - one.max(other + ball);
+        let room = (CANVAS.0 - camera.width) / 2.0 - one.max(other + self.pet_room() + ball);
         if pad <= room { pad } else { 0.0 }
     }
 
@@ -651,7 +681,26 @@ impl App {
     fn reach(&mut self, camera: f32) -> (f32, f32) {
         let (music, ai) = self.state.sides();
         let (one, other) = self.wings(View::Bar { music, ai, bubble: None });
-        (camera / 2.0 + one, camera / 2.0 + other)
+        (camera / 2.0 + one, camera / 2.0 + other + self.pet_room())
+    }
+
+    /// What the pet needs, if there is one.
+    fn pet_room(&self) -> f32 {
+        if self.pet.is_some() { pet::ROOM } else { 0.0 }
+    }
+
+    /// What the closed bar gets wider by for the pet, at its right end. An
+    /// empty one has room enough, except beside a camera.
+    fn den(&mut self, view: View) -> f32 {
+        let split = self.split();
+        let wanted = match view {
+            _ if self.pet.is_none() => false,
+            View::Compact { .. } => true,
+            View::Bar { .. } => split || self.extras.width() > 0.0 || self.parts(view) != (0.0, 0.0),
+            View::Idle => split && !self.state.quiet,
+            _ => false,
+        };
+        if wanted { pet::ROOM } else { 0.0 }
     }
 
     /// Puts the views of an open card in their places, before they are
@@ -715,15 +764,21 @@ impl App {
 
     fn size(&mut self, view: View) -> (f32, f32) {
         let usual = self.usual_size(view);
+        let den = self.den(view);
+        let usual = (usual.0 + den, usual.1);
         match self.camera {
             None => usual,
             // With nothing to say it is just the camera.
             Some(c) if view == View::Hidden => (c.width, 0.0),
-            Some(c) if view == View::Idle => (c.width, c.height),
+            Some(c) if view == View::Idle => match self.pet {
+                Some(_) if den > 0.0 => (c.width + den, row(c.height)),
+                Some(_) if !self.state.quiet => (usual.0.max(c.width), usual.1 + c.height),
+                _ => (c.width, c.height),
+            },
             // Split, the bar is in line with the camera.
             Some(c) if self.split() && matches!(view, View::Bar { .. }) => {
                 let (one, other) = self.wings(view);
-                (c.width + one + other, row(c.height))
+                (c.width + one + other + den, row(c.height))
             }
             Some(c) => match self.opened.filter(|o| o.pair && matches!(view, View::Expanded(_))) {
                 // As tall as the taller of its two sides.
@@ -785,11 +840,15 @@ impl App {
         let size = self.size(view);
         let old = self.area;
         let parts = self.parts(view);
+        let den = self.den(view);
         // Where the two parts of the wide bar start, and how far the middle of
         // the island is from the middle of the screen.
         let own = if matches!(view, View::Bar { .. }) { own } else { 0.0 };
         let (first, second, shift) = match self.camera {
-            Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.base_wings(view), c.width),
+            Some(c) if split && matches!(view, View::Bar { .. } | View::Idle) => {
+                let (first, second, shift) = split_bar(parts, self.base_wings(view), c.width);
+                (first, second, shift + den / 2.0)
+            }
             // Under a camera, the two may be narrower than what they hang from.
             _ => {
                 let whole = own + parts.0 + parts.1;
@@ -834,7 +893,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -874,6 +933,8 @@ impl App {
         let beside = split && !open;
         let lift = if beside { (row(below) - PILL) / 2.0 } else { below };
         self.main.lower(&self.ui, lift)?;
+        // The views stay in the middle of what the pet leaves them.
+        self.main.shift(&self.ui, if split { 0.0 } else { -den / 2.0 })?;
         self.bubble.hang(&self.ui, if beside { 0.0 } else { below })?;
         self.bubble.lower(&self.ui, if beside { lift } else { 0.0 })?;
         // Under the camera the closed bar keeps the pill's round, though the
@@ -955,6 +1016,18 @@ impl App {
         self.follow_music();
 
         let from = left(wide) + shift;
+        let bar = match view {
+            View::Compact { .. } | View::Bar { .. } => true,
+            View::Idle => !self.state.quiet,
+            _ => false,
+        };
+        self.perch = None;
+        if let Some(pet) = self.pet.as_mut().filter(|_| bar) {
+            let (x, own) = pet::perch((from, from + wide), den);
+            // Only an empty bar has room to walk.
+            pet.place(&self.ui, x, lift, if den > 0.0 { 0 } else { pet::reach(wide) })?;
+            self.perch = Some(own);
+        }
         let end = from + wide + if out { ears + GAP + long } else { 0.0 };
         self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
@@ -967,8 +1040,87 @@ impl App {
             self.hover = false;
         }
         self.windows.listen(!gone && !self.unseen());
+        self.follow_pet()?;
         self.follow_keys();
         self.fit()
+    }
+
+    /// Brings the pet, or sends it away, as the settings have it.
+    fn keep_pet(&mut self) -> Result<()> {
+        if let Some(pet) = self.pet.take() {
+            pet.remove(&self.main)?;
+        }
+        if let Some(animal) = self.config.pet {
+            self.pet = Some(Pet::new(&self.ui, &self.main, animal)?);
+            self.mind.stir(Instant::now());
+        }
+        self.plan_visit();
+        Ok(())
+    }
+
+    pub(super) fn plan_visit(&mut self) {
+        if self.config.pet.is_some() && self.config.visits {
+            self.start(Timer::Visit, Duration::from_secs(u64::from(self.config.visit_minutes) * VISITS[self.visits % VISITS.len()]));
+        } else {
+            self.stop(Timer::Visit);
+        }
+    }
+
+    /// Whether the pet may come by. Not while the island is in use or away for
+    /// good, nor in a call or a round of the focus timer.
+    fn welcome(&self) -> bool {
+        let used = self.hover || self.typing() || matches!(self.state.view(), View::Expanded(_));
+        let away = self.unseen() || (self.gone() && !self.config.alerts);
+        let busy = self.state.is_live(Kind::Call) || self.views.focus.as_ref().is_some_and(Focus::running);
+        !used && !away && !busy
+    }
+
+    /// The pet comes by in a card of its own. New here, it says hello.
+    pub(super) fn visit(&mut self, why: Why) -> Result<()> {
+        let Some(animal) = self.config.pet else { return Ok(()) };
+        if let Some(old) = self.views.visit.take() {
+            old.remove(&self.main)?;
+        }
+        let times = if why == Why::New { 0 } else { self.visits + 1 };
+        self.visits = times;
+        self.views.visit = Some(Visit::new(&self.ui, &self.main, animal, why, times)?);
+        self.plan_visit();
+        self.alert(Kind::Pet)
+    }
+
+    /// The time of a card is over. The pet comes after it, if it is about
+    /// something the pet should come for.
+    fn follow_up(&mut self) -> Result<()> {
+        // Another card had to wait and comes first.
+        if matches!(self.state.view(), View::Expanded(_)) {
+            return Ok(());
+        }
+        match self.errand.go(Instant::now()) {
+            Some(why) if self.welcome() => self.visit(why),
+            _ => Ok(()),
+        }
+    }
+
+    /// Shows the pet's mood, and looks again when that will change.
+    fn follow_pet(&mut self) -> Result<()> {
+        let seen = self.perch.is_some() && !self.unseen();
+        let now = Instant::now();
+        let acts = self.pet.as_ref().filter(|_| self.ui.motion).map_or(&[][..], Pet::acts);
+        let mood = self.mind.look(now, seen, acts);
+        if let Some(pet) = &mut self.pet {
+            pet.play(&self.ui, seen.then_some(mood))?;
+        }
+        match self.mind.next(now).filter(|_| seen) {
+            Some(after) => self.start(Timer::Pet, after),
+            None => self.stop(Timer::Pet),
+        }
+        Ok(())
+    }
+
+    fn on_pet(&self, x: f32, y: f32) -> bool {
+        let aside = self.pet.as_ref().map_or(0.0, |p| p.aside(&self.ui));
+        let own = x + self.start_x - aside;
+        self.perch.is_some_and(|p| own >= p.0 && own <= p.1) && self.on_island(x, y)
     }
 
     /// Made way, and nothing of it shows.
@@ -1163,6 +1315,9 @@ impl App {
         let seen = self.state.view() == View::Expanded(Kind::Ai) || self.opened.is_some_and(|o| o.pair);
         let reading = (self.hover || self.typing()) && seen;
         if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
+            if self.config.visit_done && !news.waiting {
+                self.errand.hear(Why::Done, Instant::now());
+            }
             if let Some(view) = &mut self.views.ai {
                 view.announce(&self.ui, Some(news))?;
             }
@@ -1344,6 +1499,11 @@ impl App {
             self.views.runs = Some(Runs::new(&self.ui, &self.main, &self.bubble)?);
         }
         let Some(view) = &mut self.views.runs else { return Ok(()) };
+        let now = Instant::now();
+        match run.code {
+            Some(code) => self.mind.built(code == 0, now),
+            None => self.mind.stir(now),
+        }
         let news = view.apply(&self.ui, run)?;
         self.state.set_live(Kind::Run, true);
         self.start(Timer::Second, Duration::from_secs(1));
@@ -1605,6 +1765,9 @@ impl App {
         }
         // It may be the first of the chat app, which then is connected.
         self.fill_settings(Some(Page::Talk), None)?;
+        if self.config.visit_notice {
+            self.errand.hear(Why::Notice, Instant::now());
+        }
         self.alert(Kind::Notice)
     }
 
@@ -1632,6 +1795,8 @@ impl App {
     fn next_alert(&mut self) -> Result<()> {
         while let Some(kind) = self.later.pop() {
             let current = match kind {
+                // It comes another time.
+                Kind::Pet => false,
                 Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
                 Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
                 _ => true,
@@ -1664,6 +1829,7 @@ impl App {
         let track = track.filter(|t| !t.title.is_empty());
         // Paused players stay reachable by hovering.
         self.state.set_ready(Kind::Music, track.is_some());
+        self.mind.play(track.as_ref().is_some_and(|t| t.playing), Instant::now());
         let Some(track) = track else {
             self.state.set_live(Kind::Music, false);
             return self.refresh();
@@ -1727,6 +1893,7 @@ impl App {
         if matches!(view, View::Bar { .. }) && self.on_tasks(view, x) {
             return Some(Kind::Todo);
         }
+        let den = self.den(view);
         match view {
             View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } if beyond => Some(kind),
             View::Compact { main, .. } => Some(main),
@@ -1738,7 +1905,7 @@ impl App {
                     None => {
                         let (first, second) = self.parts(view);
                         let own = self.extras.width();
-                        own + first + (self.size(view).0 - own - first - second).max(0.0) / 2.0
+                        own + first + (self.size(view).0 - den - own - first - second).max(0.0) / 2.0
                     }
                 };
                 if music && (x < edge || !ai) { Some(Kind::Music) } else { ai.then_some(Kind::Ai) }
@@ -1817,15 +1984,28 @@ impl App {
             self.area = self.drawn;
             self.fit()?;
         }
+        let on = self.on_pet(x, y);
+        let was = std::mem::replace(&mut self.petted, on);
+        if self.petted && !was {
+            self.mind.pet(Instant::now());
+            // It would be gone from sight if the island opened now.
+            self.stop(Timer::Open);
+            self.follow_pet()?;
+        } else if was && !self.petted && self.hover && !matches!(self.state.view(), View::Expanded(_)) {
+            self.start(Timer::Open, OPEN);
+        }
         if !self.hover {
             self.hover = true;
+            self.mind.stir(Instant::now());
             // A paused song may have been put away to save memory.
             #[cfg(target_os = "macos")]
             media::wake();
             os::watch_leave(&self.windows)?;
             self.stop(Timer::Close);
             // Over an app it may only be in passing.
-            self.start(Timer::Open, if self.state.peeking() { LINGER } else { OPEN });
+            if !self.petted {
+                self.start(Timer::Open, if self.state.peeking() { LINGER } else { OPEN });
+            }
             self.refresh()?;
         }
         if !self.pull.busy() && self.stretchy() {
@@ -1932,6 +2112,7 @@ impl App {
             menu.unhover(&self.ui)?;
         }
         self.hover = false;
+        self.petted = false;
         self.light(false)?;
         if self.press.is_none() {
             self.relax(0.0)?;
@@ -1997,6 +2178,11 @@ impl App {
             if self.state.view() != View::Expanded(Kind::Menu) {
                 if let Some(menu) = self.views.menu.take() {
                     menu.remove(&self.main)?;
+                }
+            }
+            if self.state.view() != View::Expanded(Kind::Pet) {
+                if let Some(visit) = self.views.visit.take() {
+                    visit.remove(&self.main)?;
                 }
             }
             if let Some(m) = &mut self.views.music {
@@ -2068,6 +2254,10 @@ impl App {
             self.refresh()?;
         } else if id == Timer::Memory as usize {
             self.measure()?;
+        } else if id == Timer::Pet as usize {
+            self.follow_pet()?;
+        } else if id == Timer::Visit as usize {
+            if self.welcome() { self.visit(Why::Passing)? } else { self.start(Timer::Visit, LATER) }
         } else if id == Timer::Second as usize {
             self.second()?;
         } else if id == Timer::Talk as usize {
@@ -2085,9 +2275,13 @@ impl App {
         } else if id == Timer::Alert as usize {
             // While being read or waiting for an answer, look again shortly.
             if self.hover || self.typing() || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+                if self.hover {
+                    self.errand.forget();
+                }
                 self.start(Timer::Alert, Duration::from_secs(1));
             } else {
                 self.end_alert()?;
+                self.follow_up()?;
             }
         } else if id == Timer::Tidy as usize || id == Timer::Minute as usize {
             if let Some(view) = &mut self.views.ai {
@@ -2126,8 +2320,13 @@ impl App {
         if self.gone() && !self.config.alerts && !asks {
             return self.end_alert();
         }
+        self.mind.stir(Instant::now());
         self.state.alert(kind);
-        self.start(Timer::Alert, if kind == Kind::Status { BRIEF } else { ALERT });
+        self.start(Timer::Alert, match kind {
+            Kind::Status => BRIEF,
+            Kind::Pet => visit::STAYS,
+            _ => ALERT,
+        });
         self.shown = None;
         self.refresh()
     }
@@ -2269,7 +2468,7 @@ mod tests {
         for camera in [150.0, 185.0, 230.0] {
             // Nothing, music alone, AI alone with every tool, and both.
             for (first, second) in [(0.0, 0.0), (240.0, 0.0), (0.0, 370.0), (240.0, 130.0), (PILL, 370.0)] {
-                let (left, right) = (camera / 2.0 + first, camera / 2.0 + second);
+                let (left, right) = (camera / 2.0 + first, camera / 2.0 + second + pet::ROOM);
                 for both in [true, false] {
                     let card = opened((left, right), both);
                     let end = card.from + card.width;

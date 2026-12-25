@@ -3,6 +3,7 @@
 
 use crate::guide::{Button, Shown, Step};
 use crate::i18n::{fill, tr};
+use crate::pets::{Animal, COLUMNS, ROWS};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::sources::picture;
@@ -16,6 +17,7 @@ use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
 use crate::views::menu::{End, Page, Pick, Row, Slide, Which};
+use crate::views::pet::dot;
 use crate::views::parts::{self, icon, tinted};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -46,6 +48,9 @@ const INSET: f32 = 16.0;
 const SLIDER: f32 = 200.0;
 const TILES: usize = 5;
 const TILE: (f32, f32) = ((W - 2.0 * INSET - 12.0 * 4.0) / 5.0, 92.0);
+/// The same for the pets.
+const PETS: usize = 6;
+const PET: (f32, f32) = ((W - 2.0 * INSET - 10.0 * 5.0) / 6.0, 80.0);
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const BLUE: (f32, f32, f32) = (0.04, 0.52, 1.0);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
@@ -72,10 +77,11 @@ const SWITCH: (f32, f32) = (42.0, 25.0);
 const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
-const TABS: [Tab; 12] = [
+const TABS: [Tab; 13] = [
     (Page::Look, "Appearance", &icons::DROP, (0.35, 0.34, 0.84)),
     (Page::Island, "Island", &icons::ISLAND, (0.3, 0.3, 0.33)),
     (Page::Bar, "Bar", &icons::STAR, (0.93, 0.42, 0.62)),
+    (Page::Pet, "Pet", &icons::PAW, (0.72, 0.48, 0.3)),
     (Page::Notices, "Alerts", &icons::BELL, (1.0, 0.27, 0.23)),
     (Page::Music, "Music", &icons::NOTE, (0.98, 0.18, 0.38)),
     (Page::Ai, "AI tools", &icons::PROMPT, (0.85, 0.47, 0.2)),
@@ -95,6 +101,8 @@ pub enum Item {
     Choice { label: &'static str, note: String, options: Vec<&'static str>, at: Option<usize>, what: Which },
     /// All themes, and the one now in use.
     Themes(Option<usize>),
+    /// All pets, and the one on the bar.
+    Pets(Option<Animal>),
     /// A shortcut, by its place in the settings.
     Key { label: &'static str, value: String, which: usize },
     /// Something to connect: its name, how that is going, and the button.
@@ -116,6 +124,7 @@ impl Item {
             Self::Plugin(p) => if p.about.text.is_empty() { 66.0 } else { 85.0 },
             Self::Guide(_) => GUIDE,
             Self::Themes(_) => INSET * 2.0 + (TILE.1 + 10.0) * PRESETS.len().div_ceil(TILES) as f32 - 10.0,
+            Self::Pets(_) => INSET * 2.0 + (PET.1 + 10.0) * (Animal::ALL.len() + 1).div_ceil(PETS) as f32 + 12.0,
             _ => 46.0,
         }
     }
@@ -389,6 +398,12 @@ impl Settings {
                 let n = row * TILES as f32 + column;
                 (column >= 0.0 && column < TILES as f32 && row >= 0.0 && (n as usize) < PRESETS.len()).then_some(Pick::Theme(n as usize))
             }
+            Item::Pets(_) => {
+                let column = ((x - X - INSET) / (PET.0 + 10.0)).floor();
+                let row = ((y - from - INSET) / (PET.1 + 10.0)).floor();
+                let n = row * PETS as f32 + column;
+                (column >= 0.0 && column < PETS as f32 && row >= 0.0 && (n as usize) <= Animal::ALL.len()).then(|| Pick::Pet(pet(n as usize)))
+            }
             Item::Key { which, .. } => {
                 self.listening = Some(*which);
                 Some(Pick::Listen)
@@ -588,6 +603,7 @@ impl Settings {
                 Ok(())
             }
             Item::Themes(now) => self.draw_themes(ui, c, *now, y),
+            Item::Pets(now) => draw_pets(ui, c, *now, y),
             Item::Link { label, note, good, button } => {
                 let (area, _) = buttons(item, y).remove(0);
                 let mut x = X + INSET;
@@ -775,6 +791,36 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// The pet on this tile. The first has none.
+fn pet(tile: usize) -> Option<Animal> {
+    Some(Animal::ALL[tile.checked_sub(1)?])
+}
+
+fn draw_pets(ui: &Ui, c: &Canvas, now: Option<Animal>, y: f32) -> Result<()> {
+    // As large as on the bar, and on whole pixels like there.
+    let dot = dot(ui.scale) / ui.scale;
+    let whole = |v: f32| (v * ui.scale).round() / ui.scale;
+    for n in 0..=Animal::ALL.len() {
+        let (pet, on) = (pet(n), pet(n) == now);
+        let x = X + INSET + (n % PETS) as f32 * (PET.0 + 10.0);
+        let top = y + INSET + (n / PETS) as f32 * (PET.1 + 10.0);
+        let area = (x, top, PET.0, PET.1 - 24.0);
+        c.card(area, 10.0, &c.color((0.0, 0.0, 0.0), 0.55)?);
+        if let Some(pet) = pet {
+            let corner = (x + (PET.0 - dot * COLUMNS as f32) / 2.0, top + (area.3 - dot * ROWS as f32) / 2.0);
+            pet.portrait().paint(c, (whole(corner.0), whole(corner.1)), dot)?;
+        }
+        let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
+        c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
+        let label = (x - 4.0, top + PET.1 - 21.0, PET.0 + 8.0, 18.0);
+        let style = style(12.5, if on { 640.0 } else { 520.0 }, Align::Center);
+        c.text.draw(c.dc, tr(pet.map_or("None", Animal::name)), style, label, &c.white(if on { 1.0 } else { 0.7 })?)?;
+    }
+    let below = y + INSET + (PET.1 + 10.0) * (Animal::ALL.len() + 1).div_ceil(PETS) as f32;
+    let note = tr("Dances to music, cares about your builds, and plays by itself when nothing happens");
+    c.text.draw(c.dc, note, style(12.5, 500.0, Align::Left), (X + INSET, below, W - INSET * 2.0, 18.0), &c.white(0.55)?)
 }
 
 /// A switch that ends at `right`.

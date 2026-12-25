@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::guide::Step;
+use crate::island::pet::Why;
 use crate::i18n::{Lang, fill, tr, tr_ctx};
 use crate::settings::Item;
 use crate::sources::voice::BACK;
@@ -375,6 +376,20 @@ impl App {
                     options: vec![tr("Off"), tr("When open"), tr("Always")], at: MEMORY.iter().position(|m| *m == c.memory), what: Which::Memory,
                 });
             }
+            Page::Pet => {
+                items.push(Item::Pets(c.pet));
+                if c.pet.is_some() {
+                    items.push(on(tr("Pops up now and then"), c.visits, Pick::Visits, tr("Just to say hi. Not in calls or focus rounds")));
+                    if c.visits {
+                        items.push(slide(tr("About every"), tr(" min"), (5, 120), c.visit_minutes.min(120), Slide::Visits));
+                    }
+                    items.push(on(tr("Comes when an AI tool is done"), c.visit_done, Pick::VisitDone, tr("Right after the card about it")));
+                    // A Mac lets no app see the notifications of others.
+                    if !cfg!(target_os = "macos") {
+                        items.push(on(tr("Comes after notifications"), c.visit_notice, Pick::VisitNotice, tr("At most once a minute")));
+                    }
+                }
+            }
             Page::Notices => {
                 items.push(on(tr("Charging and power mode"), c.power, Pick::Power, tr("Also low battery and energy saver")));
                 if c.power {
@@ -675,6 +690,7 @@ impl App {
                     Slide::Across => c.theme.spots[slot].across = to,
                     Slide::Down => c.theme.spots[slot].down = to,
                     Slide::Low => c.low = to,
+                    Slide::Visits => c.visit_minutes = to,
                     Slide::Work => c.focus = to,
                     Slide::Rest => c.rest = to,
                     Slide::Hue | Slide::Rich | Slide::Light => {
@@ -727,6 +743,10 @@ impl App {
             Pick::Edge => c.edge ^= true,
             Pick::Alerts => c.alerts ^= true,
             Pick::Stretchy => c.stretchy ^= true,
+            Pick::Pet(pet) => c.pet = pet,
+            Pick::Visits => c.visits ^= true,
+            Pick::VisitDone => c.visit_done ^= true,
+            Pick::VisitNotice => c.visit_notice ^= true,
             Pick::Power => c.power ^= true,
             Pick::Devices => c.devices ^= true,
             Pick::Focus => c.focus_card ^= true,
@@ -966,6 +986,18 @@ impl App {
         }
         if now.hide != before.hide {
             self.look()?;
+        }
+        if now.pet != before.pet {
+            self.keep_pet()?;
+        }
+        if (now.pet, now.visits) != (before.pet, before.visits) {
+            self.plan_visit();
+            // It comes at once, so that one sees what was chosen.
+            if now.pet.is_some() && now.visits {
+                self.visit(Why::New)?;
+            }
+        } else if now.visit_minutes != before.visit_minutes {
+            self.plan_visit();
         }
         if now.memory != before.memory {
             self.measure()?;

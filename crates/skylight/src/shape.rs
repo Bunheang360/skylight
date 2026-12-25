@@ -49,10 +49,13 @@ pub struct Shape {
     haze: CompositionEffectBrush,
     /// Children here are clipped to the outline.
     pub content: ContainerVisual,
+    /// The same for what stays put when the views slide.
+    pub lodge: ContainerVisual,
     /// Pill-sized box that stays centred on the shape as it slides.
     pub pinned: ContainerVisual,
-    /// How far the content sits below its usual place.
+    /// How far the content sits below its usual place, and to the side of it.
     low: f32,
+    aside: f32,
     /// Corner radius of the theme, and the one in use.
     corners: (f32, f32),
     /// Height of the camera housing it hangs against, and whether it is black
@@ -161,14 +164,17 @@ impl Shape {
         }
         content.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         frame.Children()?.InsertAtTop(&content)?;
+        let lodge = c.CreateContainerVisual()?;
+        lodge.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        frame.Children()?.InsertAtTop(&lodge)?;
         frame.SetClip(&c.CreateGeometricClipWithGeometry(&body)?)?;
         let pinned = c.CreateContainerVisual()?;
         pinned.SetSize(ui.v2((PILL, PILL)))?;
         content.Children()?.InsertAtTop(&pinned)?;
         let haze = ui.haze()?;
         let me = Self {
-            size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, layer, haze, content, pinned,
-            low: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size,
+            size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, layer, haze, content, lodge, pinned,
+            low: 0.0, aside: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size,
         };
 
         // Everything follows the animated values every frame.
@@ -256,8 +262,8 @@ impl Shape {
         // The snow goes along with the cards.
         self.jolt(ui, -way, 1.0)?;
         self.content.StopAnimation(&"Offset.X".into())?;
-        self.content.SetOffset(Vector3 { x: way * 54.0 * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
-        ui.spring(&self.content, "Offset.X", 0.0)
+        self.content.SetOffset(Vector3 { x: (self.aside + way * 54.0) * ui.scale, y: self.low * ui.scale, z: 0.0 })?;
+        ui.spring(&self.content, "Offset.X", self.aside * ui.scale)
     }
 
     /// Blurring the whole view costs a little even at zero, so end it.
@@ -277,6 +283,16 @@ impl Shape {
         }
         self.low = by;
         ui.spring(&self.content, "Offset.Y", by * ui.scale)
+    }
+
+    /// Moves the content to the side, by whole pixels so that text stays sharp.
+    pub fn shift(&mut self, ui: &Ui, by: f32) -> Result<()> {
+        let by = (by * ui.scale).round() / ui.scale;
+        if self.aside == by {
+            return Ok(());
+        }
+        self.aside = by;
+        ui.spring(&self.content, "Offset.X", by * ui.scale)
     }
 
     /// Moves the whole shape down.

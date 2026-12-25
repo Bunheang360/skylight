@@ -20,6 +20,8 @@ pub enum Kind {
     Memory,
     /// Cards of plugins.
     Plugin,
+    /// The pet comes by. Only as an alert.
+    Pet,
     /// Settings.
     Menu,
 }
@@ -117,6 +119,10 @@ impl State {
     fn main(&self) -> Option<Kind> {
         let off = self.no_ai || self.ai_off_bar;
         self.picked.filter(|k| !(off && *k == Kind::Ai)).or(self.shown(&self.live).next())
+    }
+
+    pub fn is_live(&self, kind: Kind) -> bool {
+        self.live.contains(&kind)
     }
 
     pub fn set_live(&mut self, kind: Kind, live: bool) {
@@ -343,6 +349,21 @@ mod tests {
         s.set_ready(Plugin, false);
         s.set_live(Plugin, false);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+    }
+
+    #[test]
+    fn the_pet_comes_by_and_leaves_everything_as_it_was() {
+        for hidden in [false, true] {
+            let mut s = with(&[Music]);
+            if hidden {
+                s.hide();
+            }
+            let before = s.view();
+            s.alert(Pet);
+            assert!(s.view() == View::Expanded(Pet) && !s.wanted() && !s.is_live(Pet));
+            s.alert_over();
+            assert_eq!(s.view(), before);
+        }
     }
 
     #[test]
