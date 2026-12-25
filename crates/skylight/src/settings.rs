@@ -231,14 +231,14 @@ fn custom_row_buttons(theme: &CustomTheme, active: bool, y: f32) -> Vec<(Area, P
         ("Rename", Pick::RenameCustom(theme.id.clone())),
         ("Edit", Pick::EditCustom(theme.id.clone())),
     ] {
-        let w = label.len() as f32 * 7.2 + 20.0;
+        let w = units(tr(label)) * 7.2 + 20.0;
         let area = (right - w, by, w, h);
         out.push((area, pick, label, false));
         right -= w + 6.0;
     }
     if !active {
         let label = "Apply";
-        let w = label.len() as f32 * 7.2 + 22.0;
+        let w = units(tr(label)) * 7.2 + 22.0;
         let area = (right - w, by, w, h);
         out.push((area, Pick::CustomTheme(theme.id.clone()), label, false));
     }
@@ -329,6 +329,10 @@ pub struct Settings {
     pub rename_edit: Option<(Option<String>, String)>,
     /// Whether the entire inline rename text is selected (auto Ctrl+A on focus).
     pub rename_all_selected: bool,
+    /// The first half of a character that comes in two.
+    half: Option<u16>,
+    /// The draft's image, read once while its sliders move.
+    draft_source: Option<(String, Vec<u8>, (u32, u32))>,
 }
 
 impl Settings {
@@ -349,6 +353,8 @@ impl Settings {
             delete_modal: None,
             rename_edit: None,
             rename_all_selected: false,
+            half: None,
+            draft_source: None,
         })
     }
 
@@ -402,15 +408,23 @@ impl Settings {
             if needs_load {
                 self.custom_thumbs.remove(&key);
                 if let Some(filename) = wants.as_deref() {
-                    if let Some(path) = store.image_path(filename) {
-                        if let Some(sample) = picture::custom_sample(&path, d.spot) {
-                            self.custom_thumbs.insert(key, (wants, d.spot, sample));
-                        }
+                    if self.draft_source.as_ref().is_none_or(|s| s.0 != filename) {
+                        self.draft_source = store
+                            .image_path(filename)
+                            .and_then(|path| picture::custom_source(&path))
+                            .map(|(pixels, size)| (filename.to_owned(), pixels, size));
+                    }
+                    if let Some((_, pixels, size)) = &self.draft_source {
+                        let sample = picture::custom_crop(pixels, *size, d.spot);
+                        self.custom_thumbs.insert(key, (wants, d.spot, sample));
                     }
                 }
             }
         }
         self.custom_thumbs.retain(|k, _| active_keys.contains(k));
+        if draft.is_none() {
+            self.draft_source = None;
+        }
     }
 
     pub fn fill(&mut self, ui: &Ui, page: Page, items: Vec<Item>, theme: &Theme) -> Result<()> {
@@ -636,7 +650,38 @@ impl Settings {
         }
     }
 
-    /// A key was pressed. Handles delete modal Escape, inline rename typing,
+    /// A character was typed, as the keyboard layout or input method has it.
+    pub fn typed(&mut self, unit: u16) -> Option<Pick> {
+        self.rename_edit.as_ref()?;
+        // Ctrl+V.
+        if unit == 22 {
+            return Some(Pick::PasteName);
+        }
+        if (0xd800..0xdc00).contains(&unit) {
+            self.half = Some(unit);
+            return None;
+        }
+        let units = self.half.take().into_iter().chain([unit]);
+        let text: String = char::decode_utf16(units).filter_map(|c| c.ok()).collect();
+        self.insert(&text);
+        Some(Pick::Quiet)
+    }
+
+    /// Adds to the name being typed, in the place of all that is selected.
+    pub fn insert(&mut self, text: &str) {
+        let Some((_, name)) = &mut self.rename_edit else { return };
+        let mut new = text.chars().filter(|c| !c.is_control()).peekable();
+        if new.peek().is_none() {
+            return;
+        }
+        if std::mem::take(&mut self.rename_all_selected) {
+            name.clear();
+        }
+        let room = 48usize.saturating_sub(name.chars().count());
+        name.extend(new.take(room));
+    }
+
+    /// A key was pressed. Handles delete modal Escape, inline rename keys,
     /// and shortcut recording.
     pub fn key(&mut self, key: u32) -> Option<Pick> {
         if self.delete_modal.is_some() {
@@ -647,7 +692,7 @@ impl Settings {
             return None;
         }
         if let Some((target, mut name)) = self.rename_edit.take() {
-            let [ctrl, _, shifted, _] = self.frame.held();
+            let [ctrl, ..] = self.frame.held();
             if key == ESCAPE {
                 self.rename_all_selected = false;
                 return Some(Pick::Quiet);
@@ -668,26 +713,6 @@ impl Settings {
                     self.rename_all_selected = false;
                 } else {
                     name.pop();
-                }
-            } else if !ctrl {
-                let ch = match key {
-                    0x41..=0x5a => {
-                        let c = key as u8 as char;
-                        Some(if shifted { c } else { c.to_ascii_lowercase() })
-                    }
-                    0x30..=0x39 => Some(key as u8 as char),
-                    0x20 => Some(' '),
-                    0xbd => Some(if shifted { '_' } else { '-' }),
-                    _ => None,
-                };
-                if let Some(c) = ch {
-                    if self.rename_all_selected {
-                        name.clear();
-                        self.rename_all_selected = false;
-                    }
-                    if name.chars().count() < 48 {
-                        name.push(c);
-                    }
                 }
             }
             self.rename_edit = Some((target, name));
@@ -1147,7 +1172,7 @@ impl Settings {
         c.frame(area, 10.0, 1.2, &c.white(if over { 0.35 } else { 0.18 })?);
         tinted(c, &icons::PLUS, (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 22.0, (1.0, 1.0, 1.0), if over { 1.0 } else { 0.75 })?;
         let label = (area.0, area.1 + TILE.1 - 21.0, TILE.0, 18.0);
-        c.text.draw(c.dc, "Custom", style(12.5, 580.0, Align::Center), label, &c.white(if over { 1.0 } else { 0.8 })?)?;
+        c.text.draw(c.dc, tr("Custom"), style(12.5, 580.0, Align::Center), label, &c.white(if over { 1.0 } else { 0.8 })?)?;
         Ok(())
     }
 
@@ -1215,7 +1240,7 @@ impl Settings {
         let over_back = self.at.is_some_and(|at| inside(back_area, at));
         let ink = if over_back { 1.0 } else { 0.72 };
         icon(c, &icons::BACK, (back_area.0 + 10.0, back_area.1 + 15.0), 15.0, ink)?;
-        let back_label = if back == Page::Studio { "Library" } else { "Themes" };
+        let back_label = if back == Page::Studio { tr("Library") } else { tr("Themes") };
         c.text.draw(c.dc, back_label, style(13.5, 560.0, Align::Left), (back_area.0 + 22.0, back_area.1, 60.0, 30.0), &c.white(ink)?)?;
         if let Some((label, _)) = action {
             let w = wide(label);
@@ -1261,7 +1286,7 @@ impl Settings {
         c.frame(thumb_area, 8.0, if active { 2.0 } else { 1.0 }, &if active { c.color(BLUE, 1.0)? } else { c.white(0.15)? });
 
         let text_x = thumb_area.0 + thumb_area.2 + 14.0;
-        let sub = if active { format!("{} \u{b7} Active", theme.summary()) } else { theme.summary() };
+        let sub = if active { format!("{} \u{b7} {}", theme.summary(), tr("Active")) } else { theme.summary() };
         c.text.draw(c.dc, &theme.name, style(14.5, 620.0, Align::Left), (text_x, y + 14.0, 190.0, 22.0), &c.white(1.0)?)?;
         c.text.draw(c.dc, &sub, style(12.0, 480.0, Align::Left), (text_x, y + 36.0, 190.0, 18.0), &c.white(if active { 0.78 } else { 0.52 })?)?;
 
@@ -1277,7 +1302,7 @@ impl Settings {
                     c.white(if over { 0.2 } else { 0.11 })?
                 };
                 c.card(area, 7.0, &bg);
-                c.text.draw(c.dc, label, style(12.0, 580.0, Align::Center), area, &c.white(1.0)?)?;
+                c.text.draw(c.dc, tr(label), style(12.0, 580.0, Align::Center), area, &c.white(1.0)?)?;
             }
         }
         Ok(())
@@ -1391,7 +1416,7 @@ impl Settings {
         let btn = (X + W - INSET - 84.0, y + 12.0, 84.0, 30.0);
         let over = self.at.is_some_and(|at| inside(btn, at));
         c.card(btn, 8.0, &if editing.is_some() { c.color(BLUE, 0.9)? } else { c.white(if over { 0.2 } else { 0.12 })? });
-        c.text.draw(c.dc, if editing.is_some() { "Editing" } else { "Rename" }, style(13.0, 580.0, Align::Center), btn, &c.white(1.0)?)?;
+        c.text.draw(c.dc, if editing.is_some() { tr("Editing") } else { tr("Rename") }, style(13.0, 580.0, Align::Center), btn, &c.white(1.0)?)?;
         Ok(())
     }
 
@@ -1412,7 +1437,7 @@ impl Settings {
         // 2. Centered heading.
         c.text.draw(
             c.dc,
-            "Are you sure you want to delete this theme?",
+            tr("Are you sure you want to delete this theme?"),
             style(15.5, 680.0, Align::Center),
             (card.0 + 18.0, card.1 + 78.0, card.2 - 36.0, 30.0),
             &c.white(1.0)?,
@@ -1421,7 +1446,7 @@ impl Settings {
         // 3. Centered warning.
         c.text.draw(
             c.dc,
-            "This action cannot be undone.",
+            tr("This action cannot be undone."),
             style(13.0, 460.0, Align::Center),
             (card.0 + 18.0, card.1 + 114.0, card.2 - 36.0, 24.0),
             &c.white(0.65)?,
@@ -1430,11 +1455,11 @@ impl Settings {
         // 4. Centered horizontal row: Cancel (neutral) | Delete (red).
         let over_cancel = self.at.is_some_and(|at| inside(cancel, at));
         c.card(cancel, 9.0, &c.white(if over_cancel { 0.22 } else { 0.13 })?);
-        c.text.draw(c.dc, "Cancel", style(13.5, 600.0, Align::Center), cancel, &c.white(1.0)?)?;
+        c.text.draw(c.dc, tr("Cancel"), style(13.5, 600.0, Align::Center), cancel, &c.white(1.0)?)?;
 
         let over_delete = self.at.is_some_and(|at| inside(delete, at));
         c.card(delete, 9.0, &c.color(if over_delete { (0.93, 0.2, 0.2) } else { RED_600 }, 1.0)?);
-        c.text.draw(c.dc, "Delete", style(13.5, 620.0, Align::Center), delete, &c.white(1.0)?)?;
+        c.text.draw(c.dc, tr("Delete"), style(13.5, 620.0, Align::Center), delete, &c.white(1.0)?)?;
         Ok(())
     }
 }

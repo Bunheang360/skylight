@@ -1,7 +1,7 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
 use crate::i18n::Lang;
-use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
+use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme, LENT};
 use notify::{event::{ModifyKind, RenameMode}, EventKind, RecursiveMode, Watcher};
 use std::{
     ffi::OsStr,
@@ -273,6 +273,9 @@ fn corner(name: &str) -> Option<Corner> {
 
 /// The slot a line about a picture is for, and what else its name says.
 fn slot(key: &str) -> Option<(usize, &str)> {
+    if let Some(rest) = key.strip_prefix("custom_picture") {
+        return Some((LENT, rest));
+    }
     if let Some(rest) = key.strip_prefix("theme_picture") {
         return Some((0, rest));
     }
@@ -563,6 +566,7 @@ impl Config {
                             c.theme.spots[i] = Spot { zoom, across, down };
                         }
                     }
+                    Some((LENT, "_shown")) => c.theme.lent = value == "yes",
                     _ => {}
                 },
             }
@@ -574,7 +578,7 @@ impl Config {
     fn text(&self) -> String {
         let yes = |b| if b { "yes" } else { "no" };
         let t = &self.theme;
-        let names = std::iter::once("theme").chain(Kit::ALL.into_iter().map(kit_name));
+        let names = std::iter::once("theme").chain(Kit::ALL.into_iter().map(kit_name)).chain(["custom"]);
         let pictures: String = names.zip(&t.pictures).zip(&t.spots).map(|((name, file), s)| {
             let file = file.as_deref().unwrap_or("");
             format!("{name}_picture = {file}\n{name}_picture_place = {} {} {}\n", s.zoom, s.across, s.down)
@@ -600,7 +604,7 @@ impl Config {
              theme_ribbon = {}\n\
              # Wings at the sides, with a pearly inside.\n\
              theme_angel = {}\n\
-             # Size of the corners, and their style: round, cut, slash, backslash or sharp.\n\
+             # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
              # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
@@ -610,6 +614,8 @@ impl Config {
              # Your picture for each theme that has one, and how it sits: zoom, from the\n\
              # left and from the top, in percent.\n\
              {}\
+             # Whether the custom picture is the one shown.\n\
+             custom_picture_shown = {}\n\
              # Hang from the edge of the screen like a notch.\n\
              notch = {}\n\
              # On a Mac with a camera notch: a part of the bar on each side of it.\n\
@@ -642,6 +648,7 @@ impl Config {
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
+            yes(t.lent),
             yes(self.notch), yes(self.notch_split), yes(self.split_long), yes(self.fullscreen),
             match self.hide {
                 Hide::Off => "off",
@@ -1209,8 +1216,8 @@ mod tests {
             theme: Theme {
                 back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, ribbon: true, angel: true, corner: Corner::Backslash, round: 8,
                 kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
-                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
-                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],
+                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into()), Some("/g.png".into())],
+                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }, Spot { zoom: 140, across: 5, down: 6 }],
                 ..Default::default()
             },
             active_custom: Some("ct-42".into()),
@@ -1264,6 +1271,18 @@ mod tests {
         };
         assert_eq!(Config::parse(&c.text()), c);
         assert_eq!(Config::parse(&Config::default().text()), Config::default());
+    }
+
+    #[test]
+    fn a_custom_themes_picture_is_kept_beside_the_users_own() {
+        let mut c = Config::default();
+        c.theme.back = Back::Picture;
+        c.theme.lent = true;
+        c.theme.pictures[0] = Some("/mine.png".into());
+        c.theme.pictures[LENT] = Some("/theirs.png".into());
+        let read = Config::parse(&c.text());
+        assert_eq!(read, c);
+        assert_eq!(read.theme.art(), Some(crate::theme::Art::File("/theirs.png".into())));
     }
 
     #[test]

@@ -117,16 +117,21 @@ pub fn choose_custom_image(store_dir: PathBuf) {
 /// Decodes a custom theme's image into a square BGRA buffer with aspect-preserving
 /// cover framing, zoom, and pan applied for the requested viewport `tall` (h/w).
 pub fn custom_sample(path: &Path, spot: crate::theme::Spot) -> Option<(Vec<u8>, u32)> {
-    const THUMB: u32 = 240;
+    custom_source(path).map(|(src, size)| custom_crop(&src, size, spot))
+}
+
+/// The picture of a custom theme, small enough to crop again and again.
+pub fn custom_source(path: &Path) -> Option<(Vec<u8>, (u32, u32))> {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
     let (src, (sw, sh)) = decode(&bytes, 640).ok()?;
-    if sw == 0 || sh == 0 {
-        return None;
-    }
-    let out_side = THUMB;
+    (sw > 0 && sh > 0).then_some((src, (sw, sh)))
+}
+
+pub fn custom_crop(src: &[u8], (sw, sh): (u32, u32), spot: crate::theme::Spot) -> (Vec<u8>, u32) {
+    let out_side = 240u32;
     let zoom = (spot.zoom.clamp(100, 400) as f32) / 100.0;
     let src_aspect = sw as f32 / sh as f32;
     // Cover-fit the image into the square buffer, then apply zoom.
@@ -154,7 +159,7 @@ pub fn custom_sample(path: &Path, spot: crate::theme::Spot) -> Option<(Vec<u8>, 
             out[di..di + 4].copy_from_slice(&src[si..si + 4]);
         }
     }
-    Some((out, out_side))
+    (out, out_side)
 }
 
 /// Deletes the copy of an icon that is not used any more.
@@ -217,6 +222,9 @@ fn crop(pixels: &[u8], (w, h): (u32, u32)) -> (Vec<u8>, u32) {
 /// replace each other's.
 fn folder(slot: usize) -> PathBuf {
     let all = Config::path().with_file_name("backgrounds");
+    if slot == crate::theme::LENT {
+        return all.join("custom");
+    }
     match Kit::ALL.get(slot.wrapping_sub(1)) {
         Some(Kit::Edgerunners) => all.join("edgerunners"),
         Some(Kit::Spider) => all.join("spider"),

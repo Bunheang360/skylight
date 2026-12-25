@@ -100,6 +100,8 @@ pub enum Pick {
     EditCustom(String),
     RenameCustom(String),
     RenameDraft,
+    /// Puts the clipboard into the name being typed.
+    PasteName,
     SetCustomName(Option<String>, String),
     DuplicateCustom(String),
     AskDeleteCustom(String, String),

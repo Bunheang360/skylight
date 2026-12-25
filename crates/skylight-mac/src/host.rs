@@ -248,6 +248,7 @@ fn virtual_key(code: u16, typed: &str) -> Option<usize> {
         51 => 0x08,
         117 => 0x2e,
         49 => 0x20,
+        36 | 76 => 0x0d,
         _ => match F_KEYS.iter().position(|k| *k == code) {
             Some(n) => 0x70 + n,
             None => {
@@ -301,6 +302,10 @@ fn typed(view: &AnyObject, event: &AnyObject) -> bool {
             send(hwnd(id), WM_CLOSE, WPARAM(0), LPARAM(0));
         } else if let Some(key) = virtual_key(code, &chars) {
             send(hwnd(id), WM_KEYDOWN, WPARAM(key), LPARAM(0));
+        }
+        // And what it writes, for a name being typed.
+        for unit in units(code, &chars, flags) {
+            send(hwnd(id), WM_CHAR, WPARAM(unit as usize), LPARAM(0));
         }
     } else {
         for unit in units(code, &chars, flags) {

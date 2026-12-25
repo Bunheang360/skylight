@@ -433,16 +433,14 @@ impl App {
     fn new() -> Result<Self> {
         let mut config = Config::load();
         crate::i18n::set(config.lang);
-        let custom_store = crate::custom::CustomStore::load();
+        let mut custom_store = crate::custom::CustomStore::load();
         let custom_trouble = custom_store.trouble.clone();
-        if let Some(id) = config.active_custom.clone() {
-            if let Some(ct) = custom_store.get(&id) {
-                config.theme = ct.to_theme(&custom_store);
-            } else {
-                config.active_custom = None;
-                config.theme.apply(0);
-            }
+        // The look itself is in the settings, with any change made since.
+        if config.active_custom.as_deref().is_some_and(|id| custom_store.get(id).is_none()) {
+            config.active_custom = None;
         }
+        custom_store.live = crate::custom::lent_image(&config.theme);
+        custom_store.sweep();
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;

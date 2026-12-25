@@ -9,9 +9,10 @@
 //! ```
 
 use crate::config::Config;
+use crate::i18n::{fill, tr};
 use crate::theme::{
-    from_hsv, hex, to_hsv, unhex, Back, Corner, Spot, Theme, BLUR, COVER, LIGHT, PEN, ROUND,
-    VIVID, ZOOM,
+    from_hsv, hex, to_hsv, unhex, Back, Corner, Spot, Theme, BLUR, COVER, LENT, LIGHT, PEN,
+    ROUND, VIVID, ZOOM,
 };
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -72,33 +73,9 @@ impl CustomTheme {
         }
     }
 
-    pub fn from_theme(id: String, name: String, theme: &Theme, image: Option<String>) -> Self {
-        Self {
-            id,
-            name: tidy_name(&name),
-            back: theme.back,
-            tint: theme.tint,
-            cover: theme.cover,
-            blur: theme.blur,
-            vivid: theme.vivid,
-            edge: theme.edge,
-            shine: theme.shine,
-            line: theme.line,
-            pen: theme.pen,
-            corner: theme.corner,
-            round: theme.round,
-            snow: theme.snow,
-            tree: theme.tree,
-            ribbon: theme.ribbon,
-            angel: theme.angel,
-            image: image.and_then(|s| sanitize_image_name(&s)),
-            spot: theme.spots[0],
-        }
-        .tidy()
-    }
-
-    pub fn to_theme(&self, store: &CustomStore) -> Theme {
-        let mut theme = Theme::default();
+    /// The look of this theme over `base`, whose pictures all stay.
+    pub fn to_theme(&self, store: &CustomStore, base: &Theme) -> Theme {
+        let mut theme = base.clone();
         theme.back = self.back;
         theme.tint = self.tint;
         theme.cover = self.cover;
@@ -116,8 +93,9 @@ impl CustomTheme {
         theme.angel = self.angel;
         theme.kept = None;
         theme.kit = None;
-        theme.spots[0] = self.spot;
-        theme.pictures[0] = self
+        theme.lent = true;
+        theme.spots[LENT] = self.spot;
+        theme.pictures[LENT] = self
             .image
             .as_deref()
             .and_then(|name| store.image_path(name))
@@ -127,12 +105,12 @@ impl CustomTheme {
 
     pub fn summary(&self) -> String {
         let back = match self.back {
-            Back::Solid => "Solid",
-            Back::Glass => "Glass",
-            Back::Picture if self.image.is_some() => "Picture",
-            Back::Picture => "Picture (missing)",
+            Back::Solid => tr("Solid"),
+            Back::Glass => tr("Glass"),
+            Back::Picture if self.image.is_some() => tr("Picture"),
+            Back::Picture => tr("Picture (missing)"),
         };
-        let shape = corner_label(self.corner);
+        let shape = tr(corner_label(self.corner));
         format!("{back} \u{b7} {shape}")
     }
 
@@ -293,6 +271,12 @@ pub struct CustomStore {
     pub dir: PathBuf,
     pub themes: Vec<CustomTheme>,
     pub trouble: Option<String>,
+    /// The image the island is showing, which is not deleted.
+    pub live: Option<String>,
+    /// Not all of the file was understood, so it is copied before a save.
+    damaged: bool,
+    /// The file could not be read, so it is never written over.
+    unreadable: bool,
 }
 
 impl CustomStore {
@@ -309,23 +293,29 @@ impl CustomStore {
             dir,
             themes: vec![],
             trouble: None,
+            live: None,
+            damaged: false,
+            unreadable: false,
         };
         let path = store.index_path();
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return store,
             Err(e) => {
-                store.trouble = Some(format!("Could not read custom themes: {e}"));
+                store.unreadable = true;
+                store.trouble = Some(fill(tr("Could not read custom themes: {e}"), &[("e", &e)]));
                 return store;
             }
         };
         let body = text.trim_start_matches('\u{feff}');
         let Ok(parsed) = serde_json::from_str::<Value>(body) else {
-            store.trouble = Some("Custom themes file is malformed".into());
+            store.damaged = true;
+            store.trouble = Some(tr("Custom themes file is damaged. A copy is kept when you save").into());
             return store;
         };
         let Some(entries) = parsed.get("themes").and_then(Value::as_array) else {
-            store.trouble = Some("Custom themes file is missing its theme list".into());
+            store.damaged = true;
+            store.trouble = Some(tr("Custom themes file is damaged. A copy is kept when you save").into());
             return store;
         };
         let mut skipped = 0usize;
@@ -344,10 +334,8 @@ impl CustomStore {
             store.themes.push(theme);
         }
         if skipped > 0 {
-            store.trouble = Some(format!(
-                "Skipped {skipped} unreadable custom theme {}",
-                if skipped == 1 { "entry" } else { "entries" }
-            ));
+            store.damaged = true;
+            store.trouble = Some(tr("Some custom themes could not be read. A copy of the file is kept when you save").into());
         }
         store
     }
@@ -385,8 +373,17 @@ impl CustomStore {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
-        fs::create_dir_all(&self.dir)
-            .map_err(|e| format!("Could not create custom-themes folder: {e}"))?;
+        let failed = |e: &dyn std::fmt::Display| fill(tr("Could not save custom themes: {e}"), &[("e", &e)]);
+        if self.unreadable {
+            return Err(failed(&tr("the file could not be read")));
+        }
+        fs::create_dir_all(&self.dir).map_err(|e| failed(&e))?;
+        if self.damaged {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+            let copy = self.dir.join(format!("themes.json.damaged-{stamp}"));
+            fs::copy(self.index_path(), copy).map_err(|e| failed(&e))?;
+            self.damaged = false;
+        }
         let mut root = Map::new();
         root.insert("version".into(), json!(1));
         root.insert(
@@ -394,7 +391,7 @@ impl CustomStore {
             Value::Array(self.themes.iter().map(CustomTheme::to_json).collect()),
         );
         let bytes = serde_json::to_string_pretty(&Value::Object(root))
-            .map_err(|e| format!("Could not encode custom themes: {e}"))?
+            .map_err(|e| failed(&e))?
             + "\n";
         let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self
@@ -407,14 +404,14 @@ impl CustomStore {
         })();
         if let Err(e) = wrote {
             let _ = fs::remove_file(&tmp);
-            let msg = format!("Could not save custom themes: {e}");
+            let msg = failed(&e);
             self.trouble = Some(msg.clone());
             return Err(msg);
         }
         let target = self.index_path();
         if let Err(e) = fs::rename(&tmp, &target) {
             let _ = fs::remove_file(&tmp);
-            let msg = format!("Could not save custom themes: {e}");
+            let msg = failed(&e);
             self.trouble = Some(msg.clone());
             return Err(msg);
         }
@@ -429,10 +426,14 @@ impl CustomStore {
         theme = theme.tidy();
         let id = theme.id.clone();
         if let Some(existing) = self.themes.iter_mut().find(|t| t.id == id) {
-            let old_image = existing.image.clone();
-            *existing = theme;
-            self.save()?;
-            if let Some(old) = old_image {
+            let old = std::mem::replace(existing, theme);
+            if let Err(err) = self.save() {
+                if let Some(back) = self.themes.iter_mut().find(|t| t.id == id) {
+                    *back = old;
+                }
+                return Err(err);
+            }
+            if let Some(old) = old.image {
                 self.remove_image_if_unused(&old);
             }
         } else {
@@ -451,7 +452,7 @@ impl CustomStore {
             .themes
             .iter()
             .position(|t| t.id == id)
-            .ok_or_else(|| "Custom theme was not found".to_owned())?;
+            .ok_or_else(|| tr("Custom theme was not found").to_owned())?;
         let old = self.themes[idx].name.clone();
         self.themes[idx].name = clean;
         if let Err(err) = self.save() {
@@ -471,14 +472,14 @@ impl CustomStore {
             .take(MAX_NAME)
             .collect();
         if trimmed.is_empty() {
-            return Err("Theme name cannot be empty".into());
+            return Err(tr("Theme name cannot be empty").into());
         }
         let lower = trimmed.to_ascii_lowercase();
         let taken = self.themes.iter().any(|t| {
             Some(t.id.as_str()) != ignore_id && t.name.to_ascii_lowercase() == lower
         });
         if taken {
-            return Err(format!("A theme named \"{trimmed}\" already exists"));
+            return Err(fill(tr("A theme named \"{name}\" already exists"), &[("name", &trimmed)]));
         }
         Ok(trimmed)
     }
@@ -487,9 +488,9 @@ impl CustomStore {
         let original = self
             .get(id)
             .cloned()
-            .ok_or_else(|| "Custom theme was not found".to_owned())?;
+            .ok_or_else(|| tr("Custom theme was not found").to_owned())?;
         let new_id = self.next_id();
-        let copy_name = tidy_name(&format!("{} Copy", original.name));
+        let copy_name = tidy_name(&fill(tr("{name} Copy"), &[("name", &original.name)]));
         let mut copy = original;
         copy.id = new_id.clone();
         copy.name = copy_name;
@@ -508,7 +509,7 @@ impl CustomStore {
             .themes
             .iter()
             .position(|t| t.id == id)
-            .ok_or_else(|| "Custom theme was not found".to_owned())?;
+            .ok_or_else(|| tr("Custom theme was not found").to_owned())?;
         let removed = self.themes.remove(idx);
         if let Err(err) = self.save() {
             self.themes.insert(idx, removed);
@@ -525,7 +526,7 @@ impl CustomStore {
     pub fn import_image(&self, source: &Path) -> Result<String, String> {
         let images = self.images_dir();
         fs::create_dir_all(&images)
-            .map_err(|e| format!("Could not create images folder: {e}"))?;
+            .map_err(|e| fill(tr("Could not copy image: {e}"), &[("e", &e)]))?;
         let ext = source
             .extension()
             .and_then(|e| e.to_str())
@@ -539,7 +540,7 @@ impl CustomStore {
             .as_millis();
         let filename = format!("img-{stamp}-{}-{seq}.{ext}", std::process::id());
         let dest = images.join(&filename);
-        fs::copy(source, &dest).map_err(|e| format!("Could not copy image: {e}"))?;
+        fs::copy(source, &dest).map_err(|e| fill(tr("Could not copy image: {e}"), &[("e", &e)]))?;
         Ok(filename)
     }
 
@@ -553,7 +554,7 @@ impl CustomStore {
         let Some(clean) = sanitize_image_name(filename) else {
             return;
         };
-        if self.is_image_referenced(&clean) {
+        if self.is_image_referenced(&clean) || self.live.as_deref() == Some(clean.as_str()) {
             return;
         }
         let images = self.images_dir();
@@ -564,14 +565,23 @@ impl CustomStore {
         }
     }
 
-    #[cfg(test)]
-    pub fn cleanup_unreferenced_images(&self) {
+    /// Deletes imported images that no theme uses, such as those of a draft
+    /// that was never saved. Not while a damaged file may still name them.
+    pub fn sweep(&self) {
+        let damaged_copy = fs::read_dir(&self.dir).is_ok_and(|all| {
+            all.flatten().any(|f| f.file_name().to_string_lossy().starts_with("themes.json.damaged-"))
+        });
+        if self.damaged || self.unreadable || damaged_copy {
+            return;
+        }
         let Ok(entries) = fs::read_dir(self.images_dir()) else {
             return;
         };
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str() {
-                self.remove_image_if_unused(name);
+                if name.starts_with("img-") {
+                    self.remove_image_if_unused(name);
+                }
             }
         }
     }
@@ -589,6 +599,12 @@ fn generate_id(existing: &std::collections::HashSet<String>) -> String {
             return candidate;
         }
     }
+}
+
+/// The custom theme image that the island shows.
+pub fn lent_image(theme: &Theme) -> Option<String> {
+    let path = theme.pictures[LENT].as_deref().filter(|_| theme.lent)?;
+    Some(Path::new(path).file_name()?.to_string_lossy().into_owned())
 }
 
 pub fn tidy_name(raw: &str) -> String {
@@ -825,8 +841,8 @@ mod tests {
             back: Back::Picture,
             ..CustomTheme::new("id-1".into(), "Ghost".into())
         };
-        let theme = t.to_theme(&store);
-        assert_eq!(theme.pictures[0], None);
+        let theme = t.to_theme(&store, &Theme::default());
+        assert_eq!(theme.pictures[LENT], None);
         assert_eq!(theme.art(), None);
 
         fs::remove_dir_all(&dir).unwrap();
@@ -839,11 +855,11 @@ mod tests {
         let store = CustomStore::load_from(store_dir.clone());
         fs::create_dir_all(store.images_dir()).unwrap();
         let outside = base.join("settings.txt");
-        let orphan = store.images_dir().join("orphan.png");
+        let orphan = store.images_dir().join("img-orphan.png");
         fs::write(&outside, "keep").unwrap();
         fs::write(&orphan, "remove").unwrap();
 
-        store.cleanup_unreferenced_images();
+        store.sweep();
         assert!(outside.exists());
         assert!(!orphan.exists());
 
@@ -861,6 +877,31 @@ mod tests {
         assert!(store.upsert(t).is_err());
         assert!(store.themes.is_empty());
         assert!(store.trouble.is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_custom_theme_leaves_the_users_pictures_alone() {
+        let store = CustomStore::load_from(temp_store_dir("own"));
+        let mut base = Theme::default();
+        base.pictures[0] = Some("mine.png".into());
+        base.pictures[1] = Some("kit.png".into());
+        let mut theme = CustomTheme::new("id".into(), "Plain".into()).to_theme(&store, &base);
+        assert_eq!(theme.pictures, base.pictures);
+        assert!(theme.lent);
+        theme.apply(9);
+        assert_eq!((theme.lent, theme.art()), (false, Some(crate::theme::Art::File("mine.png".into()))));
+    }
+
+    #[test]
+    fn a_damaged_file_is_copied_before_it_is_written_over() {
+        let dir = temp_store_dir("damaged");
+        fs::write(dir.join("themes.json"), "{ not json").unwrap();
+        let mut store = CustomStore::load_from(dir.clone());
+        store.upsert(CustomTheme::new("id".into(), "New".into())).unwrap();
+        let copy = fs::read_dir(&dir).unwrap().flatten()
+            .find(|f| f.file_name().to_string_lossy().starts_with("themes.json.damaged-")).unwrap();
+        assert_eq!(fs::read_to_string(copy.path()).unwrap(), "{ not json");
         fs::remove_dir_all(&dir).unwrap();
     }
 
