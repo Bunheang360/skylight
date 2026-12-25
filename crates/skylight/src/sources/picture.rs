@@ -65,7 +65,7 @@ pub fn open(art: Art) {
 pub fn choose(slot: usize) {
     std::thread::spawn(move || {
         os::ready(true);
-        let Ok(file) = ask() else { return };
+        let Ok(file) = ask(false) else { return };
         // Reads it first, so a broken file never replaces a good one.
         let done = load(&Art::File(file.to_string_lossy().into_owned())).and_then(|(pixels, size)| {
             let art = Art::File(keep(&file, slot)?);
@@ -90,7 +90,7 @@ pub fn open_icon(path: String) {
 pub fn choose_icon() {
     std::thread::spawn(move || {
         os::ready(true);
-        let Ok(file) = ask() else { return };
+        let Ok(file) = ask(false) else { return };
         let kept = match load_icon(&file) {
             Some(_) => keep_in(&icons(), &file),
             None => Err(tr("This picture could not be opened").into()),
@@ -105,12 +105,21 @@ pub fn choose_icon() {
 pub fn choose_custom_image(store_dir: PathBuf) {
     std::thread::spawn(move || {
         os::ready(true);
-        let Ok(file) = ask() else { return };
+        let Ok(file) = ask(false) else { return };
         let done = load(&Art::File(file.to_string_lossy().into_owned())).and_then(|_| {
             let store = crate::custom::CustomStore::load_from(store_dir);
             store.import_image(&file)
         });
         post(Event::CustomImage(done));
+    });
+}
+
+/// Lets the user choose a shared theme, and reads it in the background.
+pub fn choose_custom_theme(store_dir: PathBuf) {
+    std::thread::spawn(move || {
+        os::ready(true);
+        let Ok(file) = os::ask(true) else { return };
+        post(Event::CustomImported(crate::custom::CustomStore::load_from(store_dir).read_shared(&file)));
     });
 }
 

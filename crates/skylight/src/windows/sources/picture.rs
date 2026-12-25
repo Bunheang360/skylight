@@ -14,14 +14,14 @@ pub(super) fn ready(dialog: bool) {
     unsafe { let _ = CoInitializeEx(None, if dialog { COINIT_APARTMENTTHREADED } else { COINIT_MULTITHREADED }); }
 }
 
-pub(super) fn ask() -> Result<PathBuf> {
+pub(super) fn ask(theme: bool) -> Result<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let filter_name = HSTRING::from(tr("Pictures"));
-        let title = HSTRING::from(tr("Choose a picture"));
+        let filter_name = HSTRING::from(if theme { tr("Themes") } else { tr("Pictures") });
+        let title = HSTRING::from(if theme { tr("Choose a theme") } else { tr("Choose a picture") });
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
             pszName: PCWSTR(filter_name.as_ptr()),
-            pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif"),
+            pszSpec: if theme { w!("*.skytheme") } else { w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif") },
         }])?;
         dialog.SetTitle(&title)?;
         dialog.Show(None)?;

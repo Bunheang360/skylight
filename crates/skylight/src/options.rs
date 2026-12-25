@@ -306,9 +306,9 @@ impl App {
                     items.push(slide(tr("Top to bottom"), "%", (0, 100), spot.down, Slide::Down));
                 }
                 items.push(Item::Head(tr("Corners")));
-                items.push(Item::Choice {
-                    label: tr("Corner style"), note: String::new(),
-                    options: vec![tr("Round"), tr("Cut"), tr("Slash"), tr("Backslash"), tr("Sharp"), tr("Hex"), tr("Bracket")], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
+                items.push(Item::Shapes {
+                    options: CORNERS.iter().enumerate().map(|(i, k)| (*k, Pick::Choose(Which::Corner, i))).collect(),
+                    at: t.corner,
                 });
                 if sized(t.corner) {
                     items.push(slide(tr("Corner size"), " px", ROUND, t.round, Slide::Round));
@@ -364,6 +364,7 @@ impl App {
                         items.push(Item::CustomRow { theme: ct.clone(), active });
                     }
                 }
+                items.push(Item::Row(Row::new(tr("Import theme"), End::More, Pick::ImportCustom).note(tr("From a .skytheme file").into())));
             }
             Page::Editor => {
                 items.push(Item::StudioBar { back: Page::Studio, action: Some((tr("Save"), Pick::SaveCustom)) });
@@ -378,6 +379,10 @@ impl App {
                     } else {
                         items.push(Item::Row(Row::new(tr("Name"), End::Word(tr("Rename")), Pick::RenameDraft).note(draft.name.clone())));
                     }
+                    if self.studio_base.as_ref().is_some_and(|base| base != draft) {
+                        items.push(Item::Row(Row::new(tr("Reset changes"), End::Nothing, Pick::ResetCustom)));
+                    }
+                    items.push(Item::Row(Row::new(tr("Export theme"), End::More, Pick::ExportCustom).note(tr("Saved as one file in Downloads, picture included").into())));
                     items.push(Item::Head(tr("Background")));
                     let back_row = |label, back| {
                         let end = if draft.back == back { End::Word(tr_ctx("On", "theme")) } else { End::Nothing };
@@ -412,10 +417,10 @@ impl App {
                         items.push(slide(tr("Colour strength"), "%", VIVID, draft.vivid, Slide::Vivid));
                     }
                     items.push(Item::Head(tr("Shape")));
-                    for corner in CORNERS {
-                        let end = if draft.corner == corner { End::Word(tr_ctx("On", "theme")) } else { End::Nothing };
-                        items.push(Item::Row(Row::new(tr(crate::custom::corner_label(corner)), end, Pick::CustomCorner(corner))));
-                    }
+                    items.push(Item::Shapes {
+                        options: CORNERS.iter().map(|k| (*k, Pick::CustomCorner(*k))).collect(),
+                        at: draft.corner,
+                    });
                     if sized(draft.corner) {
                         items.push(slide(tr("Corner size"), " px", ROUND, draft.round, Slide::Round));
                     }
@@ -808,6 +813,7 @@ impl App {
                 let name = self.custom_store.free_name();
                 let draft = CustomTheme::from_theme(id, name, &c.theme, &self.custom_store);
                 self.studio_shades = draft.to_theme(&self.custom_store, &c.theme).shades();
+                self.studio_base = Some(draft.clone());
                 self.studio_draft = Some(draft);
                 self.custom_trouble = None;
                 if let Some(s) = &mut self.settings {
@@ -818,6 +824,7 @@ impl App {
             Pick::EditCustom(id) => {
                 if let Some(ct) = self.custom_store.get(&id).cloned() {
                     self.studio_shades = ct.to_theme(&self.custom_store, &c.theme).shades();
+                    self.studio_base = Some(ct.clone());
                     self.studio_draft = Some(ct);
                     self.custom_trouble = None;
                     if let Some(s) = &mut self.settings {
@@ -870,6 +877,25 @@ impl App {
                     }
                 }
             },
+            Pick::ResetCustom => {
+                if let Some(base) = self.studio_base.clone() {
+                    self.studio_shades = base.to_theme(&self.custom_store, &c.theme).shades();
+                    self.studio_draft = Some(base);
+                    self.custom_trouble = None;
+                }
+            }
+            Pick::ExportCustom => {
+                if let Some(draft) = &self.studio_draft {
+                    self.custom_trouble = Some(match self.custom_store.export(draft, &crate::custom::downloads()) {
+                        Ok(path) => fill(tr("Saved to {path}"), &[("path", &path.display())]),
+                        Err(e) => e,
+                    });
+                }
+            }
+            Pick::ImportCustom => {
+                picture::choose_custom_theme(self.custom_store.dir.clone());
+                return Ok(());
+            }
             Pick::PasteName => {
                 if let Some(text) = window::clipboard(self.windows.input) {
                     if let Some(s) = &mut self.settings {
@@ -978,12 +1004,9 @@ impl App {
             }
             Pick::RemoveCustomImage => {
                 if let Some(draft) = &mut self.studio_draft {
-                    let old = draft.image.take();
+                    draft.image = None;
                     if draft.back == Back::Picture {
                         draft.back = Back::Solid;
-                    }
-                    if let Some(name) = old {
-                        self.custom_store.remove_image_if_unused(&name);
                     }
                 }
             }
@@ -1574,12 +1597,13 @@ impl App {
         let trouble = match chosen {
             Ok(filename) => {
                 if let Some(draft) = &mut self.studio_draft {
-                    let old = draft.image.replace(filename);
+                    if let Some((pixels, _)) = self.custom_store.image_path(&filename).and_then(|p| picture::custom_source(&p)) {
+                        (draft.tint, draft.line) = crate::custom::colours(&pixels);
+                        self.studio_shades = [crate::theme::to_hsv(draft.tint), crate::theme::to_hsv(draft.line)];
+                    }
+                    draft.image = Some(filename);
                     draft.back = Back::Picture;
                     draft.spot = crate::theme::Spot::default();
-                    if let Some(prev) = old.filter(|p| draft.image.as_deref() != Some(p.as_str())) {
-                        self.custom_store.remove_image_if_unused(&prev);
-                    }
                 }
                 self.custom_trouble = None;
                 None
@@ -1591,6 +1615,20 @@ impl App {
         };
         self.dress()?;
         self.fill_settings(Some(Page::Editor), trouble)
+    }
+
+    /// A shared theme was read, or could not be.
+    pub(super) fn custom_imported(&mut self, got: std::result::Result<CustomTheme, String>) -> Result<()> {
+        let added = got.and_then(|mut theme| {
+            theme.name = self.custom_store.unused_name(&theme.name);
+            let name = theme.name.clone();
+            self.custom_store.upsert(theme).map(|_| name)
+        });
+        self.custom_trouble = Some(match added {
+            Ok(name) => fill(tr("Imported {name}"), &[("name", &name)]),
+            Err(e) => e,
+        });
+        self.fill_settings(Some(Page::Studio), None)
     }
 
     /// A picture was read, or could not be.

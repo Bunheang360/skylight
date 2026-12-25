@@ -58,6 +58,7 @@ const RED_600: Rgb = (0.863, 0.149, 0.149);
 const MODAL: (f32, f32) = (380.0, 224.0);
 const PREVIEW_H: f32 = 148.0;
 const CUSTOM_ROW_H: f32 = 72.0;
+const SHAPE_H: f32 = 76.0;
 
 /// The colour of the logo.
 const SKY: Rgb = (0.25, 0.64, 1.0);
@@ -109,6 +110,8 @@ pub enum Item {
         active_custom: Option<String>,
         custom: Vec<CustomTile>,
     },
+    /// The shapes, drawn, to click on one.
+    Shapes { options: Vec<(Corner, Pick)>, at: Corner },
     /// Top navigation bar for Custom Theme Studio library and editor.
     StudioBar {
         back: Page,
@@ -151,6 +154,7 @@ impl Item {
                 INSET * 2.0 + (TILE.1 + 10.0) * total.div_ceil(TILES) as f32 - 10.0
             }
             Self::StudioBar { .. } => 44.0,
+            Self::Shapes { .. } => SHAPE_H,
             Self::CustomRow { .. } => CUSTOM_ROW_H,
             Self::Preview(_) => PREVIEW_H,
             Self::RenameField { .. } => 54.0,
@@ -265,6 +269,14 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
             let mut all = vec![((X - 8.0, y - 6.0, 76.0, 30.0), back), (main, s.main.pick.clone())];
             all.extend(s.other.as_ref().map(|b| (other, b.pick.clone())));
             all
+        }
+        Item::Shapes { options, .. } => {
+            let gap = 6.0;
+            let n = options.len() as f32;
+            let w = (W - INSET * 2.0 - gap * (n - 1.0)) / n;
+            options.iter().enumerate()
+                .map(|(i, o)| ((X + INSET + i as f32 * (w + gap), y + 6.0, w, SHAPE_H - 12.0), o.1.clone()))
+                .collect()
         }
         Item::StudioBar { back, action } => {
             let mut all = vec![((X + 6.0, y + 7.0, 82.0, 30.0), Pick::Page(*back))];
@@ -602,7 +614,7 @@ impl Settings {
         let (i, from) = self.placed().find(|(_, _, r)| r.contains(&y)).map(|(i, _, r)| (i, r.start))?;
         match &self.items[i] {
             Item::Row(row) => row.pick.clone(),
-            item @ (Item::Link { .. } | Item::Plugin(_) | Item::Guide(_) | Item::StudioBar { .. } | Item::CustomRow { .. } | Item::RenameField { .. }) => {
+            item @ (Item::Link { .. } | Item::Plugin(_) | Item::Guide(_) | Item::StudioBar { .. } | Item::CustomRow { .. } | Item::RenameField { .. } | Item::Shapes { .. }) => {
                 buttons(item, from).into_iter().find(|b| inside(b.0, (x, y))).map(|b| b.1)
             }
             Item::Slide { .. } if x >= X + W - INSET - SLIDER - 12.0 => {
@@ -912,6 +924,35 @@ impl Settings {
             }
             Item::Themes { active_preset, active_custom, custom } => {
                 self.draw_themes(ui, c, *active_preset, active_custom.as_deref(), custom, y)
+            }
+            Item::Shapes { options, at } => {
+                for ((area, _), (corner, _)) in buttons(item, y).into_iter().zip(options) {
+                    let on = corner == at;
+                    let over = self.at.is_some_and(|p| inside(area, p));
+                    c.card(area, 9.0, &c.white(if on { 0.16 } else if over { 0.12 } else { 0.06 })?);
+                    if on {
+                        c.frame(area, 9.0, 2.0, &c.color(BLUE, 1.0)?);
+                    }
+                    let mid = (area.0 + area.2 / 2.0, area.1 + 24.0);
+                    match corner {
+                        Corner::Round => c.pill((mid.0 - 17.0, mid.1 - 9.0, 34.0, 18.0), &c.white(0.85)?),
+                        _ => {
+                            let drawn = match corner {
+                                Corner::Cut => &icons::CUT,
+                                Corner::Slash => &icons::SLASH,
+                                Corner::Backslash => &icons::BACKSLASH,
+                                Corner::Hex => &icons::HEX,
+                                // Only the ends of a bracket are lined.
+                                Corner::Bracket => &icons::BRACKET_LINE,
+                                _ => &icons::SHARP,
+                            };
+                            tinted(c, drawn, mid, 40.0, (1.0, 1.0, 1.0), 0.85)?;
+                        }
+                    }
+                    let name = (area.0, area.1 + area.3 - 20.0, area.2, 16.0);
+                    c.text.draw(c.dc, tr(crate::custom::corner_label(*corner)), style(11.5, 560.0, Align::Center), name, &c.white(if on { 1.0 } else { 0.65 })?)?;
+                }
+                Ok(())
             }
             Item::StudioBar { back, action } => self.draw_studio_bar(c, *back, action.as_ref(), y),
             Item::CustomRow { theme, active } => self.draw_custom_row(ui, c, theme, *active, y),

@@ -85,6 +85,8 @@ pub enum Event {
     IconChosen(std::result::Result<String, String>),
     /// A custom theme background image was validated and copied, or why that failed.
     CustomImage(std::result::Result<String, String>),
+    /// A shared theme file was read, or why that failed.
+    CustomImported(std::result::Result<crate::custom::CustomTheme, String>),
     /// The screen behind the island changed.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),
