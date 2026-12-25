@@ -249,6 +249,13 @@ impl Desk {
             Command::Favour(id) => {
                 let same = self.wishes.favourite.as_ref() == Some(&id);
                 self.wishes.favourite = (!same).then_some(id);
+                self.wishes.fav_ack.user_rev = self.wishes.fav_ack.user_rev.wrapping_add(1);
+            }
+            Command::SetFavourite(id, seq) => {
+                if seq >= self.wishes.fav_ack.set_seq {
+                    self.wishes.favourite = id;
+                    self.wishes.fav_ack.set_seq = seq;
+                }
             }
             Command::ToggleIn(id) => {
                 if let Some((_, held)) = self.held.iter().find(|(i, _)| *i == id) {
@@ -324,7 +331,7 @@ impl Desk {
                 favourite: favourite.as_ref() == Some(id),
             })
             .collect();
-        post(Event::Media(track, players, favourite));
+        post(Event::Media(track, players, favourite, self.wishes.fav_ack));
     }
 }
 
