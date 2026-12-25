@@ -128,6 +128,8 @@ enum Timer {
     Clock,
     /// A task of the to-do is being crossed out.
     Cross,
+    /// The power mode changed, and an app may tell of that too.
+    Mode,
 }
 
 pub struct App {
@@ -192,6 +194,8 @@ pub struct App {
     /// Shortcuts another app already has.
     taken: Vec<String>,
     power: power::Power,
+    /// A new power mode that was not told yet.
+    held: Option<power::Change>,
     /// Memory is low, until it is well below that again.
     tight: bool,
     beat: u32,
@@ -491,6 +495,7 @@ impl App {
             edge: Edge::default(),
             usual: 0.0,
             power: power::Power::default(),
+            held: None,
             tight: false,
             beat: 0,
             settings: None,
@@ -1081,8 +1086,21 @@ impl App {
                 Event::PowerMode(mode) => {
                     let change = self.power.mode(mode, Instant::now());
                     if let Some(change) = change.filter(|_| self.config.power) {
-                        self.status(Status::Power(change))?;
+                        // The app of a plugin may have done it, and says so in a moment.
+                        if self.views.plugins.is_some() {
+                            self.held = Some(change);
+                            self.start(Timer::Mode, Duration::from_millis(300));
+                        } else {
+                            self.status(Status::Power(change))?;
+                        }
                     }
+                }
+                Event::Alert(alert) => {
+                    if matches!(alert.about.as_str(), "mode" | "power") {
+                        self.held = None;
+                        self.power.told(Instant::now());
+                    }
+                    self.status(Status::App(alert))?;
                 }
                 Event::Plugin(news) => self.plugin(news)?,
                 Event::Memory(apps) => {
@@ -2055,6 +2073,11 @@ impl App {
         } else if id == Timer::Talk as usize {
             self.stop(Timer::Talk);
             self.quieten()?;
+        } else if id == Timer::Mode as usize {
+            self.stop(Timer::Mode);
+            if let Some(change) = self.held.take() {
+                self.status(Status::Power(change))?;
+            }
         } else if id == Timer::Asks as usize {
             self.asked()?;
         } else if id == Timer::Desks as usize {
