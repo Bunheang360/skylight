@@ -85,8 +85,8 @@ pub enum Event {
     /// The screen behind the island changed.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),
-    /// A drop-in plugin reported its state.
-    Plugin(plugins::PluginState),
+    /// A plugin ran.
+    Plugin(plugins::News),
     /// What Windows sends to a window arrives this way.
     #[cfg(target_os = "linux")]
     Desktop(Desktop),

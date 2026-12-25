@@ -18,8 +18,8 @@ use crate::views::focus::{Change, Focus};
 use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
-use crate::views::plugin::PluginView;
 use crate::views::notice::{Notice, ICON};
+use crate::views::plugin::Plugins;
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::todo::Todo;
@@ -151,7 +151,6 @@ pub struct App {
     player: Sender<media::Command>,
     levels: Levels,
     notices: notices::Notices,
-    _plugins: plugins::Plugins,
     chat: Option<sources::voice::Remote>,
     /// The chat app was asked, and has not answered.
     waiting: bool,
@@ -246,7 +245,7 @@ struct Views {
     todo: Option<Todo>,
     status: Option<StatusView>,
     memory: Option<Memory>,
-    plugin: Option<PluginView>,
+    plugins: Option<Plugins>,
     menu: Option<Menu>,
 }
 
@@ -265,7 +264,7 @@ impl Views {
             Kind::Todo => self.todo.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
-            Kind::Plugin => self.plugin.as_mut().map(|v| v as _),
+            Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
@@ -362,7 +361,9 @@ pub fn run() -> Result<()> {
         a.start(Timer::Trim, Duration::from_secs(8));
     });
     ai::start();
+    plugins::sync();
     let done = os::listen();
+    plugins::stop();
     // Stop and join the config watcher before destroying windows or host state.
     with(|a| a.config_watch = None);
     APP.set(None);
@@ -468,7 +469,6 @@ impl App {
             gone: false,
             levels: Levels::start(),
             notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
-            _plugins: plugins::Plugins::start(),
             shades: config.theme.shades(),
             ui, windows, main, bubble, screen, picture,
             views: Views::default(),
@@ -1084,20 +1084,7 @@ impl App {
                         self.status(Status::Power(change))?;
                     }
                 }
-                Event::Plugin(state) => {
-                    if self.views.plugin.is_none() {
-                        self.views.plugin = Some(PluginView::new(&self.ui, &self.main, &self.bubble)?);
-                    }
-                    let live = if let Some(view) = &mut self.views.plugin {
-                        view.apply(&self.ui, state)?;
-                        view.live()
-                    } else {
-                        false
-                    };
-                    self.state.set_live(Kind::Plugin, live);
-                    self.shown = None;
-                    self.refresh()?;
-                }
+                Event::Plugin(news) => self.plugin(news)?,
                 Event::Memory(apps) => {
                     if let Some(view) = &mut self.views.memory {
                         view.list(&self.ui, apps)?;
@@ -1344,6 +1331,45 @@ impl App {
         self.start(Timer::Second, Duration::from_secs(1));
         self.shown = None;
         if news { self.alert(Kind::Run) } else { self.refresh() }
+    }
+
+    fn plugin(&mut self, news: plugins::News) -> Result<()> {
+        // Switched off while this was on its way.
+        if !plugins::fresh(&news) {
+            return Ok(());
+        }
+        let card = match news.what {
+            plugins::What::Card(card) => Some(Some(*card)),
+            plugins::What::Nothing => Some(None),
+            plugins::What::Failed => None,
+        };
+        if let Some(card) = card {
+            if self.views.plugins.is_none() && card.is_some() {
+                self.views.plugins = Some(Plugins::new(&self.ui, &self.main, &self.bubble)?);
+            }
+            if let Some(view) = &mut self.views.plugins {
+                if view.put(&self.ui, &news.id, card)? {
+                    self.plugins_changed()?;
+                }
+            }
+        }
+        // It says there what went wrong.
+        self.fill_settings(Some(Page::Plugins), None)
+    }
+
+    /// Goes by which plugins are there and switched on now.
+    fn sync_plugins(&mut self) -> Result<()> {
+        plugins::sync();
+        let Some(view) = &mut self.views.plugins else { return Ok(()) };
+        if view.keep(&self.ui, plugins::runs)? { self.plugins_changed() } else { Ok(()) }
+    }
+
+    fn plugins_changed(&mut self) -> Result<()> {
+        let (any, live) = self.views.plugins.as_ref().map_or((false, false), Plugins::state);
+        self.state.set_ready(Kind::Plugin, any);
+        self.state.set_live(Kind::Plugin, live);
+        self.shown = None;
+        self.refresh()
     }
 
     /// Once a second while a build or the focus timer runs.
