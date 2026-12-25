@@ -18,6 +18,8 @@ pub enum Kind {
     Todo,
     /// Memory in use.
     Memory,
+    /// Cards of plugins.
+    Plugin,
     /// Settings.
     Menu,
 }
@@ -322,6 +324,24 @@ mod tests {
         s.open(Todo);
         s.set_ready(Todo, false);
         s.set_live(Todo, false);
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+    }
+
+    #[test]
+    fn a_plugin_is_on_the_closed_island_only_if_it_asks() {
+        let mut s = with(&[Music]);
+        s.set_ready(Plugin, true);
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+        s.expand(None);
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Plugin));
+        s.close();
+        s.set_live(Plugin, true);
+        assert_eq!(s.view(), View::Compact { main: Music, bubble: Some(Plugin) });
+        // Switched off while it is open, it closes.
+        s.open(Plugin);
+        s.set_ready(Plugin, false);
+        s.set_live(Plugin, false);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
     }
 

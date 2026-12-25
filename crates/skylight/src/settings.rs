@@ -68,7 +68,7 @@ const LINK: f32 = 68.0;
 const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
-const TABS: [Tab; 11] = [
+const TABS: [Tab; 12] = [
     (Page::Look, "Appearance", &icons::DROP, (0.35, 0.34, 0.84)),
     (Page::Island, "Island", &icons::ISLAND, (0.3, 0.3, 0.33)),
     (Page::Bar, "Bar", &icons::STAR, (0.93, 0.42, 0.62)),
@@ -78,6 +78,7 @@ const TABS: [Tab; 11] = [
     (Page::Talk, "Calls", &icons::MIC, (0.19, 0.72, 0.35)),
     (Page::Focus, "Focus timer", &icons::TIMER, (1.0, 0.58, 0.0)),
     (Page::Todo, "To-do", &icons::CHECK, (0.0, 0.6, 0.65)),
+    (Page::Plugins, "Plugins", &icons::BOLT, (0.55, 0.36, 0.9)),
     (Page::Keys, "Shortcuts", &icons::KEYBOARD, (0.2, 0.55, 0.95)),
     (Page::General, "General", &icons::MIXER, (0.45, 0.45, 0.5)),
 ];
@@ -119,7 +120,7 @@ fn wide(text: &str) -> f32 {
 }
 
 /// Character count where CJK and full-width glyphs count for almost two Latin ones.
-fn units(text: &str) -> f32 {
+pub fn units(text: &str) -> f32 {
     text.chars().map(|c| if fullwidth(c) { 1.85 } else { 1.0 }).sum()
 }
 

@@ -30,6 +30,7 @@ when you point at it, and gets out of the way of your windows.
 - **Alerts:** battery, Bluetooth devices, low memory, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
 - **To-do:** a short list for today, with tasks that come back every day.
+- **Plugins:** add cards of your own, [made in any language](docs/plugins.md).
 - **Your bar:** add the time, date, battery, tasks left and your own emoji or picture.
 - **Your look:** sixteen themes, among them Ribbon, Angel, Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
   Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
@@ -118,6 +119,7 @@ The [user guide](docs/guide.md) has the rest.
 |---|---|
 | [User guide](docs/guide.md) | Gestures, look, music, lyrics, alerts, focus timer, shortcuts, `sky` |
 | [AI tools](docs/ai-tools.md) | Usage, answering from the island, connecting |
+| [Plugins](docs/plugins.md) | Adding cards, and making your own |
 | [Calls](docs/calls.md) | Mute and volume, who is talking, setting up Discord |
 
 | Working on it | |
@@ -151,6 +153,9 @@ The photo of who wrote comes from a file of the chat app on this PC, which the l
 notifications that Windows keeps points to. Nothing is sent anywhere.
 
 **To-do.** Tasks are saved in a plain file on this computer and never sent anywhere.
+
+**Plugins.** These are programs made by others, which can read your files and use the internet. None runs
+until you turn it on. [What to know before you do](docs/plugins.md#is-it-safe)
 
 **Lyrics.** Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in settings. Titles from a web

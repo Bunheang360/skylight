@@ -401,6 +401,24 @@ impl App {
                 let card = switch(add, c.todo_card, Pick::Todo);
                 items.push(Item::Row(card.note(tr("Swipe sideways on the open card to find it, then type a task").into())));
             }
+            Page::Plugins => {
+                let plain = |label: &str, note: &str| Item::Row(Row { label: label.into(), note: note.into(), end: End::Nothing, pick: None });
+                if let Some(trouble) = &trouble {
+                    items.push(plain(tr("Changes were not saved"), trouble));
+                }
+                items.push(plain(tr("Plugins are programs made by others"), tr("They can do all that you can. Only turn on those you trust")));
+                items.push(Item::Head(tr("Your plugins")));
+                let all = plugins::list();
+                if all.is_empty() {
+                    items.push(plain(tr("None yet"), tr("Put the folder of a plugin in the plugins folder")));
+                }
+                items.extend(all.into_iter().map(|p| match p.command {
+                    Some(command) => Item::Row(switch(&p.name, p.on, Pick::Plugin(p.id, command)).note(p.note)),
+                    None => plain(&p.name, &p.note),
+                }));
+                items.push(Item::Head(""));
+                items.push(Item::Row(Row::new(tr("Open the plugins folder"), End::More, Pick::PluginFolder)));
+            }
             Page::Bar => {
                 // Split round a camera, it is always the wide bar.
                 let room = if c.notch_split && self.windows.camera().is_some() {
@@ -499,6 +517,9 @@ impl App {
     }
 
     fn turn(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
+        if page == Page::Plugins {
+            self.sync_plugins()?;
+        }
         let items = self.items(page, trouble);
         match &mut self.settings {
             Some(s) => s.fill(&self.ui, page, items, &self.config.theme),
@@ -767,6 +788,13 @@ impl App {
             Pick::App(app) => {
                 if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
                 self.notices.allow(c.notify.clone());
+            }
+            Pick::Plugin(id, command) => trouble = plugins::switch(&id, command).err().map(|e| e.to_string()),
+            Pick::PluginFolder => {
+                let folder = plugins::folder();
+                let _ = std::fs::create_dir_all(&folder);
+                // The system opens a folder as it does an address.
+                launch::web(&folder.to_string_lossy());
             }
             Pick::Commands => {
                 let failed = connect::set(2, true, !c.commands).err();

@@ -18,6 +18,7 @@ pub mod memory;
 pub mod mixer;
 pub mod notices;
 pub mod picture;
+pub mod plugins;
 pub mod power;
 pub mod run;
 pub mod voice;
@@ -84,6 +85,8 @@ pub enum Event {
     /// The screen behind the island changed.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Behind(Box<behind::Shot>),
+    /// A plugin ran.
+    Plugin(plugins::News),
     /// What Windows sends to a window arrives this way.
     #[cfg(target_os = "linux")]
     Desktop(Desktop),
