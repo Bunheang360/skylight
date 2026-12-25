@@ -20,6 +20,7 @@ mod angel;
 mod angel_word;
 mod config;
 mod connect;
+mod custom;
 mod guide;
 mod i18n;
 mod island;

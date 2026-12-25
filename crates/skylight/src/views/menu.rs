@@ -25,6 +25,9 @@ pub enum Page {
     Main,
     /// Themes. In the window also colours, glass and the picture.
     Look,
+    /// Custom theme library and editor in the settings window.
+    Studio,
+    Editor,
     /// Only in the window, like the ones below it.
     Island,
     Focus,
@@ -38,6 +41,14 @@ pub enum Page {
     Notices,
     Talk,
     General,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomFlag {
+    Snow,
+    Tree,
+    Ribbon,
+    Angel,
 }
 
 /// Settings that are a number.
@@ -84,6 +95,28 @@ pub enum Which {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     Theme(usize),
+    /// Applies a user-created custom theme by stable unique ID.
+    CustomTheme(String),
+    /// Opens the Custom Theme Studio library.
+    OpenStudio,
+    NewCustom,
+    EditCustom(String),
+    RenameCustom(String),
+    RenameDraft,
+    /// Puts the clipboard into the name being typed.
+    PasteName,
+    SetCustomName(Option<String>, String),
+    DuplicateCustom(String),
+    AskDeleteCustom(String, String),
+    CancelDeleteCustom,
+    ConfirmDeleteCustom(String),
+    SaveCustom,
+    ChooseCustomImage,
+    RemoveCustomImage,
+    CustomBack(crate::theme::Back),
+    CustomCorner(crate::theme::Corner),
+    CustomToggle(CustomFlag),
+    CustomSlide(Slide, u32),
     /// New value, and whether it was let go.
     Slide(Slide, u32, bool),
     Choose(Which, usize),

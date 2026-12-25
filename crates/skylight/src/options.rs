@@ -8,10 +8,11 @@ use crate::i18n::{Lang, fill, tr, tr_ctx};
 use crate::settings::Item;
 use crate::sources::voice::BACK;
 use crate::sources::picture::{self, Picture};
+use crate::custom::CustomTheme;
 use crate::theme::{set_accent, angel, cute, set_angel, set_cute, on_paper, set_paper, from_hsv, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
 use crate::render::text::Text;
 use crate::shape::Under;
-use crate::views::menu::{End, Pick, Row, Slide, Which};
+use crate::views::menu::{CustomFlag, End, Pick, Row, Slide, Which};
 use crate::{autostart, keys};
 use crate::config::discord_id;
 
@@ -20,7 +21,15 @@ use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
 /// What is said of a chat app, whether that is good, and the button beside it.
 type Doing = (&'static str, Option<bool>, guide::Button);
 
-const CORNERS: [Corner; 3] = [Corner::Round, Corner::Cut, Corner::Slash];
+const CORNERS: [Corner; 7] = [
+    Corner::Round,
+    Corner::Cut,
+    Corner::Slash,
+    Corner::Backslash,
+    Corner::Sharp,
+    Corner::Hex,
+    Corner::Bracket,
+];
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
@@ -251,12 +260,18 @@ impl App {
         let more = |label, page| Row::new(label, End::More, Pick::Page(page));
         let (title, mut rows) = match page {
             Page::Look => {
-                let now = self.config.theme.preset();
+                let active_custom = self.config.active_custom.as_deref();
+                let now = if active_custom.is_some() { None } else { self.config.theme.preset() };
                 let all = PRESETS.iter().enumerate();
                 let mut rows = vec![Row::new(tr("Customize"), End::More, Pick::Window)];
                 rows.extend(all.map(|(i, p)| {
                     Row::new(tr(p.name), if now == Some(i) { End::Word(tr_ctx("On", "theme")) } else { End::Nothing }, Pick::Theme(i))
                 }));
+                for ct in &self.custom_store.themes {
+                    let on = active_custom == Some(ct.id.as_str());
+                    rows.push(Row::new(&ct.name, if on { End::Word(tr_ctx("On", "theme")) } else { End::Nothing }, Pick::CustomTheme(ct.id.clone())));
+                }
+                rows.push(Row::new(tr("Custom"), End::More, Pick::OpenStudio));
                 (tr("Themes"), rows)
             }
             Page::Music => (tr("Music"), self.rows(page, trouble)),
@@ -295,7 +310,11 @@ impl App {
         let mut items = vec![Item::Head("")];
         match page {
             Page::Look => {
-                items.push(Item::Themes(t.preset()));
+                items.push(Item::Themes {
+                    active_preset: if c.active_custom.is_some() { None } else { t.preset() },
+                    active_custom: c.active_custom.clone(),
+                    custom: self.custom_store.tiles(),
+                });
                 items.push(Item::Head(tr("Colour")));
                 let [(h, s, v), (line, rich, _)] = self.shades;
                 items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (h * 360.0).round() as u32, Slide::Hue));
@@ -315,10 +334,12 @@ impl App {
                 }
                 items.push(Item::Head(tr("Corners")));
                 items.push(Item::Choice {
-                    label: tr("Corner style"), note: tr("Round, cut straight across, or cut on two sides").into(),
-                    options: vec![tr("Round"), tr("Cut"), tr("Slash")], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
+                    label: tr("Corner style"), note: String::new(),
+                    options: vec![tr("Round"), tr("Cut"), tr("Slash"), tr("Backslash"), tr("Sharp"), tr("Hex"), tr("Bracket")], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
                 });
-                items.push(slide(tr("Corner size"), " px", ROUND, t.round, Slide::Round));
+                if sized(t.corner) {
+                    items.push(slide(tr("Corner size"), " px", ROUND, t.round, Slide::Round));
+                }
                 items.push(Item::Head(tr("Outline")));
                 items.push(slide(tr("Strength"), "%", (0, 100), t.edge, Slide::Edge));
                 items.push(slide(tr("Width"), " px", PEN, t.pen, Slide::Pen));
@@ -344,6 +365,100 @@ impl App {
                 if own.is_some() {
                     let label = if t.kit.is_some() { tr("Use the original picture") } else { tr("Remove the picture") };
                     items.push(Item::Row(Row::new(label, End::Nothing, Pick::NoPicture)));
+                }
+            }
+            Page::Studio => {
+                items.push(Item::StudioBar { back: Page::Look, action: Some((tr("New Theme"), Pick::NewCustom)) });
+                if let Some(note) = trouble.or_else(|| self.custom_trouble.clone()) {
+                    items.push(Item::Row(Row { label: tr("Custom themes").into(), note, end: End::Nothing, pick: None }));
+                }
+                let renaming = self.settings.as_ref().and_then(|s| s.rename_edit.clone());
+                if self.custom_store.themes.is_empty() {
+                    items.push(Item::Head(tr("Your themes")));
+                    items.push(Item::Row(
+                        Row::new(tr("No custom themes yet"), End::Word(tr("Create")), Pick::NewCustom)
+                            .note(tr("A new theme starts from the look you have now").into()),
+                    ));
+                } else {
+                    items.push(Item::Head(tr("Your themes")));
+                    for ct in &self.custom_store.themes {
+                        if let Some((Some(ref rid), ref draft_name)) = renaming {
+                            if rid == &ct.id {
+                                items.push(Item::RenameField { target: Some(ct.id.clone()), name: draft_name.clone() });
+                            }
+                        }
+                        let active = c.active_custom.as_deref() == Some(ct.id.as_str());
+                        items.push(Item::CustomRow { theme: ct.clone(), active });
+                    }
+                }
+            }
+            Page::Editor => {
+                items.push(Item::StudioBar { back: Page::Studio, action: Some((tr("Save"), Pick::SaveCustom)) });
+                if let Some(note) = trouble.or_else(|| self.custom_trouble.clone()) {
+                    items.push(Item::Row(Row { label: tr("Custom theme").into(), note, end: End::Nothing, pick: None }));
+                }
+                if let Some(draft) = &self.studio_draft {
+                    items.push(Item::Preview(draft.clone()));
+                    let renaming = self.settings.as_ref().and_then(|s| s.rename_edit.clone());
+                    if let Some((None, ref draft_name)) = renaming {
+                        items.push(Item::RenameField { target: None, name: draft_name.clone() });
+                    } else {
+                        items.push(Item::Row(Row::new(tr("Name"), End::Word(tr("Rename")), Pick::RenameDraft).note(draft.name.clone())));
+                    }
+                    items.push(Item::Head(tr("Background")));
+                    let back_row = |label, back| {
+                        let end = if draft.back == back { End::Word(tr_ctx("On", "theme")) } else { End::Nothing };
+                        Item::Row(Row::new(label, end, Pick::CustomBack(back)))
+                    };
+                    items.push(back_row(tr("Solid colour"), Back::Solid));
+                    items.push(back_row(tr("Glass blur"), Back::Glass));
+                    items.push(back_row(tr("Background image"), Back::Picture));
+                    let image_note = draft.image.clone().unwrap_or_else(|| {
+                        tr("PNG, JPG, WebP, or GIF. Copied into Skylight custom-themes storage").into()
+                    });
+                    items.push(Item::Row(Row::new(
+                        if draft.image.is_some() { tr("Change image") } else { tr("Import image") },
+                        End::More,
+                        Pick::ChooseCustomImage,
+                    ).note(image_note)));
+                    if draft.image.is_some() {
+                        items.push(Item::Row(Row::new(tr("Remove image"), End::Nothing, Pick::RemoveCustomImage)));
+                        items.push(slide(tr("Zoom"), "%", ZOOM, draft.spot.zoom, Slide::Zoom));
+                        items.push(slide(tr("Left to right"), "%", (0, 100), draft.spot.across, Slide::Across));
+                        items.push(slide(tr("Top to bottom"), "%", (0, 100), draft.spot.down, Slide::Down));
+                    }
+                    items.push(Item::Head(tr("Colour")));
+                    let [(h, s, v), (line, rich, _)] = self.studio_shades;
+                    items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (h * 360.0).round() as u32, Slide::Hue));
+                    items.push(slide(tr("Richness"), "%", (0, 100), (s * 100.0).round() as u32, Slide::Rich));
+                    items.push(slide(tr("Brightness"), "%", (0, 100), (v / LIGHT * 100.0).round().min(100.0) as u32, Slide::Light));
+                    if draft.back != Back::Solid {
+                        items.push(Item::Head(if draft.back == Back::Glass { tr("Glass") } else { tr("Image") }));
+                        items.push(slide(tr("Blur"), " px", BLUR, draft.blur, Slide::Blur));
+                        items.push(slide(tr("Tint"), "%", COVER, draft.cover, Slide::Cover));
+                        items.push(slide(tr("Colour strength"), "%", VIVID, draft.vivid, Slide::Vivid));
+                    }
+                    items.push(Item::Head(tr("Shape")));
+                    for corner in CORNERS {
+                        let end = if draft.corner == corner { End::Word(tr_ctx("On", "theme")) } else { End::Nothing };
+                        items.push(Item::Row(Row::new(tr(crate::custom::corner_label(corner)), end, Pick::CustomCorner(corner))));
+                    }
+                    if sized(draft.corner) {
+                        items.push(slide(tr("Corner size"), " px", ROUND, draft.round, Slide::Round));
+                    }
+                    items.push(Item::Head(tr("Outline")));
+                    items.push(slide(tr("Strength"), "%", (0, 100), draft.edge, Slide::Edge));
+                    items.push(slide(tr("Width"), " px", PEN, draft.pen, Slide::Pen));
+                    items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
+                    items.push(slide(tr("Richness"), "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
+                    items.push(slide(tr("Light from above"), "%", (0, 100), draft.shine, Slide::Shine));
+                    items.push(Item::Head(tr("Effects")));
+                    items.push(on(tr("Snow globe"), draft.snow, Pick::CustomToggle(CustomFlag::Snow), tr("With any theme. Open, swipe or pull the island to shake it")));
+                    items.push(on(tr("Tree and lights"), draft.tree, Pick::CustomToggle(CustomFlag::Tree), tr("The trees show while the island is open")));
+                    items.push(on(tr("Ribbon"), draft.ribbon, Pick::CustomToggle(CustomFlag::Ribbon), tr("Bow and pattern in the outline colour")));
+                    items.push(on(tr("Angel wings"), draft.angel, Pick::CustomToggle(CustomFlag::Angel), tr("Soft wings behind the island")));
+                } else {
+                    items.push(Item::Row(Row::new(tr("No theme selected"), End::Word(tr("Back")), Pick::OpenStudio)));
                 }
             }
             Page::Island => {
@@ -559,8 +674,12 @@ impl App {
             self.sync_plugins()?;
         }
         let items = self.items(page, trouble);
+        let theme = self.shown_theme();
         match &mut self.settings {
-            Some(s) => s.fill(&self.ui, page, items, &self.config.theme),
+            Some(s) => {
+                s.sync_custom_thumbs(&self.custom_store, self.studio_draft.as_ref());
+                s.fill(&self.ui, page, items, &theme)
+            }
             None => Ok(()),
         }
     }
@@ -674,6 +793,10 @@ impl App {
             self.set_keys();
         }
         self.settings = None;
+        self.studio_draft = None;
+        self.custom_store.live = crate::custom::lent_image(&self.config.theme);
+        self.custom_store.sweep();
+        self.dress()?;
         self.state.quiet = self.config.hide_when_idle;
         self.start(Timer::Trim, Duration::from_secs(1));
         self.look()?;
@@ -686,19 +809,253 @@ impl App {
         let mut page = page.unwrap_or_default();
         let mut trouble = None;
         let before = self.config.clone();
+        let was = page;
+        self.custom_store.live = crate::custom::lent_image(&before.theme);
+        // Saving or choosing a custom theme is not a change on top of it.
+        let restores = matches!(pick, Pick::CustomTheme(_) | Pick::SaveCustom);
         // A slider says so often while it moves, and is saved once let go.
-        let save = !matches!(pick, Pick::Slide(_, _, false));
-        let let_go = matches!(pick, Pick::Slide(_, _, true));
+        let save = !matches!(pick, Pick::Slide(_, _, false) | Pick::CustomSlide(_, _));
+        let let_go = page != Page::Editor && matches!(pick, Pick::Slide(_, _, true));
         let c = &mut self.config;
         match pick {
             Pick::Page(to) => page = to,
             Pick::Window => return self.open_settings(Page::Look),
             Pick::Chat => return self.open_settings(Page::Talk),
             Pick::Theme(i) => {
+                c.active_custom = None;
                 c.theme.apply(i);
                 self.shades = c.theme.shades();
                 if c.theme.back == Back::Picture && c.theme.art().is_none() {
                     picture::choose(c.theme.slot());
+                }
+            }
+            Pick::CustomTheme(id) => {
+                if let Some(ct) = self.custom_store.get(&id) {
+                    c.active_custom = Some(ct.id.clone());
+                    c.theme = ct.to_theme(&self.custom_store, &c.theme);
+                    self.shades = c.theme.shades();
+                    self.loaded = None;
+                }
+            }
+            Pick::OpenStudio => {
+                self.custom_trouble = self.custom_store.trouble.clone();
+                if !window {
+                    return self.open_settings(Page::Studio);
+                }
+                page = Page::Studio;
+            }
+            Pick::NewCustom => {
+                let id = self.custom_store.next_id();
+                let name = self.custom_store.free_name();
+                let draft = CustomTheme::from_theme(id, name, &c.theme, &self.custom_store);
+                self.studio_shades = draft.to_theme(&self.custom_store, &c.theme).shades();
+                self.studio_draft = Some(draft);
+                self.custom_trouble = None;
+                if let Some(s) = &mut self.settings {
+                    s.rename_edit = None;
+                }
+                page = Page::Editor;
+            }
+            Pick::EditCustom(id) => {
+                if let Some(ct) = self.custom_store.get(&id).cloned() {
+                    self.studio_shades = ct.to_theme(&self.custom_store, &c.theme).shades();
+                    self.studio_draft = Some(ct);
+                    self.custom_trouble = None;
+                    if let Some(s) = &mut self.settings {
+                        s.rename_edit = None;
+                    }
+                    page = Page::Editor;
+                }
+            }
+            Pick::RenameCustom(id) => {
+                if let Some(name) = self.custom_store.get(&id).map(|ct| ct.name.clone()) {
+                    if let Some(s) = &mut self.settings {
+                        s.start_rename(&self.ui, Some(id), name)?;
+                    }
+                }
+            }
+            Pick::RenameDraft => {
+                if let Some(name) = self.studio_draft.as_ref().map(|d| d.name.clone()) {
+                    if let Some(s) = &mut self.settings {
+                        s.start_rename(&self.ui, None, name)?;
+                    }
+                }
+            }
+            Pick::SetCustomName(target, name) => match target {
+                Some(id) => match self.custom_store.rename(&id, &name) {
+                    Ok(()) => self.custom_trouble = None,
+                    Err(e) => {
+                        self.custom_trouble = Some(e);
+                        if let Some(s) = &mut self.settings {
+                            s.rename_edit = Some((Some(id), name));
+                            s.rename_all_selected = true;
+                        }
+                    }
+                },
+                None => {
+                    let ignore = self.studio_draft.as_ref().map(|d| d.id.as_str());
+                    match self.custom_store.validate_name(&name, ignore) {
+                        Ok(clean) => {
+                            if let Some(draft) = &mut self.studio_draft {
+                                draft.name = clean;
+                            }
+                            self.custom_trouble = None;
+                        }
+                        Err(e) => {
+                            self.custom_trouble = Some(e);
+                            if let Some(s) = &mut self.settings {
+                                s.rename_edit = Some((None, name));
+                                s.rename_all_selected = true;
+                            }
+                        }
+                    }
+                }
+            },
+            Pick::PasteName => {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    if let Some(s) = &mut self.settings {
+                        s.insert(&text);
+                    }
+                }
+            }
+            Pick::DuplicateCustom(id) => match self.custom_store.duplicate(&id) {
+                Ok(_) => self.custom_trouble = None,
+                Err(e) => self.custom_trouble = Some(e),
+            },
+            Pick::AskDeleteCustom(id, name) => {
+                if let Some(s) = &mut self.settings {
+                    s.open_delete_modal(&self.ui, id, name)?;
+                    return Ok(());
+                }
+            }
+            Pick::CancelDeleteCustom => {
+                if let Some(s) = &mut self.settings {
+                    s.delete_modal = None;
+                }
+                return Ok(());
+            }
+            Pick::ConfirmDeleteCustom(id) => {
+                if let Some(s) = &mut self.settings {
+                    s.delete_modal = None;
+                }
+                match self.custom_store.delete(&id) {
+                    Ok(_) => {
+                        self.custom_trouble = None;
+                        if c.active_custom.as_deref() == Some(id.as_str()) {
+                            c.active_custom = None;
+                            self.loaded = None;
+                            c.theme.apply(0);
+                            self.shades = c.theme.shades();
+                        }
+                        if self.studio_draft.as_ref().is_some_and(|d| d.id == id) {
+                            self.studio_draft = None;
+                            if page == Page::Editor {
+                                page = Page::Studio;
+                            }
+                        }
+                    }
+                    Err(e) => self.custom_trouble = Some(e),
+                }
+            }
+            Pick::SaveCustom => {
+                let pending_rename = self
+                    .settings
+                    .as_mut()
+                    .and_then(|s| {
+                        s.rename_all_selected = false;
+                        s.rename_edit.take()
+                    });
+                let mut valid = true;
+                if let Some((None, pending_name)) = pending_rename {
+                    let ignore = self.studio_draft.as_ref().map(|d| d.id.as_str());
+                    match self.custom_store.validate_name(&pending_name, ignore) {
+                        Ok(clean) => {
+                            if let Some(draft) = &mut self.studio_draft {
+                                draft.name = clean;
+                            }
+                        }
+                        Err(e) => {
+                            self.custom_trouble = Some(e);
+                            if let Some(s) = &mut self.settings {
+                                s.rename_edit = Some((None, pending_name));
+                                s.rename_all_selected = true;
+                            }
+                            valid = false;
+                        }
+                    }
+                }
+                if valid {
+                    if let Some(draft) = self.studio_draft.clone() {
+                        match self.custom_store.validate_name(&draft.name, Some(&draft.id)) {
+                            Err(e) => self.custom_trouble = Some(e),
+                            Ok(clean) => {
+                                let mut to_save = draft;
+                                to_save.name = clean;
+                                match self.custom_store.upsert(to_save) {
+                                    Ok(saved_id) => {
+                                        self.custom_trouble = None;
+                                        if let Some(ct) = self.custom_store.get(&saved_id) {
+                                            let old_art = c.theme.art();
+                                            c.active_custom = Some(saved_id);
+                                            c.theme = ct.to_theme(&self.custom_store, &c.theme);
+                                            if c.theme.art() != old_art {
+                                                self.loaded = None;
+                                            }
+                                            self.shades = c.theme.shades();
+                                        }
+                                        self.studio_draft = None;
+                                        page = Page::Studio;
+                                    }
+                                    Err(e) => self.custom_trouble = Some(e),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Pick::ChooseCustomImage => {
+                picture::choose_custom_image(self.custom_store.dir.clone());
+                return Ok(());
+            }
+            Pick::RemoveCustomImage => {
+                if let Some(draft) = &mut self.studio_draft {
+                    let old = draft.image.take();
+                    if draft.back == Back::Picture {
+                        draft.back = Back::Solid;
+                    }
+                    if let Some(name) = old {
+                        self.custom_store.remove_image_if_unused(&name);
+                    }
+                }
+            }
+            Pick::CustomBack(back) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    draft.back = back;
+                }
+            }
+            Pick::CustomCorner(corner) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    draft.corner = corner;
+                }
+            }
+            Pick::CustomToggle(flag) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    match flag {
+                        CustomFlag::Snow => draft.snow ^= true,
+                        CustomFlag::Tree => draft.tree ^= true,
+                        CustomFlag::Ribbon => draft.ribbon ^= true,
+                        CustomFlag::Angel => draft.angel ^= true,
+                    }
+                }
+            }
+            Pick::CustomSlide(what, to) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    apply_custom_slide(draft, &mut self.studio_shades, what, to);
+                }
+            }
+            Pick::Slide(what, to, _) if page == Page::Editor => {
+                if let Some(draft) = &mut self.studio_draft {
+                    apply_custom_slide(draft, &mut self.studio_shades, what, to);
                 }
             }
             Pick::Slide(what, to, _) => {
@@ -753,6 +1110,7 @@ impl App {
                 }
                 c.theme.centre(slot);
                 if c.theme.back == Back::Picture && c.theme.art().is_none() {
+                    c.active_custom = None;
                     self.loaded = None;
                     c.theme.apply(0);
                     self.shades = c.theme.shades();
@@ -936,7 +1294,21 @@ impl App {
             Pick::Sponsor => launch::web(SPONSOR),
             Pick::Quit => os::quit(),
         }
+        // A change on top of a custom theme makes it no longer that theme.
+        if !restores && self.config.active_custom == before.active_custom && self.config.theme != before.theme {
+            self.config.active_custom = None;
+        }
+        if window && was == Page::Editor && page != Page::Editor {
+            self.studio_draft = None;
+            self.custom_store.live = crate::custom::lent_image(&self.config.theme);
+            self.custom_store.sweep();
+        }
         self.follow(&before)?;
+        // Shows the draft as it changes, and the saved look again after it.
+        if window && (page == Page::Editor || (was == Page::Editor && self.config.theme == before.theme)) {
+            self.dress()?;
+            self.refresh()?;
+        }
         // Leaves edits made in the file alone unless something changed here.
         if let_go || (save && (self.config != before || self.save_trouble.is_some())) {
             self.save_config();
@@ -1155,15 +1527,24 @@ impl App {
         }
     }
 
-    /// Gives the island the look from the settings.
+    /// The look on the island: the draft in the theme editor, or else the saved one.
+    pub(super) fn shown_theme(&self) -> Theme {
+        let saved = &self.config.theme;
+        self.studio_draft.as_ref().map_or_else(|| saved.clone(), |d| d.to_theme(&self.custom_store, saved))
+    }
+
+    /// Gives the island the look from the settings, or that of a draft.
     pub(super) fn dress(&mut self) -> Result<()> {
-        let mut theme = self.config.theme.clone();
+        let mut theme = self.shown_theme();
+        // Text and icons stay as the saved look has them, as a change of those
+        // starts the program afresh and would lose a draft.
+        let saved = self.config.theme.clone();
         // A camera is black, so a white island cannot join it.
         if theme.paper() && self.windows.camera().is_some() {
             theme.tint = if theme.angel { [10, 18, 48] } else { [98, 10, 22] };
         }
         // Much is drawn only once, so a change of ink or icons starts afresh.
-        if self.dressed && (theme.paper(), theme.ribbon, theme.angel) != (on_paper(), cute(), angel()) {
+        if self.dressed && (saved.paper(), saved.ribbon, saved.angel) != (on_paper(), cute(), angel()) {
             // Saving can bring in an edit of the file and come back here, and
             // one new start is enough.
             self.dressed = false;
@@ -1176,10 +1557,11 @@ impl App {
             }
             self.dressed = true;
         }
-        set_paper(theme.paper());
-        set_cute(theme.ribbon);
-        set_angel(theme.angel);
-        set_accent(theme.line);
+        // As above, with no white island under a camera.
+        set_paper(saved.paper() && self.windows.camera().is_none());
+        set_cute(saved.ribbon);
+        set_angel(saved.angel);
+        set_accent(saved.line);
         let glass = theme.back == Back::Glass;
         // Glass must not see itself where it looks at the whole screen.
         self.windows.private(self.config.private || (glass && behind::hides()));
@@ -1209,7 +1591,7 @@ impl App {
     /// Looks at the screen only while glass is on it.
     pub(super) fn watch(&self) {
         let Some(behind) = &self.behind else { return };
-        let seen = self.config.theme.back == Back::Glass && self.drawn.2 > 0.0 && !self.unseen();
+        let seen = self.shown_theme().back == Back::Glass && self.drawn.2 > 0.0 && !self.unseen();
         // A little more than the island, for springs that overshoot.
         behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
     }
@@ -1233,6 +1615,38 @@ impl App {
         self.fill_settings(Some(Page::Bar), trouble)
     }
 
+    /// An image was imported (or failed to import) for the custom theme editor draft.
+    pub(super) fn custom_image_chosen(&mut self, chosen: std::result::Result<String, String>) -> Result<()> {
+        self.custom_store.live = crate::custom::lent_image(&self.config.theme);
+        // The editor may have been left while the file was being chosen.
+        if self.studio_draft.is_none() {
+            if let Ok(filename) = &chosen {
+                self.custom_store.remove_image_if_unused(filename);
+            }
+            return Ok(());
+        }
+        let trouble = match chosen {
+            Ok(filename) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    let old = draft.image.replace(filename);
+                    draft.back = Back::Picture;
+                    draft.spot = crate::theme::Spot::default();
+                    if let Some(prev) = old.filter(|p| draft.image.as_deref() != Some(p.as_str())) {
+                        self.custom_store.remove_image_if_unused(&prev);
+                    }
+                }
+                self.custom_trouble = None;
+                None
+            }
+            Err(err) => {
+                self.custom_trouble = Some(err.clone());
+                Some(err)
+            }
+        };
+        self.dress()?;
+        self.fill_settings(Some(Page::Editor), trouble)
+    }
+
     /// A picture was read, or could not be.
     pub(super) fn pictured(&mut self, got: std::result::Result<Picture, String>) -> Result<()> {
         let picture = match got {
@@ -1245,6 +1659,9 @@ impl App {
                 picture::forget(&old, slot);
             }
             theme.centre(slot);
+            if theme.slot() == slot {
+                self.config.active_custom = None;
+            }
             if theme.slot() == slot && theme.back != Back::Picture {
                 theme.apply(PRESETS.iter().position(|p| p.back == Back::Picture).unwrap_or(0));
                 self.shades = theme.shades();
@@ -1252,7 +1669,7 @@ impl App {
             self.save_config();
         }
         // The theme may be another one by now.
-        if self.config.theme.art().as_ref() == Some(&picture.art) {
+        if self.shown_theme().art().as_ref() == Some(&picture.art) {
             self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
             let aspect = picture.size.1 as f32 / picture.size.0.max(1) as f32;
             self.loaded = Some((picture.art, aspect));
@@ -1284,6 +1701,41 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
         Slide::Hue => (to.min(0.999), if s < 0.08 { 0.7 } else { s }, lit),
         Slide::Rich => (h, to, lit),
         _ => (h, s, to * LIGHT),
+    }
+}
+
+/// Whether the corner size changes anything about this shape.
+fn sized(corner: Corner) -> bool {
+    !matches!(corner, Corner::Sharp | Corner::Hex | Corner::Bracket)
+}
+
+fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2], what: Slide, to: u32) {
+    let part = to as f32 / 100.0;
+    match what {
+        Slide::Cover => draft.cover = to.clamp(COVER.0, COVER.1),
+        Slide::Blur => draft.blur = to.clamp(BLUR.0, BLUR.1),
+        Slide::Vivid => draft.vivid = to.clamp(VIVID.0, VIVID.1),
+        Slide::Edge => draft.edge = to.min(100),
+        Slide::Shine => draft.shine = to.min(100),
+        Slide::Round => draft.round = to.clamp(ROUND.0, ROUND.1),
+        Slide::Pen => draft.pen = to.clamp(PEN.0, PEN.1),
+        Slide::Zoom => draft.spot.zoom = to.clamp(ZOOM.0, ZOOM.1),
+        Slide::Across => draft.spot.across = to.min(100),
+        Slide::Down => draft.spot.down = to.min(100),
+        Slide::Hue | Slide::Rich | Slide::Light => {
+            let shade = &mut shades[0];
+            *shade = recolour(*shade, what, if what == Slide::Hue { to as f32 / 360.0 } else { part });
+            draft.tint = from_hsv(shade.0, shade.1, shade.2);
+        }
+        Slide::LineHue | Slide::LineRich => {
+            let shade = &mut shades[1];
+            *shade = match what {
+                Slide::LineHue => ((to as f32 / 360.0).min(0.999), if shade.1 < 0.08 { 0.9 } else { shade.1 }, 1.0),
+                _ => (shade.0, part, 1.0),
+            };
+            draft.line = from_hsv(shade.0, shade.1, shade.2);
+        }
+        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits => {}
     }
 }
 

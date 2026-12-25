@@ -254,6 +254,10 @@ pub struct App {
     save_trouble: Option<String>,
     watch_trouble: Option<String>,
     disconnect_trouble: [Option<String>; 3],
+    custom_store: crate::custom::CustomStore,
+    studio_draft: Option<crate::custom::CustomTheme>,
+    studio_shades: [(f32, f32, f32); 2],
+    custom_trouble: Option<String>,
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
@@ -460,8 +464,16 @@ fn cover(old: Area, new: Area) -> Area {
 
 impl App {
     fn new() -> Result<Self> {
-        let config = Config::load();
+        let mut config = Config::load();
         crate::i18n::set(config.lang);
+        let mut custom_store = crate::custom::CustomStore::load();
+        let custom_trouble = custom_store.trouble.clone();
+        // The look itself is in the settings, with any change made since.
+        if config.active_custom.as_deref().is_some_and(|id| custom_store.get(id).is_none()) {
+            config.active_custom = None;
+        }
+        custom_store.live = crate::custom::lent_image(&config.theme);
+        custom_store.sweep();
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;
@@ -560,6 +572,10 @@ impl App {
             save_trouble: None,
             watch_trouble: None,
             disconnect_trouble: [None, None, None],
+            custom_store,
+            studio_draft: None,
+            studio_shades: [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)],
+            custom_trouble,
             host,
         })
     }
@@ -1011,7 +1027,7 @@ impl App {
         };
         let width = if open { wide } else { size.0 };
         // The Angel theme's wings stick out, and what is beside stays clear.
-        let ears = if self.config.theme.angel { crate::angel::reach(open) } else { 0.0 };
+        let ears = if self.shown_theme().angel { crate::angel::reach(open) } else { 0.0 };
         let reach = if out { width / 2.0 + ears + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + shift + reach)?;
         // Smaller while hidden, so its outline never peeks out.
@@ -1275,6 +1291,7 @@ impl App {
                     self.refresh()?;
                 }
                 Event::IconChosen(chosen) => self.icon_chosen(chosen)?,
+                Event::CustomImage(chosen) => self.custom_image_chosen(chosen)?,
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
