@@ -2,7 +2,7 @@
 
 use super::parts::icon;
 use super::touch::Ripple;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -15,9 +15,6 @@ const TALL: f32 = 92.0;
 const COMPACT: f32 = 204.0;
 const ORANGE: (f32, f32, f32) = (1.0, 0.62, 0.04);
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
-const STOP_X: f32 = W - PAD - 14.0;
-const SKIP_X: f32 = STOP_X - 48.0;
-const PLAY_X: f32 = SKIP_X - 50.0;
 /// Woken this late, the round is over rather than finished.
 const MISSED: i64 = 120;
 
@@ -84,7 +81,15 @@ impl Clock {
     }
 }
 
+/// Where play, skip and stop are on a card this wide.
+fn buttons(width: f32) -> [f32; 3] {
+    let stop = width - PAD - 14.0;
+    [stop - 98.0, stop - 48.0, stop]
+}
+
 pub struct Focus {
+    /// Width of the open card.
+    wide_card: f32,
     clock: Clock,
     form: Form,
     /// What a button changed, for the app to pick up.
@@ -99,6 +104,7 @@ impl Focus {
     /// Lengths in minutes.
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, work: u32, rest: u32) -> Result<Self> {
         let me = Self {
+            wide_card: W,
             clock: Clock { work: work as i64 * 60, rest: rest as i64 * 60, resting: false, state: State::Ready },
             form: Form::Hidden,
             change: None,
@@ -174,10 +180,11 @@ impl Focus {
                 c.text.draw(c.dc, name, style(14.0, 600.0, Align::Left), (PAD, 16.0, 150.0, 20.0), &c.color(tint, 1.0)?)?;
                 c.text.draw(c.dc, &time, style(34.0, 600.0, Align::Left), (PAD, 34.0, 160.0, 42.0), &c.white(1.0)?)?;
                 let y = TALL / 2.0;
-                c.disc((PLAY_X, y), 21.0, &c.color(tint, 0.25)?);
-                icon(c, if self.running() { &icons::PAUSE } else { &icons::PLAY }, (PLAY_X, y), 24.0, 1.0)?;
-                icon(c, &icons::NEXT, (SKIP_X, y), 24.0, 0.85)?;
-                icon(c, &icons::CROSS, (STOP_X, y), 22.0, if self.live() { 0.85 } else { 0.25 })
+                let [play, skip, stop] = buttons(self.wide_card);
+                c.disc((play, y), 21.0, &c.color(tint, 0.25)?);
+                icon(c, if self.running() { &icons::PAUSE } else { &icons::PLAY }, (play, y), 24.0, 1.0)?;
+                icon(c, &icons::NEXT, (skip, y), 24.0, 0.85)?;
+                icon(c, &icons::CROSS, (stop, y), 22.0, if self.live() { 0.85 } else { 0.25 })
             }),
         }
     }
@@ -185,7 +192,7 @@ impl Focus {
 
 impl Activity for Focus {
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, TALL) } else { (COMPACT, PILL) }
+        if form == Form::Expanded { (self.wide_card, TALL) } else { (COMPACT, PILL) }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
@@ -195,26 +202,37 @@ impl Activity for Focus {
         self.card.show(ui, form == Form::Expanded)
     }
 
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, TALL))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
+    }
+
     fn bubble(&self) -> &Layer {
         &self.bubble
     }
 
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, _: f32) -> Result<bool> {
         let mut hit = false;
+        let [play, skip, stop] = buttons(self.wide_card);
         if what == Pointer::Down {
-            let near = [(PLAY_X, 25.0), (SKIP_X, 21.0), (STOP_X, 21.0)].into_iter().find(|b| (x - b.0).abs() <= 24.0);
+            let near = [(play, 25.0), (skip, 21.0), (stop, 21.0)].into_iter().find(|b| (x - b.0).abs() <= 24.0);
             hit = near.is_some();
             if let Some((middle, radius)) = near {
-                self.ripple.press(ui, (left(W) + middle, TALL / 2.0), radius)?;
+                self.ripple.press(ui, (left(self.wide_card) + middle, TALL / 2.0), radius)?;
             }
-            if (x - PLAY_X).abs() <= 25.0 {
+            if (x - play).abs() <= 25.0 {
                 let fresh = !self.live();
                 self.toggle(ui)?;
                 self.change = fresh.then_some(Change::Work);
-            } else if (x - SKIP_X).abs() <= 24.0 {
+            } else if (x - skip).abs() <= 24.0 {
                 self.change = Some(self.clock.skip(now()));
                 self.draw(ui)?;
-            } else if (x - STOP_X).abs() <= 24.0 {
+            } else if (x - stop).abs() <= 24.0 {
                 self.stop(ui)?;
             }
         }

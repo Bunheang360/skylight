@@ -42,6 +42,8 @@ mod os;
 
 /// Argument that lets a new process wait for the old one.
 pub const AGAIN: &str = "--again";
+/// And the one that has it show the settings, where the user was.
+const SHOW: &str = "--settings";
 const IDLE: (f32, f32) = (126.0, PILL);
 const GAP: f32 = 8.0;
 /// Canvas below the island, for springs that overshoot.
@@ -57,6 +59,8 @@ const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
+/// How long a crossed out task stays to be seen.
+const CROSSED: Duration = Duration::from_millis(700);
 /// Called back over an app window, it opens only after this long.
 const LINGER: Duration = Duration::from_millis(550);
 const LOOK: Duration = Duration::from_millis(250);
@@ -121,6 +125,8 @@ enum Timer {
     Memory,
     /// The next minute, for the time and date on the bar.
     Clock,
+    /// A task of the to-do is being crossed out.
+    Cross,
 }
 
 pub struct App {
@@ -205,6 +211,8 @@ pub struct App {
     /// second holds those right of a camera.
     extras: Extras,
     extras_right: Extras,
+    /// The island has had a look once.
+    dressed: bool,
     battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
@@ -292,6 +300,10 @@ pub fn run() -> Result<()> {
         }
         a.windows.hang(a.config.notch)?;
         a.dress()?;
+        a.dressed = true;
+        if std::env::args().any(|arg| arg == SHOW) {
+            a.open_settings(Page::Look)?;
+        }
         a.start(Timer::Minute, Duration::from_secs(60));
         a.start(Timer::Look, LOOK);
         let _ = power::start(a.windows.input);
@@ -394,8 +406,10 @@ fn opened((left, right): (f32, f32), both: bool) -> Opened {
 }
 
 /// The card with the player on the left and the lyrics on the right.
-fn song() -> Opened {
-    Opened { from: left(SONG_WIDTH), width: SONG_WIDTH, pair: false, sung: true }
+/// It is never narrower than the closed bar, `rested`.
+fn song(rested: f32) -> Opened {
+    let width = SONG_WIDTH.max(rested);
+    Opened { from: left(width), width, pair: false, sung: true }
 }
 
 fn cover(old: Area, new: Area) -> Area {
@@ -409,7 +423,14 @@ impl App {
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;
         let (windows, compositor, host) = os::open()?;
-        let ui = Ui::new(compositor, windows.scale, moves(&config), config.font.as_deref())?;
+        // Before anything is drawn.
+        crate::theme::set_paper(config.theme.paper() && windows.camera().is_none());
+        crate::theme::set_cute(config.theme.ribbon);
+        crate::theme::set_angel(config.theme.angel);
+        crate::theme::set_accent(config.theme.line);
+        // The theme's rounded font, where the system has it.
+        let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
+        let ui = Ui::new(compositor, windows.scale, moves(&config), rounded.or(config.font.as_deref()))?;
         let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
         screen.SetStretch(CompositionStretch::Fill)?;
         picture.SetStretch(CompositionStretch::UniformToFill)?;
@@ -431,6 +452,7 @@ impl App {
         Ok(Self {
             extras,
             extras_right,
+            dressed: false,
             battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
@@ -627,6 +649,9 @@ impl App {
         let View::Expanded(kind) = view else { return Ok(None) };
         let camera = self.camera.filter(|_| self.split() && matches!(kind, Kind::Music | Kind::Ai));
         let beside = self.config.lyrics_beside && !self.split();
+        if let Some(music) = self.views.music.as_mut().filter(|_| beside && kind == Kind::Music) {
+            music.lead(&self.ui)?;
+        }
         let sings = kind == Kind::Music && self.views.music.as_ref().is_some_and(Music::sings);
         let card = camera.map(|c| {
             let reach = self.reach(c.width);
@@ -634,9 +659,12 @@ impl App {
             // A question or a piece of news has both sides to itself.
             let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
             Opened { pair: self.state.paired, sung, ..opened(reach, both) }
-        }).or((beside && sings).then(song));
+        }).or((beside && sings).then(|| song(self.rested)));
         let column = |from, width| Column { from, width };
-        let half = SONG_WIDTH / 2.0;
+        let half = SONG_WIDTH.max(self.rested) / 2.0;
+        // Opening is never narrower than the closed bar, so what is in the card
+        // spreads to that. A split bar is not placed this way.
+        let full = if self.split() { EXPANDED_WIDTH } else { EXPANDED_WIDTH.max(self.rested) };
         let at = match card {
             Some(o) if o.pair => {
                 let middle = CANVAS.0 / 2.0;
@@ -645,7 +673,7 @@ impl App {
             }
             Some(o) if o.sung => [(kind, Some(column(o.from, half))), (kind, None)],
             _ => {
-                let one = card.map_or(Column::card(), |o| column(o.from, o.width));
+                let one = card.map_or(column(left(full), full), |o| column(o.from, o.width));
                 [(kind, Some(one)), (kind, None)]
             }
         };
@@ -900,7 +928,9 @@ impl App {
             _ => PILL,
         };
         let width = if open { wide } else { size.0 };
-        let reach = if out { width / 2.0 + GAP + long / 2.0 } else { 0.0 };
+        // The Angel theme's wings stick out, and what is beside stays clear.
+        let ears = if self.config.theme.angel { crate::angel::reach(open) } else { 0.0 };
+        let reach = if out { width / 2.0 + ears + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + shift + reach)?;
         // Smaller while hidden, so its outline never peeks out.
         // Beside the camera it is no taller than the camera's row.
@@ -914,7 +944,7 @@ impl App {
         self.follow_music();
 
         let from = left(wide) + shift;
-        let end = from + wide + if out { GAP + long } else { 0.0 };
+        let end = from + wide + if out { ears + GAP + long } else { 0.0 };
         self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.watch();
@@ -1657,7 +1687,11 @@ impl App {
     fn offer(&mut self, what: Pointer, x: f32, y: f32) -> Result<bool> {
         let View::Expanded(kind) = self.state.view() else { return Ok(false) };
         let (x, y) = (x - self.inset(kind), y - self.below());
-        self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))
+        let used = self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
+        if what == Pointer::Down && kind == Kind::Todo && self.views.todo.as_ref().is_some_and(Todo::striking) {
+            self.start(Timer::Cross, CROSSED);
+        }
+        Ok(used)
     }
 
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
@@ -1929,6 +1963,13 @@ impl App {
                 self.rest(true);
                 self.refresh()?;
             }
+        } else if id == Timer::Cross as usize {
+            self.stop(Timer::Cross);
+            if let Some(view) = &mut self.views.todo {
+                if view.finish(&self.ui)? {
+                    self.refresh()?;
+                }
+            }
         } else if id == Timer::Open as usize {
             self.open_now()?;
         } else if id == Timer::Close as usize {
@@ -2194,7 +2235,7 @@ mod tests {
 
     #[test]
     fn the_lyrics_beside_the_player_fit_the_canvas() {
-        let card = song();
+        let card = song(0.0);
         assert_eq!(card.from + card.width / 2.0, CANVAS.0 / 2.0);
         // With the gear beside it, and room for a spring that overshoots.
         assert!(card.from >= 0.0 && card.from + card.width + GAP + PILL + 8.0 <= CANVAS.0);

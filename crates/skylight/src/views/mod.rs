@@ -49,7 +49,7 @@ pub struct Camera {
 
 /// Height of the resting pill.
 pub const PILL: f32 = 36.67;
-/// As wide as the bar gets, so opening it only makes it taller.
+/// Usual width of an open card. One opened from a longer bar is as wide as it.
 pub const EXPANDED_WIDTH: f32 = 460.0;
 /// Width of the open card with the lyrics beside the player, half for each.
 pub const SONG_WIDTH: f32 = 700.0;
@@ -92,7 +92,7 @@ pub trait Activity {
     /// Moves content to its place for `form`.
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()>;
     /// Lays the open view out in `column`, before it is measured or arranged.
-    /// Only views that can be narrower or wider than a card do anything.
+    /// Views with one size of their own ignore it.
     fn set_column(&mut self, _: &Ui, _: Column) -> Result<()> {
         Ok(())
     }

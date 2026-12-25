@@ -217,6 +217,9 @@ pub struct Music {
     col: Column,
     /// The other side of a card with two, where the full lyrics go.
     beside: Option<Column>,
+    /// The words beside the player were closed, so they stay away until the
+    /// card is opened again.
+    shut: bool,
     /// Where the lines were last put, and their width.
     placed: Option<((f32, f32), f32)>,
 }
@@ -270,6 +273,7 @@ impl Music {
             grab: None,
             col: Column::card(),
             beside: None,
+            shut: false,
             placed: None,
         };
         let put = main.content.Children()?;
@@ -366,6 +370,16 @@ impl Music {
     /// Words over the player, which makes a tall view of it.
     fn towers(&self) -> bool {
         self.sings() && self.beside.is_none()
+    }
+
+    /// Opens the words with the card, for when they go beside the player.
+    pub fn lead(&mut self, ui: &Ui) -> Result<()> {
+        if self.page == Page::Controls && !self.shut && self.has_lyrics() {
+            self.unroll(ui)?;
+            self.turned = Instant::now();
+            self.page = Page::Lyrics;
+        }
+        Ok(())
     }
 
     pub fn set_beside(&mut self, ui: &Ui, beside: Option<Column>) -> Result<()> {
@@ -545,7 +559,7 @@ impl Music {
         let need = self.sheet.fill(ui, &self.lines)? + SHEET_Y + FOOT;
         self.tall = need.clamp(LYRICS_Y + LYRICS_H, TOWER.min(tallest(ui.scale)));
         self.line = current(&self.lines, self.track.position() + 0.15);
-        self.sheet.tint(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent));
+        self.sheet.tint(crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent)));
         let high = match self.beside {
             Some(_) => LYRICS_Y + LYRICS_H + 8.0 - ASIDE_Y - ASIDE_FOOT,
             None => self.tall - SHEET_Y - FOOT,
@@ -556,6 +570,7 @@ impl Music {
     /// Opens or closes the tall view.
     fn sing(&mut self, ui: &Ui) -> Result<()> {
         pop(ui, &self.quote.visual.cast()?, 0.8)?;
+        self.shut = self.page == Page::Lyrics;
         if self.page == Page::Lyrics {
             self.waiting = None;
             return self.turn(ui, Page::Controls);
@@ -602,7 +617,7 @@ impl Music {
         let text = |i: usize| self.lines.get(i).map_or("", |l| l.text.as_str());
         let at = self.line.map_or(0, |i| i + 1);
         let now = self.line.map_or("\u{2022} \u{2022} \u{2022}", text);
-        let accent = self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent);
+        let accent = crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent));
         self.lyrics.redraw(ui, |c| {
             if !self.lines.is_empty() {
                 let w = self.col.width - PAD * 2.0;
@@ -633,7 +648,7 @@ impl Music {
         let on = self.page == Page::Lyrics;
         self.quote.redraw(ui, |c| {
             c.disc((17.0, 17.0), 16.0, &c.white(if on { 0.92 } else { 0.13 })?);
-            let ink = if on { (0.08, 0.08, 0.1) } else { (1.0, 1.0, 1.0) };
+            let ink = if on { crate::theme::inverse() } else { crate::theme::ink() };
             tinted(c, &icons::QUOTE, (17.0, 17.5), 19.0, ink, 0.95)
         })
     }
@@ -642,7 +657,7 @@ impl Music {
         let art = self.track.art.clone();
         let art = art.as_deref();
         self.cover.paint(ui, art)?;
-        self.bars.tint(ui, art.map_or((1.0, 1.0, 1.0), |a| a.accent))?;
+        self.bars.tint(ui, crate::theme::accent(art.map_or((1.0, 1.0, 1.0), |a| a.accent)))?;
         self.draw_header(ui)?;
         let (title, artist) = (style(13.5, 620.0, Align::Left), style(13.5, 450.0, Align::Left));
         let by = if self.track.artist.is_empty() { String::new() } else { format!("\u{b7} {}", self.track.artist) };
@@ -900,6 +915,7 @@ impl Activity for Music {
             }
         }
         let open = form == Form::Expanded;
+        self.shut &= open;
         let (sung, tower) = (open && self.sings(), open && self.towers());
         // The player as usual, also with the words beside it.
         let normal = open && (self.page == Page::Controls || sung && !tower);

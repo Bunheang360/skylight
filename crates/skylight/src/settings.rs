@@ -6,6 +6,9 @@ use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::sources::picture;
 use crate::theme::{from_hsv, rgb, to_hsv, Back, Corner, Kit, Theme, LIGHT, PRESETS};
+use crate::angel;
+use crate::ribbon;
+use crate::theme;
 use crate::tree;
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
@@ -215,6 +218,10 @@ impl Settings {
 
     /// Puts the drawing that belongs to the page into it, or takes it away.
     fn illustrate(&mut self, ui: &Ui) -> Result<()> {
+        theme::in_the_dark(|| self.sketch(ui))
+    }
+
+    fn sketch(&mut self, ui: &Ui) -> Result<()> {
         let step = self.items.iter().find_map(|i| if let Item::Guide(s) = i { Some(s.step) } else { None });
         let put = self.root.Children()?;
         if self.art.as_ref().map(|a| a.step) != step {
@@ -397,6 +404,10 @@ impl Settings {
     }
 
     fn draw(&self, ui: &Ui) -> Result<()> {
+        theme::in_the_dark(|| self.paint(ui))
+    }
+
+    fn paint(&self, ui: &Ui) -> Result<()> {
         self.layer.redraw(ui, |c| {
             c.fill((0.115, 0.115, 0.125));
             self.draw_items(ui, c)?;
@@ -644,10 +655,23 @@ impl Settings {
             let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref()).or(self.sky.as_ref());
             if p.tree {
                 c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| winter(c, (x, top)))?;
+            } else if p.ribbon {
+                // Its own colour, with the pattern in white.
+                let (r, g, b) = rgb(p.line);
+                c.card(area, 10.0, &c.color((r * 0.75, g * 0.75, b * 0.75), 1.0)?);
+                c.within((x + 3.0, top + 3.0, TILE.0 - 6.0, area.3 - 6.0), |c| ribbon::pattern(c, area, 17.0, (1.0, 1.0, 1.0)))?;
+            } else if p.angel {
+                c.card(area, 10.0, &c.color((1.0, 1.0, 1.0), 1.0)?);
+                c.within((x + 3.0, top + 3.0, TILE.0 - 6.0, area.3 - 6.0), |c| angel::word(c, (area.0 + area.2 / 2.0, area.1 + 17.0), area.2 * 0.55, rgb(p.line)))?;
             } else if let Some((pixels, side)) = sample {
                 ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)?;
             }
-            let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
+            // Smaller for Angel, to have room for the word and the wings.
+            let body = if p.angel {
+                (x + 20.0, top + 34.0, TILE.0 - 40.0, 24.0)
+            } else {
+                (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0)
+            };
             let alpha = if p.back == Back::Solid { 1.0 } else { (p.cover as f32 / 100.0 + 0.12).min(1.0) };
             if p.kit.is_some() {
                 let (fill, line) = match p.corner() {
@@ -665,6 +689,17 @@ impl Settings {
             }
             if p.tree {
                 snowed_in(c, (x, top), body, rgb(p.line))?;
+            }
+            if p.angel {
+                c.frame(body, body.3 / 2.0, 2.0, &c.color(rgb(p.line), 1.0)?);
+                for (x, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
+                    angel::wing(c, (x, body.1 - 3.0), way, 0.26, rgb(p.line))?;
+                }
+            }
+            if p.ribbon {
+                c.frame(body, body.3 / 2.0, 2.0, &c.color(rgb(p.line), 1.0)?);
+                ribbon::pattern(c, (body.0 + 18.0, body.1 + 2.0, body.2 - 30.0, body.3 - 4.0), 11.0, rgb(p.line))?;
+                ribbon::bow(c, (body.0 + 10.0, body.1 + 3.0), 30.0, rgb(p.line))?;
             }
             if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;

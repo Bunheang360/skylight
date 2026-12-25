@@ -1,7 +1,7 @@
 //! Settings, opened with a right-click. The app decides what the rows are.
 
 use super::parts::icon;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::guide::Step;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -116,6 +116,8 @@ pub enum Pick {
     Wide,
     Snow,
     Tree,
+    Ribbon,
+    Angel,
     Idle,
     Lyrics,
     /// The full lyrics beside the player, or over it.
@@ -193,6 +195,8 @@ impl Row {
 }
 
 pub struct Menu {
+    /// Width of the open card.
+    wide_card: f32,
     pub page: Page,
     title: &'static str,
     rows: Vec<Row>,
@@ -214,6 +218,7 @@ impl Menu {
         main.content.Children()?.InsertAtTop(&card.visual)?;
         let bubble = ui.layer((PILL, PILL), |_| Ok(()))?;
         Ok(Self {
+            wide_card: W,
             page: Page::Main, title: "", rows: vec![], from: 0, rest: 0.0, over: None, pick: None, card, bubble,
         })
     }
@@ -245,7 +250,7 @@ impl Menu {
 
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         let row = ((y - HEAD) / ROW).floor();
-        let inside = row >= 0.0 && row < SHOWN as f32 && (0.0..=W).contains(&x);
+        let inside = row >= 0.0 && row < SHOWN as f32 && (0.0..=self.wide_card).contains(&x);
         Some(self.from + row as usize).filter(|r| inside && *r < self.rows.len())
     }
 
@@ -265,13 +270,14 @@ impl Menu {
     }
 
     fn draw_row(&self, c: &Canvas, row: &Row, y: f32, over: bool) -> Result<()> {
+        let width = self.wide_card;
         if over && row.pick.is_some() {
-            c.pill((PAD - 12.0, y + 1.0, W - PAD * 2.0 + 24.0, ROW - 2.0), &c.white(0.1)?);
+            c.pill((PAD - 12.0, y + 1.0, width - PAD * 2.0 + 24.0, ROW - 2.0), &c.white(0.1)?);
         }
         let middle = y + ROW / 2.0;
         let quit = row.pick == Some(Pick::Quit);
         let ink = if quit { c.color(RED, 1.0)? } else { c.white(if row.pick.is_some() { 1.0 } else { 0.5 })? };
-        let w = W - PAD * 2.0 - if row.end == End::Nothing { 0.0 } else { 60.0 };
+        let w = width - PAD * 2.0 - if row.end == End::Nothing { 0.0 } else { 60.0 };
         let high = if row.note.is_empty() { ROW } else { 26.0 };
         c.text.draw(c.dc, &row.label, style(15.0, 500.0, Align::Left), (PAD, y, w, high), &ink)?;
         if !row.note.is_empty() {
@@ -280,15 +286,15 @@ impl Menu {
         match row.end {
             End::Switch(on) => {
                 let (sw, sh) = (42.0, 25.0);
-                let x = W - PAD - sw;
+                let x = width - PAD - sw;
                 c.pill((x, middle - sh / 2.0, sw, sh), &if on { c.color(GREEN, 1.0)? } else { c.white(0.22)? });
                 let knob = if on { x + sw - sh / 2.0 } else { x + sh / 2.0 };
-                c.disc((knob, middle), sh / 2.0 - 2.0, &c.white(1.0)?);
+                c.disc((knob, middle), sh / 2.0 - 2.0, &c.color((1.0, 1.0, 1.0), 1.0)?);
                 Ok(())
             }
-            End::More => icon(c, &icons::MORE, (W - PAD - 6.0, middle), 18.0, 0.45),
+            End::More => icon(c, &icons::MORE, (width - PAD - 6.0, middle), 18.0, 0.45),
             End::Word(word) => {
-                c.text.draw(c.dc, word, style(15.0, 600.0, Align::Right), (W - PAD - 80.0, y, 80.0, ROW), &c.white(0.55)?)
+                c.text.draw(c.dc, word, style(15.0, 600.0, Align::Right), (width - PAD - 80.0, y, 80.0, ROW), &c.white(0.55)?)
             }
             End::Nothing => Ok(()),
         }
@@ -297,11 +303,21 @@ impl Menu {
 
 impl Activity for Menu {
     fn size(&self, _: Form) -> (f32, f32) {
-        (W, HEAD + ROW * self.rows.len().clamp(1, SHOWN) as f32 + FOOT)
+        (self.wide_card, HEAD + ROW * self.rows.len().clamp(1, SHOWN) as f32 + FOOT)
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
         self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, HEAD + ROW * SHOWN as f32 + FOOT))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
     }
 
     fn bubble(&self) -> &Layer {

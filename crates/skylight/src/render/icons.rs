@@ -7,6 +7,19 @@
 mod pen;
 pub use pen::draw;
 
+/// The icon the Ribbon theme shows instead, if it has one of its own.
+pub fn themed(usual: &Icon) -> &Icon {
+    let is = |other: &Icon| (usual.fill, usual.line) == (other.fill, other.line);
+    match () {
+        _ if !crate::theme::cute() => usual,
+        _ if is(&GEAR) => &BOW,
+        _ if is(&BELL) => &CAT,
+        _ if is(&NOTE) || is(&STAR) => &HEART,
+        _ if is(&STAR_LINE) => &HEART_LINE,
+        _ => usual,
+    }
+}
+
 pub struct Icon {
     /// Absolute `M`, `L`, `C` and `Z` commands.
     pub(super) fill: &'static str,
@@ -21,6 +34,11 @@ pub const LOGO: Icon = Icon {
     fill: "M21.5 2.5 L21.5 6.375 C21.5 8.86 19.485 10.875 17 10.875 L2.5 10.875 C2.5 6.249 6.529 2.5 11.5 2.5 Z \
            M2.5 21.5 L2.5 17.625 C2.5 15.14 4.515 13.125 7 13.125 L21.5 13.125 C21.5 17.751 17.471 21.5 12.5 21.5 Z",
     line: "", pen: (0.0, 0.0),
+};
+/// An arrow that turns back.
+pub const UNDO: Icon = Icon {
+    fill: "", line: "M9 5.5 L4 10.5 L9 15.5 M4 10.5 L14.5 10.5 C18 10.5 20 12.7 20 15.5 C20 17 19.5 18 18.8 19",
+    pen: (0.0, 1.9),
 };
 pub const PLAY: Icon = Icon { fill: "M7.5 5 L19 12 L7.5 19 Z", line: "", pen: (2.6, 0.0) };
 pub const PAUSE: Icon = Icon {
@@ -86,6 +104,30 @@ pub const TREE_SNOW: Icon = Icon {
     line: "M12 2.6 L13.6 5.4 M12 2.6 L10.4 5.4 M8.1 9.2 C9.2 10.6 10.1 9.5 11 10.1 M13 10.1 C13.9 9.5 14.8 10.6 15.9 9.2 \
            M6.1 14.4 C7.4 16 8.8 14.6 10 15.5 M14 15.5 C15.2 14.6 16.6 16 17.9 14.4 \
            M3.8 19.8 C5.4 21.6 7.2 19.9 8.8 21 M15.2 21 C16.8 19.9 18.6 21.6 20.2 19.8",
+};
+/// The two loops of a bow, and the line round them.
+const BOW_SHAPE: &str = "M12 10.6 C9.6 6.6 4.4 3.6 2.4 6.6 C0.8 9.4 0.8 15 2.6 17.4 C4.8 20 9.6 16.8 12 13.4 \
+    C14.4 16.8 19.2 20 21.4 17.4 C23.2 15 23.2 9.4 21.6 6.6 C19.6 3.6 14.4 6.6 12 10.6 Z";
+pub const BOW: Icon = Icon { fill: BOW_SHAPE, line: "", pen: (0.6, 0.0) };
+pub const BOW_LINE: Icon = Icon { fill: "", line: BOW_SHAPE, pen: (0.0, 1.3) };
+/// Shapes for the Ribbon theme's pattern.
+pub const HEART: Icon = Icon {
+    fill: "M12 20 C5 15.2 3 12 3 8.8 C3 6 5.2 4.2 7.6 4.2 C9.6 4.2 11.2 5.4 12 7 C12.8 5.4 14.4 4.2 16.4 4.2 \
+           C18.8 4.2 21 6 21 8.8 C21 12 19 15.2 12 20 Z",
+    line: "", pen: (0.0, 0.0),
+};
+pub const HEART_LINE: Icon = Icon { fill: "", line: HEART.fill, pen: (0.0, 1.6) };
+/// A cat's face: eyes shut, a little mouth and whiskers.
+pub const CAT: Icon = Icon {
+    fill: "", pen: (0.0, 1.1),
+    line: "M5.5 9.5 L5.8 3.5 L9.6 6.4 C11.2 6 12.8 6 14.4 6.4 L18.2 3.5 L18.5 9.5 C20 15 16.5 19 12 19 C7.5 19 4 15 5.5 9.5 Z \
+           M7.8 11.5 C8.5 12.5 9.7 12.5 10.4 11.5 M13.6 11.5 C14.3 12.5 15.5 12.5 16.2 11.5 \
+           M10.4 14.6 C10.8 15.5 11.7 15.5 12 14.6 C12.3 15.5 13.2 15.5 13.6 14.6 \
+           M6 13.2 L1.2 12.4 M6.2 15.2 L1.6 16.4 M18 13.2 L22.8 12.4 M17.8 15.2 L22.4 16.4",
+};
+pub const PAW: Icon = Icon {
+    fill: "M12 11.5 C15 11.5 18 15.5 17 18.2 C16 20.8 13.8 19 12 19 C10.2 19 8 20.8 7 18.2 C6 15.5 9 11.5 12 11.5 Z",
+    line: "M5.4 11.2 L5.8 12 M9 6.4 L9.3 7.6 M15 6.4 L14.7 7.6 M18.6 11.2 L18.2 12", pen: (0.8, 3.6),
 };
 /// Snowy hills in the lower part of a theme's sample, behind and in front.
 pub const HILL_BACK: Icon = Icon {

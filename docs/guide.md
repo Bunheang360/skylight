@@ -44,6 +44,14 @@ Open the island and click the gear beside it. Everything you change shows on the
 - **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
   **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
   brings the first one back. Your own corners return when you choose another theme.
+- **Ribbon:** a white theme with red edges, a bow on the corner of the island, and a faint pattern of bows, cats,
+  hearts and paws. **Hue** and **Richness** under **Outline** turn it any colour. It has icons of its own, and on Linux
+  a rounded font, Quicksand, if that is installed, whichever font you chose. The tasks of your to-do have hearts to tick. Under **Ribbon** you can have the bow
+  and pattern with any other theme. A screen with a camera shows it in red.
+- **Angel:** a pearl white theme with a sky blue outline, a little pixel wing at each side of the island, and "Angel"
+  in pixel script behind what the open island shows. Tasks of your
+  to-do have a halo to tick, which becomes a heart with wings. Under **Angel** you can have all this with any other
+  theme.
 - **Christmas:** a red snow globe with a string of lights along the top and Christmas trees in the snow. The snow
   lies in a pile until you open the island, swipe to another card or pull it. Then it swirls up, falls and piles up
   again. More falls while the island is open, and the pile grows up to a limit. Under **Christmas** you can have the
@@ -80,7 +88,8 @@ player, however many tabs are playing.
 When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
 the two lines at the bottom, for the whole song. It opens over the player, or next to it with
 **Lyrics beside the player** on, under Music in settings. On a Mac's split card the words always go
-beside the player, in place of the AI tools until you close them. Scroll to read ahead and it
+beside the player, in place of the AI tools until you close them. With the setting on they open there by themselves when you open a
+song that has them; the speech bubble closes them until the card is opened again. Scroll to read ahead and it
 returns to the song by itself. Click a line to jump there.
 
 ## Alerts
@@ -130,7 +139,8 @@ menu, or **Add to island** (or **Add to notch**) under To-do in settings. Then o
 swipe to it.
 
 Click the field, type a task and press Enter. Esc leaves the field. Click the circle when a task is
-done, and it is removed. The cross removes it too. Five tasks show at once, and the rest scroll.
+done: it is crossed out and then removed. The cross removes it at once. **Undo** brings back the last task
+that went, either way. Five tasks show at once, and the rest scroll.
 
 The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
 Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.

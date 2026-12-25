@@ -16,14 +16,14 @@ pub fn color((r, g, b): (f32, f32, f32), a: f32) -> Color {
 
 pub fn icon(c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
     let ink = c.white(alpha)?;
-    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
+    icons::draw(c.dc, icons::themed(icon), (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
 }
 
 pub fn tinted(
     c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, tint: (f32, f32, f32), alpha: f32,
 ) -> Result<()> {
     let ink = c.color(tint, alpha)?;
-    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
+    icons::draw(c.dc, icons::themed(icon), (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
 }
 
 /// Rounded bar with a fill the compositor can move on its own.
@@ -42,7 +42,7 @@ impl Slider {
         let sprite = |alpha| -> Result<SpriteVisual> {
             let v = ui.c.CreateSpriteVisual()?;
             v.SetSize(ui.v2(size))?;
-            v.SetBrush(&ui.c.CreateColorBrushWithColor(color((1.0, 1.0, 1.0), alpha))?)?;
+            v.SetBrush(&ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), alpha))?)?;
             Ok(v)
         };
         let (track, fill) = (sprite(0.22)?, sprite(0.92)?);
@@ -148,7 +148,7 @@ impl Bars {
         let root = ui.c.CreateShapeVisual()?;
         root.SetSize(ui.v2(BARS))?;
         root.SetOpacity(0.0)?;
-        let brush = ui.c.CreateColorBrushWithColor(color((1.0, 1.0, 1.0), 1.0))?;
+        let brush = ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), 1.0))?;
         let step = (BARS.0 - BAR) / (BANDS - 1) as f32;
         let mut bars = vec![];
         for i in 0..BANDS {
