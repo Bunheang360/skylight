@@ -130,14 +130,14 @@ An app that is installed anyway can print its card itself. Its plugin is then a 
 needs no Python:
 
 ```json
-{ "name": "Armourless", "command": ["../../../../Local/Armourless/armourless.exe", "card"], "interval": 10 }
+{ "name": "Skylight Control", "command": ["../../../../Local/SkylightControl/skylight-control.exe", "card"], "interval": 10 }
 ```
 
-[Armourless](https://github.com/nithkidd/Armourless), a control panel for ASUS laptops, does this:
+[Skylight Control](https://github.com/COPPSARY/skylight-control), a control panel for ASUS laptops, does this:
 
-- `armourless card` asks the Armourless that runs, prints the card and ends.
+- `skylight-control card` asks the Skylight Control that runs, prints the card and ends.
 - With `SKYLIGHT_ACTION` set to `set mode silent`, the same command does that and prints nothing, so Skylight asks for a new card.
-- When Armourless is not running, it prints `{"hidden": true}`, and there is no card.
+- When it is not running, it prints `{"hidden": true}`, and there is no card.
 - A switch in its own settings writes the `plugin.json`. The user still has to turn the plugin on in Skylight.
 
 The card then changes along with the app, and updates come the way the app gets them. As long as the command
