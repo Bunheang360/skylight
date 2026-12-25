@@ -736,9 +736,9 @@ pub fn corner_from_str(s: &str) -> Option<Corner> {
 
 pub fn corner_label(corner: Corner) -> &'static str {
     match corner {
-        Corner::Round => "Pill",
-        Corner::Cut => "Cut-corner",
-        Corner::Slash => "Angular",
+        Corner::Round => "Round",
+        Corner::Cut => "Cut",
+        Corner::Slash => "Slash",
         Corner::Backslash => "Backslash",
         Corner::Sharp => "Sharp",
         Corner::Hex => "Hex",

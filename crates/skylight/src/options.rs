@@ -310,7 +310,9 @@ impl App {
                     label: tr("Corner style"), note: String::new(),
                     options: vec![tr("Round"), tr("Cut"), tr("Slash"), tr("Backslash"), tr("Sharp"), tr("Hex"), tr("Bracket")], at: CORNERS.iter().position(|k| *k == t.corner), what: Which::Corner,
                 });
-                items.push(slide(tr("Corner size"), " px", ROUND, t.round, Slide::Round));
+                if sized(t.corner) {
+                    items.push(slide(tr("Corner size"), " px", ROUND, t.round, Slide::Round));
+                }
                 items.push(Item::Head(tr("Outline")));
                 items.push(slide(tr("Strength"), "%", (0, 100), t.edge, Slide::Edge));
                 items.push(slide(tr("Width"), " px", PEN, t.pen, Slide::Pen));
@@ -410,17 +412,13 @@ impl App {
                         items.push(slide(tr("Colour strength"), "%", VIVID, draft.vivid, Slide::Vivid));
                     }
                     items.push(Item::Head(tr("Shape")));
-                    for (label, corner) in [
-                        (tr("Angular"), Corner::Slash),
-                        (tr("Pill"), Corner::Round),
-                        (tr("Hex"), Corner::Hex),
-                        (tr("Cut-corner"), Corner::Cut),
-                        (tr("Bracket"), Corner::Bracket),
-                    ] {
+                    for corner in CORNERS {
                         let end = if draft.corner == corner { End::Word(tr_ctx("On", "theme")) } else { End::Nothing };
-                        items.push(Item::Row(Row::new(label, end, Pick::CustomCorner(corner))));
+                        items.push(Item::Row(Row::new(tr(crate::custom::corner_label(corner)), end, Pick::CustomCorner(corner))));
                     }
-                    items.push(slide(tr("Corner size"), " px", ROUND, draft.round, Slide::Round));
+                    if sized(draft.corner) {
+                        items.push(slide(tr("Corner size"), " px", ROUND, draft.round, Slide::Round));
+                    }
                     items.push(Item::Head(tr("Outline")));
                     items.push(slide(tr("Strength"), "%", (0, 100), draft.edge, Slide::Edge));
                     items.push(slide(tr("Width"), " px", PEN, draft.pen, Slide::Pen));
@@ -1650,6 +1648,11 @@ fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32)
         Slide::Rich => (h, to, lit),
         _ => (h, s, to * LIGHT),
     }
+}
+
+/// Whether the corner size changes anything about this shape.
+fn sized(corner: Corner) -> bool {
+    !matches!(corner, Corner::Sharp | Corner::Hex | Corner::Bracket)
 }
 
 fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2], what: Slide, to: u32) {
