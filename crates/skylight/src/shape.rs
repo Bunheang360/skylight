@@ -124,6 +124,8 @@ fn cuts(corner: Corner) -> Option<(Option<String>, Option<String>)> {
         Corner::Round => None,
         Corner::Cut => Some((cut(), cut())),
         Corner::Slash => Some((cut(), None)),
+        Corner::Backslash => Some((None, cut())),
+        Corner::Sharp => Some((None, None)),
     }
 }
 

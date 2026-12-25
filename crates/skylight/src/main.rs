@@ -20,6 +20,7 @@ mod angel;
 mod angel_word;
 mod config;
 mod connect;
+mod custom;
 mod guide;
 mod island;
 #[cfg_attr(windows, path = "windows/keys.rs")]

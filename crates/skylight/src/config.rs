@@ -114,6 +114,8 @@ pub enum Memory {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub theme: Theme,
+    /// Stable ID of the active custom theme, or None when using a built-in preset.
+    pub active_custom: Option<String>,
     /// Hangs from the edge of the screen instead of floating below it.
     pub notch: bool,
     /// In the notch style on a Mac with a camera housing, the closed bar has a
@@ -229,7 +231,7 @@ fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::default(), notch: false, notch_split: false, split_long: false, fullscreen: false,
+        Self { theme: Theme::default(), active_custom: None, notch: false, notch_split: false, split_long: false, fullscreen: false,
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
@@ -248,7 +250,13 @@ fn kit_name(kit: Kit) -> &'static str {
     }
 }
 
-const CORNERS: [(&str, Corner); 3] = [("round", Corner::Round), ("cut", Corner::Cut), ("slash", Corner::Slash)];
+const CORNERS: [(&str, Corner); 5] = [
+    ("round", Corner::Round),
+    ("cut", Corner::Cut),
+    ("slash", Corner::Slash),
+    ("backslash", Corner::Backslash),
+    ("sharp", Corner::Sharp),
+];
 
 fn corner_name(corner: Corner) -> &'static str {
     CORNERS.iter().find(|c| c.1 == corner).map_or("", |c| c.0)
@@ -540,6 +548,7 @@ impl Config {
                     c.notify = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                 }
                 "discord_app" => c.discord_app = discord_id(value).unwrap_or_default(),
+                "custom_theme" => c.active_custom = (!value.is_empty()).then(|| value.into()),
                 other => match slot(other) {
                     Some((i, "")) => c.theme.pictures[i] = (!value.is_empty()).then(|| value.into()),
                     Some((i, "_place")) => {
@@ -585,7 +594,7 @@ impl Config {
              theme_ribbon = {}\n\
              # Wings at the sides, with a pearly inside.\n\
              theme_angel = {}\n\
-             # Size of the corners, and their style: round, cut or slash.\n\
+             # Size of the corners, and their style: round, cut, slash, backslash or sharp.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
              # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
@@ -703,7 +712,9 @@ impl Config {
              # App names whose notifications may appear, separated by commas.\n\
              notify = {}\n\
              # ID of your own Discord app, or empty for the built-in one.\n\
-             discord_app = {}\n",
+             discord_app = {}\n\
+             # ID of the active custom theme, or empty for a built-in one.\n\
+             custom_theme = {}\n",
             yes(self.hide_when_idle),
             yes(self.wide),
             yes(self.lyrics),
@@ -722,6 +733,7 @@ impl Config {
             self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
             self.discord_app,
+            self.active_custom.as_deref().unwrap_or(""),
         )
     }
 }
@@ -1185,12 +1197,13 @@ mod tests {
     fn survives_a_round_trip() {
         let c = Config {
             theme: Theme {
-                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, ribbon: true, angel: true, corner: Corner::Slash, round: 8,
+                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, ribbon: true, angel: true, corner: Corner::Backslash, round: 8,
                 kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
                 pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into())],
                 spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }],
                 ..Default::default()
             },
+            active_custom: Some("ct-42".into()),
             notch: true,
             notch_split: true,
             split_long: true,

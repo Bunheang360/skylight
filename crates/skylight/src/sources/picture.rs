@@ -98,6 +98,32 @@ pub fn choose_icon() {
     });
 }
 
+/// Lets the user choose a background image for a custom theme, validates it
+/// through the existing decoder, copies it into `custom-themes/images/`, and
+/// posts the bare managed filename.
+pub fn choose_custom_image(store_dir: PathBuf) {
+    std::thread::spawn(move || {
+        os::ready(true);
+        let Ok(file) = ask() else { return };
+        let done = load(&Art::File(file.to_string_lossy().into_owned())).and_then(|_| {
+            let store = crate::custom::CustomStore::load_from(store_dir);
+            store.import_image(&file)
+        });
+        post(Event::CustomImage(done));
+    });
+}
+
+/// Decodes a custom theme's image as a square thumbnail for previews/tiles.
+pub fn custom_sample(path: &Path, spot: crate::theme::Spot) -> Option<(Vec<u8>, u32)> {
+    const THUMB: u32 = 240;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (pixels, size) = decode(&bytes, THUMB).ok()?;
+    Some(square(&pixels, size, (spot.across, spot.down)))
+}
+
 /// Deletes the copy of an icon that is not used any more.
 pub fn forget_icon(path: &str) {
     if Path::new(path).parent() == Some(&icons()) {

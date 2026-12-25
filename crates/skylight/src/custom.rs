@@ -1,0 +1,837 @@
+//! Local storage and validation for user-created custom themes.
+//!
+//! Stored separately from `settings.txt` under:
+//! ```text
+//! Skylight/custom-themes/
+//! ├── themes.json
+//! ├── images/
+//! └── previews/
+//! ```
+
+use crate::config::Config;
+use crate::theme::{
+    from_hsv, hex, to_hsv, unhex, Back, Corner, Spot, Theme, BLUR, COVER, LIGHT, PEN, ROUND,
+    VIVID, ZOOM,
+};
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_NAME: usize = 48;
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomTheme {
+    pub id: String,
+    pub name: String,
+    pub back: Back,
+    pub tint: [u8; 3],
+    pub cover: u32,
+    pub blur: u32,
+    pub vivid: u32,
+    pub edge: u32,
+    pub shine: u32,
+    pub line: [u8; 3],
+    pub pen: u32,
+    pub corner: Corner,
+    pub round: u32,
+    pub snow: bool,
+    pub tree: bool,
+    pub ribbon: bool,
+    pub angel: bool,
+    /// Bare filename stored inside `custom-themes/images/`.
+    pub image: Option<String>,
+    pub spot: Spot,
+}
+
+impl CustomTheme {
+    pub fn new(id: String, name: String) -> Self {
+        Self {
+            id,
+            name: tidy_name(&name),
+            back: Back::Solid,
+            tint: [18, 22, 34],
+            cover: 50,
+            blur: 18,
+            vivid: 120,
+            edge: 40,
+            shine: 18,
+            line: [255, 255, 255],
+            pen: 1,
+            corner: Corner::Round,
+            round: 28,
+            snow: false,
+            tree: false,
+            ribbon: false,
+            angel: false,
+            image: None,
+            spot: Spot::default(),
+        }
+    }
+
+    pub fn from_theme(id: String, name: String, theme: &Theme, image: Option<String>) -> Self {
+        Self {
+            id,
+            name: tidy_name(&name),
+            back: theme.back,
+            tint: theme.tint,
+            cover: theme.cover,
+            blur: theme.blur,
+            vivid: theme.vivid,
+            edge: theme.edge,
+            shine: theme.shine,
+            line: theme.line,
+            pen: theme.pen,
+            corner: theme.corner,
+            round: theme.round,
+            snow: theme.snow,
+            tree: theme.tree,
+            ribbon: theme.ribbon,
+            angel: theme.angel,
+            image: image.and_then(|s| sanitize_image_name(&s)),
+            spot: theme.spots[0],
+        }
+        .tidy()
+    }
+
+    pub fn to_theme(&self, store: &CustomStore) -> Theme {
+        let mut theme = Theme::default();
+        theme.back = self.back;
+        theme.tint = self.tint;
+        theme.cover = self.cover;
+        theme.blur = self.blur;
+        theme.vivid = self.vivid;
+        theme.edge = self.edge;
+        theme.shine = self.shine;
+        theme.line = self.line;
+        theme.pen = self.pen;
+        theme.corner = self.corner;
+        theme.round = self.round;
+        theme.snow = self.snow;
+        theme.tree = self.tree;
+        theme.ribbon = self.ribbon;
+        theme.angel = self.angel;
+        theme.kept = None;
+        theme.kit = None;
+        theme.spots[0] = self.spot;
+        theme.pictures[0] = self
+            .image
+            .as_deref()
+            .and_then(|name| store.image_path(name))
+            .map(|p| p.to_string_lossy().into_owned());
+        theme.tidy()
+    }
+
+    pub fn summary(&self) -> String {
+        let back = match self.back {
+            Back::Solid => "Solid",
+            Back::Glass => "Glass",
+            Back::Picture if self.image.is_some() => "Picture",
+            Back::Picture => "Picture (missing)",
+        };
+        let shape = corner_label(self.corner);
+        format!("{back} \u{b7} {shape}")
+    }
+
+    pub fn tidy(mut self) -> Self {
+        self.name = tidy_name(&self.name);
+        self.blur = self.blur.clamp(BLUR.0, BLUR.1);
+        self.cover = self.cover.clamp(COVER.0, COVER.1);
+        self.vivid = self.vivid.clamp(VIVID.0, VIVID.1);
+        self.edge = self.edge.min(100);
+        self.shine = self.shine.min(100);
+        self.pen = self.pen.clamp(PEN.0, PEN.1);
+        self.round = self.round.clamp(ROUND.0, ROUND.1);
+        self.spot = Spot {
+            zoom: self.spot.zoom.clamp(ZOOM.0, ZOOM.1),
+            across: self.spot.across.min(100),
+            down: self.spot.down.min(100),
+        };
+        self.image = self.image.and_then(|s| sanitize_image_name(&s));
+        let (h, s, v) = to_hsv(self.tint);
+        if v > LIGHT + 0.01 && !(self.back == Back::Solid && self.tint == crate::theme::PAPER) {
+            self.tint = from_hsv(h, s, LIGHT);
+        }
+        self
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "back": back_to_str(self.back),
+            "tint": hex(self.tint),
+            "cover": self.cover,
+            "blur": self.blur,
+            "vivid": self.vivid,
+            "edge": self.edge,
+            "shine": self.shine,
+            "line": hex(self.line),
+            "pen": self.pen,
+            "corner": corner_to_str(self.corner),
+            "round": self.round,
+            "snow": self.snow,
+            "tree": self.tree,
+            "ribbon": self.ribbon,
+            "angel": self.angel,
+            "image": self.image,
+            "spot": {
+                "zoom": self.spot.zoom,
+                "across": self.spot.across,
+                "down": self.spot.down,
+            }
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let id = obj.get("id")?.as_str()?.trim();
+        if id.is_empty() || id.len() > 80 {
+            return None;
+        }
+        let name = obj.get("name")?.as_str()?;
+        let back = obj.get("back").and_then(Value::as_str).and_then(back_from_str)?;
+        let tint = obj.get("tint").and_then(Value::as_str).and_then(unhex)?;
+        let line = obj.get("line").and_then(Value::as_str).and_then(unhex)?;
+        let num = |key: &str, default: u32| -> u32 {
+            obj.get(key)
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(default)
+        };
+        let flag = |key: &str| obj.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let corner = obj
+            .get("corner")
+            .and_then(Value::as_str)
+            .and_then(corner_from_str)
+            .unwrap_or(Corner::Round);
+        let image = match obj.get("image") {
+            Some(Value::String(s)) => sanitize_image_name(s),
+            _ => None,
+        };
+        let spot_obj = obj.get("spot").and_then(Value::as_object);
+        let spot_num = |key: &str, default: u32| -> u32 {
+            spot_obj
+                .and_then(|s| s.get(key))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(default)
+        };
+        Some(
+            Self {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                back,
+                tint,
+                cover: num("cover", 50),
+                blur: num("blur", 18),
+                vivid: num("vivid", 120),
+                edge: num("edge", 40),
+                shine: num("shine", 18),
+                line,
+                pen: num("pen", 1),
+                corner,
+                round: num("round", 28),
+                snow: flag("snow"),
+                tree: flag("tree"),
+                ribbon: flag("ribbon"),
+                angel: flag("angel"),
+                image,
+                spot: Spot {
+                    zoom: spot_num("zoom", 100),
+                    across: spot_num("across", 50),
+                    down: spot_num("down", 50),
+                },
+            }
+            .tidy(),
+        )
+    }
+}
+
+/// Lightweight snapshot passed to the selector UI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomTile {
+    pub id: String,
+    pub name: String,
+    pub back: Back,
+    pub tint: [u8; 3],
+    pub cover: u32,
+    pub line: [u8; 3],
+    pub pen: u32,
+    pub corner: Corner,
+    pub snow: bool,
+    pub tree: bool,
+    pub ribbon: bool,
+    pub angel: bool,
+    pub has_image: bool,
+}
+
+impl From<&CustomTheme> for CustomTile {
+    fn from(t: &CustomTheme) -> Self {
+        Self {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            back: t.back,
+            tint: t.tint,
+            cover: t.cover,
+            line: t.line,
+            pen: t.pen,
+            corner: t.corner,
+            snow: t.snow,
+            tree: t.tree,
+            ribbon: t.ribbon,
+            angel: t.angel,
+            has_image: t.image.is_some(),
+        }
+    }
+}
+
+pub struct CustomStore {
+    pub dir: PathBuf,
+    pub themes: Vec<CustomTheme>,
+    pub trouble: Option<String>,
+}
+
+impl CustomStore {
+    pub fn default_dir() -> PathBuf {
+        Config::path().with_file_name("custom-themes")
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(Self::default_dir())
+    }
+
+    pub fn load_from(dir: PathBuf) -> Self {
+        let mut store = Self {
+            dir,
+            themes: vec![],
+            trouble: None,
+        };
+        let path = store.index_path();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return store,
+            Err(e) => {
+                store.trouble = Some(format!("Could not read custom themes: {e}"));
+                return store;
+            }
+        };
+        let body = text.trim_start_matches('\u{feff}');
+        let Ok(parsed) = serde_json::from_str::<Value>(body) else {
+            store.trouble = Some("Custom themes file is malformed".into());
+            return store;
+        };
+        let Some(entries) = parsed.get("themes").and_then(Value::as_array) else {
+            store.trouble = Some("Custom themes file is missing its theme list".into());
+            return store;
+        };
+        let mut skipped = 0usize;
+        let mut seen_ids = std::collections::HashSet::new();
+        for entry in entries {
+            let Some(mut theme) = CustomTheme::from_json(entry) else {
+                skipped += 1;
+                continue;
+            };
+            if !seen_ids.insert(theme.id.clone()) {
+                // Duplicate ID detected: assign a new unique ID so both entries survive.
+                let new_id = generate_id(&seen_ids);
+                theme.id = new_id.clone();
+                seen_ids.insert(new_id);
+            }
+            store.themes.push(theme);
+        }
+        if skipped > 0 {
+            store.trouble = Some(format!(
+                "Skipped {skipped} unreadable custom theme {}",
+                if skipped == 1 { "entry" } else { "entries" }
+            ));
+        }
+        store
+    }
+
+    pub fn index_path(&self) -> PathBuf {
+        self.dir.join("themes.json")
+    }
+
+    pub fn images_dir(&self) -> PathBuf {
+        self.dir.join("images")
+    }
+
+    pub fn previews_dir(&self) -> PathBuf {
+        self.dir.join("previews")
+    }
+
+    pub fn image_path(&self, filename: &str) -> Option<PathBuf> {
+        let clean = sanitize_image_name(filename)?;
+        let path = self.images_dir().join(clean);
+        path.is_file().then_some(path)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&CustomTheme> {
+        self.themes.iter().find(|t| t.id == id)
+    }
+
+    pub fn tiles(&self) -> Vec<CustomTile> {
+        self.themes.iter().map(CustomTile::from).collect()
+    }
+
+    pub fn next_id(&self) -> String {
+        let existing: std::collections::HashSet<String> =
+            self.themes.iter().map(|t| t.id.clone()).collect();
+        generate_id(&existing)
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("Could not create custom-themes folder: {e}"))?;
+        let mut root = Map::new();
+        root.insert("version".into(), json!(1));
+        root.insert(
+            "themes".into(),
+            Value::Array(self.themes.iter().map(CustomTheme::to_json).collect()),
+        );
+        let bytes = serde_json::to_string_pretty(&Value::Object(root))
+            .map_err(|e| format!("Could not encode custom themes: {e}"))?
+            + "\n";
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .dir
+            .join(format!("themes.json.{}.{seq}.tmp", std::process::id()));
+        let wrote = (|| -> std::io::Result<()> {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(bytes.as_bytes())?;
+            file.sync_all()
+        })();
+        if let Err(e) = wrote {
+            let _ = fs::remove_file(&tmp);
+            let msg = format!("Could not save custom themes: {e}");
+            self.trouble = Some(msg.clone());
+            return Err(msg);
+        }
+        let target = self.index_path();
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            let msg = format!("Could not save custom themes: {e}");
+            self.trouble = Some(msg.clone());
+            return Err(msg);
+        }
+        self.trouble = None;
+        Ok(())
+    }
+
+    pub fn upsert(&mut self, mut theme: CustomTheme) -> Result<String, String> {
+        if theme.id.trim().is_empty() {
+            theme.id = self.next_id();
+        }
+        theme = theme.tidy();
+        let id = theme.id.clone();
+        if let Some(existing) = self.themes.iter_mut().find(|t| t.id == id) {
+            let old_image = existing.image.clone();
+            *existing = theme;
+            self.save()?;
+            if let Some(old) = old_image {
+                self.remove_image_if_unused(&old);
+            }
+        } else {
+            self.themes.push(theme);
+            if let Err(err) = self.save() {
+                self.themes.retain(|t| t.id != id);
+                return Err(err);
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn rename(&mut self, id: &str, new_name: &str) -> Result<(), String> {
+        let idx = self
+            .themes
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or_else(|| "Custom theme was not found".to_owned())?;
+        let old = self.themes[idx].name.clone();
+        self.themes[idx].name = tidy_name(new_name);
+        if let Err(err) = self.save() {
+            self.themes[idx].name = old;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn duplicate(&mut self, id: &str) -> Result<String, String> {
+        let original = self
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Custom theme was not found".to_owned())?;
+        let new_id = self.next_id();
+        let copy_name = tidy_name(&format!("{} Copy", original.name));
+        let mut copy = original;
+        copy.id = new_id.clone();
+        copy.name = copy_name;
+        self.themes.push(copy);
+        if let Err(err) = self.save() {
+            self.themes.retain(|t| t.id != new_id);
+            return Err(err);
+        }
+        Ok(new_id)
+    }
+
+    /// Deletes a custom theme by stable ID and cleans up its image only when no
+    /// other theme references it.
+    pub fn delete(&mut self, id: &str) -> Result<CustomTheme, String> {
+        let idx = self
+            .themes
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or_else(|| "Custom theme was not found".to_owned())?;
+        let removed = self.themes.remove(idx);
+        if let Err(err) = self.save() {
+            self.themes.insert(idx, removed);
+            return Err(err);
+        }
+        if let Some(image) = &removed.image {
+            self.remove_image_if_unused(image);
+        }
+        Ok(removed)
+    }
+
+    /// Copies a validated image into `custom-themes/images/` under a unique
+    /// filename so the theme never depends on the original path.
+    pub fn import_image(&self, source: &Path) -> Result<String, String> {
+        let images = self.images_dir();
+        fs::create_dir_all(&images)
+            .map_err(|e| format!("Could not create images folder: {e}"))?;
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "ico"))
+            .unwrap_or_else(|| "img".into());
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let filename = format!("img-{stamp}-{}-{seq}.{ext}", std::process::id());
+        let dest = images.join(&filename);
+        fs::copy(source, &dest).map_err(|e| format!("Could not copy image: {e}"))?;
+        Ok(filename)
+    }
+
+    pub fn is_image_referenced(&self, filename: &str) -> bool {
+        self.themes
+            .iter()
+            .any(|t| t.image.as_deref() == Some(filename))
+    }
+
+    pub fn remove_image_if_unused(&self, filename: &str) {
+        let Some(clean) = sanitize_image_name(filename) else {
+            return;
+        };
+        if self.is_image_referenced(&clean) {
+            return;
+        }
+        let images = self.images_dir();
+        let candidate = images.join(&clean);
+        // Strictly refuse to delete anything outside custom-themes/images/.
+        if candidate.parent() == Some(images.as_path()) {
+            let _ = fs::remove_file(candidate);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn cleanup_unreferenced_images(&self) {
+        let Ok(entries) = fs::read_dir(self.images_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                self.remove_image_if_unused(name);
+            }
+        }
+    }
+}
+
+fn generate_id(existing: &std::collections::HashSet<String>) -> String {
+    loop {
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let candidate = format!("ct-{stamp}-{}-{seq}", std::process::id());
+        if !existing.contains(&candidate) {
+            return candidate;
+        }
+    }
+}
+
+pub fn tidy_name(raw: &str) -> String {
+    let trimmed: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME)
+        .collect();
+    if trimmed.is_empty() {
+        "Untitled Theme".into()
+    } else {
+        trimmed
+    }
+}
+
+fn sanitize_image_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
+        return None;
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(name)), None) => Some(name.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+fn back_to_str(back: Back) -> &'static str {
+    match back {
+        Back::Solid => "solid",
+        Back::Glass => "glass",
+        Back::Picture => "picture",
+    }
+}
+
+fn back_from_str(s: &str) -> Option<Back> {
+    match s {
+        "solid" => Some(Back::Solid),
+        "glass" => Some(Back::Glass),
+        "picture" => Some(Back::Picture),
+        _ => None,
+    }
+}
+
+pub fn corner_to_str(corner: Corner) -> &'static str {
+    match corner {
+        Corner::Round => "round",
+        Corner::Cut => "cut",
+        Corner::Slash => "slash",
+        Corner::Backslash => "backslash",
+        Corner::Sharp => "sharp",
+    }
+}
+
+pub fn corner_from_str(s: &str) -> Option<Corner> {
+    match s {
+        "round" => Some(Corner::Round),
+        "cut" => Some(Corner::Cut),
+        "slash" => Some(Corner::Slash),
+        "backslash" => Some(Corner::Backslash),
+        "sharp" => Some(Corner::Sharp),
+        _ => None,
+    }
+}
+
+pub fn corner_label(corner: Corner) -> &'static str {
+    match corner {
+        Corner::Round => "Round",
+        Corner::Cut => "Cut",
+        Corner::Slash => "Slash",
+        Corner::Backslash => "Backslash",
+        Corner::Sharp => "Sharp",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store_dir(label: &str) -> PathBuf {
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "skylight-custom-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn round_trip_create_edit_rename_duplicate_delete_and_reload() {
+        let dir = temp_store_dir("crud");
+        let mut store = CustomStore::load_from(dir.clone());
+        assert!(store.themes.is_empty());
+
+        let mut theme = CustomTheme::new(store.next_id(), "  Ocean Glass  ".into());
+        theme.back = Back::Glass;
+        theme.corner = Corner::Backslash;
+        theme.round = 22;
+        theme.ribbon = true;
+        let id = store.upsert(theme.clone()).unwrap();
+        assert_eq!(store.get(&id).unwrap().name, "Ocean Glass");
+
+        // Rename preserves stable ID.
+        store.rename(&id, "Deep Ocean").unwrap();
+        assert_eq!(store.get(&id).unwrap().id, id);
+        assert_eq!(store.get(&id).unwrap().name, "Deep Ocean");
+
+        // Edit updates existing theme instead of duplicating.
+        let mut edited = store.get(&id).unwrap().clone();
+        edited.corner = Corner::Sharp;
+        edited.angel = true;
+        store.upsert(edited).unwrap();
+        assert_eq!(store.themes.len(), 1);
+        assert_eq!(store.get(&id).unwrap().corner, Corner::Sharp);
+        assert!(store.get(&id).unwrap().angel);
+
+        // Duplicate creates an independent ID and configuration.
+        let copy_id = store.duplicate(&id).unwrap();
+        assert_ne!(copy_id, id);
+        assert_eq!(store.themes.len(), 2);
+        assert_eq!(store.get(&copy_id).unwrap().name, "Deep Ocean Copy");
+
+        // Reload from disk preserves both themes.
+        let reloaded = CustomStore::load_from(dir.clone());
+        assert_eq!(reloaded.themes.len(), 2);
+        assert_eq!(reloaded.get(&id).unwrap().name, "Deep Ocean");
+        assert_eq!(reloaded.get(&copy_id).unwrap().corner, Corner::Sharp);
+
+        // Delete only removes the requested theme.
+        let mut store = reloaded;
+        store.delete(&id).unwrap();
+        assert_eq!(store.themes.len(), 1);
+        assert!(store.get(&id).is_none());
+        assert!(store.get(&copy_id).is_some());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shared_image_is_kept_until_last_referencing_theme_is_deleted() {
+        let dir = temp_store_dir("images");
+        let src = dir.join("source.png");
+        fs::write(&src, b"fake-image-bytes").unwrap();
+
+        let mut store = CustomStore::load_from(dir.join("custom-themes"));
+        let filename = store.import_image(&src).unwrap();
+        assert!(store.image_path(&filename).is_some());
+
+        // Deleting the original source file must not affect the imported copy.
+        fs::remove_file(&src).unwrap();
+        assert!(store.image_path(&filename).is_some());
+
+        let mut t1 = CustomTheme::new(store.next_id(), "One".into());
+        t1.back = Back::Picture;
+        t1.image = Some(filename.clone());
+        let id1 = store.upsert(t1).unwrap();
+        let id2 = store.duplicate(&id1).unwrap();
+
+        // Deleting one theme must NOT delete the image still referenced by the duplicate.
+        store.delete(&id1).unwrap();
+        assert!(store.image_path(&filename).is_some());
+
+        // Deleting the last theme referencing it removes the managed copy.
+        store.delete(&id2).unwrap();
+        assert!(store.image_path(&filename).is_none());
+
+        // Path traversal names are strictly rejected.
+        assert!(store.image_path("../settings.txt").is_none());
+        assert!(store.image_path("a/b.png").is_none());
+        assert!(store.image_path("..\\evil.png").is_none());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recovers_from_malformed_entries_and_duplicate_ids() {
+        let dir = temp_store_dir("recover");
+        let raw = json!({
+            "version": 1,
+            "themes": [
+                {
+                    "id": "dup-id",
+                    "name": "First",
+                    "back": "solid",
+                    "tint": "#102030",
+                    "line": "#ffffff",
+                    "corner": "cut",
+                    "round": 999,
+                    "blur": 999
+                },
+                { "broken": true },
+                {
+                    "id": "dup-id",
+                    "name": "Second",
+                    "back": "glass",
+                    "tint": "#201030",
+                    "line": "#ffaa00",
+                    "corner": "backslash"
+                }
+            ]
+        });
+        fs::write(dir.join("themes.json"), serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        let store = CustomStore::load_from(dir.clone());
+        assert_eq!(store.themes.len(), 2);
+        assert_ne!(store.themes[0].id, store.themes[1].id);
+        assert_eq!(store.themes[0].round, ROUND.1);
+        assert_eq!(store.themes[0].blur, BLUR.1);
+        assert_eq!(store.themes[1].corner, Corner::Backslash);
+        assert!(store.trouble.is_some());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_image_and_malformed_top_level_json_fail_gracefully() {
+        let dir = temp_store_dir("broken");
+        fs::write(dir.join("themes.json"), "{ not json").unwrap();
+        let store = CustomStore::load_from(dir.clone());
+        assert!(store.themes.is_empty());
+        assert!(store.trouble.is_some());
+
+        let t = CustomTheme {
+            image: Some("missing.png".into()),
+            back: Back::Picture,
+            ..CustomTheme::new("id-1".into(), "Ghost".into())
+        };
+        let theme = t.to_theme(&store);
+        assert_eq!(theme.pictures[0], None);
+        assert_eq!(theme.art(), None);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_never_touches_files_outside_images_dir() {
+        let base = temp_store_dir("cleanup");
+        let store_dir = base.join("custom-themes");
+        let store = CustomStore::load_from(store_dir.clone());
+        fs::create_dir_all(store.images_dir()).unwrap();
+        let outside = base.join("settings.txt");
+        let orphan = store.images_dir().join("orphan.png");
+        fs::write(&outside, "keep").unwrap();
+        fs::write(&orphan, "remove").unwrap();
+
+        store.cleanup_unreferenced_images();
+        assert!(outside.exists());
+        assert!(!orphan.exists());
+
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn storage_failure_returns_error_without_modifying_library() {
+        let dir = temp_store_dir("readonly");
+        let file_blocker = dir.join("themes.json");
+        // Put a directory where themes.json must be renamed so save fails cleanly.
+        fs::create_dir_all(&file_blocker).unwrap();
+        let mut store = CustomStore::load_from(dir.clone());
+        let t = CustomTheme::new("id-fail".into(), "Fail".into());
+        assert!(store.upsert(t).is_err());
+        assert!(store.themes.is_empty());
+        assert!(store.trouble.is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -225,6 +225,10 @@ pub struct App {
     save_trouble: Option<String>,
     watch_trouble: Option<String>,
     disconnect_trouble: [Option<String>; 3],
+    custom_store: crate::custom::CustomStore,
+    studio_draft: Option<crate::custom::CustomTheme>,
+    studio_shades: [(f32, f32, f32); 2],
+    custom_trouble: Option<String>,
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
@@ -418,7 +422,17 @@ fn cover(old: Area, new: Area) -> Area {
 
 impl App {
     fn new() -> Result<Self> {
-        let config = Config::load();
+        let mut config = Config::load();
+        let custom_store = crate::custom::CustomStore::load();
+        let custom_trouble = custom_store.trouble.clone();
+        if let Some(id) = config.active_custom.clone() {
+            if let Some(ct) = custom_store.get(&id) {
+                config.theme = ct.to_theme(&custom_store);
+            } else {
+                config.active_custom = None;
+                config.theme.apply(0);
+            }
+        }
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;
@@ -509,6 +523,10 @@ impl App {
             save_trouble: None,
             watch_trouble: None,
             disconnect_trouble: [None, None, None],
+            custom_store,
+            studio_draft: None,
+            studio_shades: [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)],
+            custom_trouble,
             host,
         })
     }
@@ -1088,6 +1106,7 @@ impl App {
                     self.refresh()?;
                 }
                 Event::IconChosen(chosen) => self.icon_chosen(chosen)?,
+                Event::CustomImage(chosen) => self.custom_image_chosen(chosen)?,
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,

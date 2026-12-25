@@ -306,3 +306,35 @@ pub const KNOT: Icon = Icon {
            L9.404 10.498 Z",
     line: "", pen: (0.0, 0.0),
 };
+pub const TRASH: Icon = Icon {
+    fill: "",
+    line: "M4.5 7 L19.5 7 M9 7 L9 4.8 C9 4.3 9.4 4 9.9 4 L14.1 4 C14.6 4 15 4.3 15 4.8 L15 7 \
+           M6.5 7 L7.3 18.8 C7.3 19.5 7.9 20 8.6 20 L15.4 20 C16.1 20 16.7 19.5 16.7 18.8 L17.5 7 \
+           M10.2 10.8 L10.2 16.2 M13.8 10.8 L13.8 16.2",
+    pen: (0.0, 1.9),
+};
+pub const PLUS: Icon = Icon {
+    fill: "",
+    line: "M12 5.2 L12 18.8 M5.2 12 L18.8 12",
+    pen: (0.0, 2.3),
+};
+pub const BACKSLASH: Icon = Icon {
+    fill: "M2 7 L17 7 L22 12 L22 17 L7 17 L2 12 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const BACKSLASH_LINE: Icon = Icon {
+    fill: "",
+    line: "M2 7 L17 7 L22 12 L22 17 L7 17 L2 12 Z",
+    pen: (0.0, 1.1),
+};
+pub const SHARP: Icon = Icon {
+    fill: "M2 7 L22 7 L22 17 L2 17 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const SHARP_LINE: Icon = Icon {
+    fill: "",
+    line: "M2 7 L22 7 L22 17 L2 17 Z",
+    pen: (0.0, 1.1),
+};

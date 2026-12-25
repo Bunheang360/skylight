@@ -16,8 +16,12 @@ pub enum Corner {
     Round,
     /// Straight across.
     Cut,
-    /// Two opposite corners straight across, and the others square.
+    /// Top-left and bottom-right straight across, and the others square.
     Slash,
+    /// Top-right and bottom-left straight across, and the others square.
+    Backslash,
+    /// Crisp square corners.
+    Sharp,
 }
 
 /// A theme that comes with a picture and corners of its own.
