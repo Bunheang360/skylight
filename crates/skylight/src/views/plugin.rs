@@ -69,21 +69,31 @@ fn inside(a: Area, x: f32, y: f32) -> bool {
 }
 
 /// The icons a plugin can ask for by name.
-fn glyph(name: &str) -> &'static Icon {
+pub(super) fn glyph(name: &str) -> &'static Icon {
     match name {
         "alert" => &icons::ALERT,
+        "balance" => &icons::BALANCE,
+        "battery" => &icons::BATTERY,
         "bell" => &icons::BELL,
         "bolt" => &icons::BOLT,
         "check" => &icons::CHECK,
         "cross" => &icons::CROSS,
+        "download" => &icons::DOWNLOAD,
         "drop" => &icons::DROP,
         "gauge" => &icons::GAUGE,
+        "keyboard" => &icons::KEYBOARD,
         "leaf" => &icons::LEAF,
+        "mic" => &icons::MIC,
+        "mic-off" => &icons::MIC_OFF,
+        "moon" => &icons::MOON,
         "note" => &icons::NOTE,
         "phone" => &icons::PHONE,
         "photo" => &icons::PHOTO,
+        "plug" => &icons::PLUG,
         "repeat" => &icons::REPEAT,
+        "screen" => &icons::SCREEN,
         "star" => &icons::STAR,
+        "sun" => &icons::SUN,
         "timer" => &icons::TIMER,
         _ => &icons::PROMPT,
     }
@@ -91,7 +101,10 @@ fn glyph(name: &str) -> &'static Icon {
 
 /// Its colour, light enough to be seen on a dark island.
 fn tint(card: &Card) -> Rgb {
-    let Some(given) = card.tint else { return SKY };
+    card.tint.map_or(SKY, light)
+}
+
+pub(super) fn light(given: [u8; 3]) -> Rgb {
     let (h, s, v) = to_hsv(given);
     let [r, g, b] = from_hsv(h, s, v.max(0.6)).map(|v| v as f32 / 255.0);
     (r, g, b)

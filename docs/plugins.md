@@ -143,6 +143,30 @@ needs no Python:
 The card then changes along with the app, and updates come the way the app gets them. As long as the command
 stays the same, the plugin stays on.
 
+### Alerts
+
+A card is only asked for now and then. An app that runs can also tell something at once, as a short alert on the
+island. It writes one line of JSON to the pipe `\\.\pipe\skylight`, or on macOS and Linux to the socket that
+`skylight-hook` uses:
+
+```json
+{ "kind": "alert", "from": "skylight-control", "about": "mode", "title": "Silent", "text": "Mode", "icon": "moon" }
+```
+
+| Name | What | |
+|---|---|---|
+| `from` | The folder of its plugin, which has to be turned on | Needed |
+| `title` | What happened, in a word or two | Needed |
+| `text` | A few more words | |
+| `about` | What it is about. The next one about the same takes its place | |
+| `icon`, `color` | As on a card. Also `balance`, `battery`, `download`, `keyboard`, `mic`, `mic-off`, `moon`, `plug`, `screen` and `sun` | |
+| `level` | 0 to 100, as a bar | |
+| `action` | What a click does, as the `id` of a button | |
+
+Skylight answers `shown`. With no answer the plugin is off, or Skylight is not there or too old, so the app shows it
+by itself. With `power` as `about`, its `text` joins the alert of the charger. With `mode`, Skylight does not tell of the
+power mode as well.
+
 ## Limits
 
 - A run is stopped after 10 seconds, or 64 KB of output.
