@@ -85,9 +85,11 @@ impl Board {
         let sym = self.sym(code, 0);
         match sym.raw() {
             0xff1b => Some(0x1b),
+            0xff0d | 0xff8d => Some(0x0d),
             0xff08 => Some(0x08),
             0xffff => Some(0x2e),
             0x20 => Some(0x20),
+            0x2d => Some(0xbd),
             f @ 0xffbe..=0xffd5 => Some(f - 0xffbe + 0x70),
             _ => self.plain(code).map(u32::from),
         }
@@ -105,8 +107,8 @@ mod tests {
 
     #[test]
     fn keys_become_text() {
-        // A, 1, the euro on E, KP_7, Backspace, V, F5, and Khmer beside Q.
-        let rows: [[u32; 7]; 8] = [
+        // A, 1, the euro on E, KP_7, Backspace, V, F5, Khmer beside Q, Return, KP_Enter, minus.
+        let rows: [[u32; 7]; 11] = [
             [0x61, 0x41, 0, 0, 0, 0, 0],
             [0x31, 0x21, 0, 0, 0, 0, 0],
             [0x65, 0x45, 0, 0, 0x20ac, 0, 0],
@@ -115,6 +117,9 @@ mod tests {
             [0x76, 0x56, 0, 0, 0, 0, 0],
             [0xffc2, 0, 0, 0, 0, 0, 0],
             [0x71, 0x51, 0x100_1786, 0x100_1788, 0, 0, 0],
+            [0xff0d, 0, 0, 0, 0, 0, 0],
+            [0xff8d, 0, 0, 0, 0, 0, 0],
+            [0x2d, 0x5f, 0, 0, 0, 0, 0],
         ];
         let b = Board { first: 8, each: 7, all: rows.concat() };
         let text = |code, state| String::from_utf16(&b.text(code, state)).unwrap();
@@ -123,6 +128,9 @@ mod tests {
         assert_eq!((text(10, THIRD), text(11, NUM), text(11, 0)), ("\u{20ac}".into(), "7".into(), String::new()));
         assert_eq!((b.text(12, 0), b.text(12, CTRL), b.text(13, CTRL), b.text(8, CTRL)), (vec![8], vec![127], vec![22], vec![]));
         assert_eq!((text(15, 1 << 13), text(15, 1 << 13 | SHIFT)), ("\u{1786}".into(), "\u{1788}".into()));
-        assert_eq!((b.number(8), b.number(14), b.number(12), b.number(15)), (Some(0x41), Some(0x74), Some(8), Some(0x51)));
+        assert_eq!(
+            (b.number(8), b.number(14), b.number(12), b.number(15), b.number(16), b.number(17), b.number(18)),
+            (Some(0x41), Some(0x74), Some(8), Some(0x51), Some(0x0d), Some(0x0d), Some(0xbd)),
+        );
     }
 }
