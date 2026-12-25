@@ -943,10 +943,13 @@ extern "C-unwind" fn screen_frame(_: &AnyObject, _: Sel, link: &AnyObject) {
 /// Moves everything to where it is at `at`, in seconds, and draws it.
 fn frame_tick(at: f64) {
     let dt = LAST.replace(Some(at)).map_or(1.0 / 120.0, |was| (at - was) as f32).clamp(0.0, 0.05);
-    DIRTY.set(false);
-    let moving = comp::advance(dt);
-    comp::settle();
-    draw();
+    let edited = DIRTY.replace(false);
+    let (moving, changed) = comp::advance(dt);
+    // Handing Core Animation the same tree again is most of the work of a frame.
+    if edited || changed {
+        comp::settle();
+        draw();
+    }
     if !moving && !DIRTY.get() {
         if let Some(clock) = FRAMES.with_borrow_mut(Option::take) {
             stop(&clock);

@@ -12,6 +12,8 @@ pub enum Kind {
     Call,
     /// A build or test.
     Run,
+    /// First connection to AI tools.
+    Connect,
     /// The focus timer.
     Focus,
     /// Tasks for today.
@@ -20,6 +22,8 @@ pub enum Kind {
     Memory,
     /// Cards of plugins.
     Plugin,
+    /// The pet comes by. Only as an alert.
+    Pet,
     /// Settings.
     Menu,
 }
@@ -117,6 +121,10 @@ impl State {
     fn main(&self) -> Option<Kind> {
         let off = self.no_ai || self.ai_off_bar;
         self.picked.filter(|k| !(off && *k == Kind::Ai)).or(self.shown(&self.live).next())
+    }
+
+    pub fn is_live(&self, kind: Kind) -> bool {
+        self.live.contains(&kind)
     }
 
     pub fn set_live(&mut self, kind: Kind, live: bool) {
@@ -311,6 +319,29 @@ mod tests {
     }
 
     #[test]
+    fn connecting_stays_in_reach_after_the_alert() {
+        let mut s = State::default();
+        s.set_ready(Focus, true);
+        s.set_ready(Connect, true);
+        s.alert(Connect);
+        s.alert(Ai);
+        assert_eq!(s.view(), View::Expanded(Ai));
+        s.alert_over();
+        assert_eq!(s.view(), View::Idle);
+        s.expand(None);
+        assert_eq!(s.view(), View::Expanded(Connect));
+        s.swipe(true);
+        assert_eq!(s.view(), View::Expanded(Focus));
+        s.swipe(false);
+        assert_eq!(s.view(), View::Expanded(Connect));
+        s.set_ready(Connect, false);
+        s.set_live(Connect, false);
+        assert_eq!(s.view(), View::Idle);
+        s.expand(None);
+        assert_eq!(s.view(), View::Expanded(Focus));
+    }
+
+    #[test]
     fn the_to_do_card_is_only_reached_when_open() {
         let mut s = with(&[Music]);
         s.set_ready(Todo, true);
@@ -343,6 +374,21 @@ mod tests {
         s.set_ready(Plugin, false);
         s.set_live(Plugin, false);
         assert_eq!(s.view(), View::Compact { main: Music, bubble: None });
+    }
+
+    #[test]
+    fn the_pet_comes_by_and_leaves_everything_as_it_was() {
+        for hidden in [false, true] {
+            let mut s = with(&[Music]);
+            if hidden {
+                s.hide();
+            }
+            let before = s.view();
+            s.alert(Pet);
+            assert!(s.view() == View::Expanded(Pet) && !s.wanted() && !s.is_live(Pet));
+            s.alert_over();
+            assert_eq!(s.view(), before);
+        }
     }
 
     #[test]
