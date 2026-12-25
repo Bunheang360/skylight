@@ -352,6 +352,11 @@ impl Music {
             let y = LIST_Y + (i as f32 + 0.5) * SOUND_ROW - level_size(w).1 / 2.0;
             put(level.root.cast()?, x + level_x(w), y)?;
         }
+        self.draw_loud_icons(ui)
+    }
+
+    fn draw_loud_icons(&self, ui: &Ui) -> Result<()> {
+        let w = self.col.width;
         self.loud_icons.redraw(ui, |c| {
             icon(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, 0.65)?;
             icon(c, &icons::HEADPHONES, (output_x(w), 15.0), 24.0, 0.85)
@@ -708,11 +713,6 @@ impl Music {
         })
     }
 
-    /// Redraws the strip that carries "App volume" after the language changes.
-    pub fn refresh_text(&self, ui: &Ui) -> Result<()> {
-        self.draw_strip(ui)
-    }
-
     fn draw_strip(&self, ui: &Ui) -> Result<()> {
         self.strip.redraw(ui, |c| {
             let y = STRIP_H / 2.0;
@@ -883,6 +883,23 @@ impl Music {
 }
 
 impl Activity for Music {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw_song(ui)?;
+        self.draw_quote(ui)?;
+        self.draw_lyrics(ui)?;
+        self.draw_strip(ui)?;
+        self.draw_loud_icons(ui)?;
+        match self.page {
+            Page::Outputs => self.draw_list(ui)?,
+            Page::Sounds => self.draw_sounds(ui)?,
+            Page::Controls | Page::Lyrics => {}
+        }
+        self.sheet.tint(crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent)));
+        self.sheet.repaint(ui)?;
+        // The clock.
+        self.tick(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         let w = self.col.width;
         match form {

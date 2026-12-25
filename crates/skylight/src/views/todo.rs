@@ -507,6 +507,10 @@ fn draw_task(c: &Canvas, task: &Task, width: f32, y: f32) -> Result<()> {
 }
 
 impl Activity for Todo {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (self.wide_card, tall(self.list.tasks.len())) } else { (COMPACT, PILL) }
     }

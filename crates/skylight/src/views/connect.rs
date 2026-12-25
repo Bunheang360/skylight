@@ -117,6 +117,11 @@ impl Activity for Connect {
         Ok(at.is_some())
     }
 
+    fn repaint(&mut self, _: &Ui) -> Result<()> {
+        // The app fills it again, as only it knows what is asked.
+        Ok(())
+    }
+
     fn open(&self) {}
 }
 

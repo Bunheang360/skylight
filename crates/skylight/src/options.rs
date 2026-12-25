@@ -1358,31 +1358,20 @@ impl App {
         if now.notch != before.notch {
             self.windows.hang(now.notch)?;
         }
-        if now.font != before.font {
-            self.ui.text = Text::new(now.font.as_deref())?;
-            self.sync_connect()?;
-            self.shown = None;
-        }
-        if now.lang != before.lang {
+        let words = now.lang != before.lang;
+        if words {
             crate::i18n::set(now.lang);
-            self.shown = None;
             self.clock();
-            // Layers that only redraw on change get the new words at once.
+            // The menu's rows were written in the other language.
             let menu_page = self.views.menu.as_ref().map_or(Page::Main, |m| m.page);
             self.fill_menu(menu_page, None)?;
-            self.sync_connect()?;
-            if let Some(music) = &self.views.music {
-                music.refresh_text(&self.ui)?;
-            }
-            if let Some(status) = &self.views.status {
-                status.refresh_text(&self.ui)?;
-            }
-            if let Some(notice) = &mut self.views.notice {
-                notice.refresh_text(&self.ui)?;
-            }
             if let Some(settings) = &self.settings {
                 settings.frame.set_title(tr("Skylight settings"));
             }
+        }
+        if words || now.font != before.font {
+            self.set_font()?;
+            self.repaint()?;
         }
         if now.split_long != before.split_long {
             self.shown = None;
@@ -1559,29 +1548,17 @@ impl App {
     /// Gives the island the look from the settings, or that of a draft.
     pub(super) fn dress(&mut self) -> Result<()> {
         let mut theme = self.shown_theme();
-        // Text and icons stay as the saved look has them, as a change of those
-        // starts the program afresh and would lose a draft.
+        // Text and icons stay as the saved look has them, not a draft.
         let saved = self.config.theme.clone();
         // A camera is black, so a white island cannot join it.
         if theme.paper() && self.windows.camera().is_some() {
             theme.tint = if theme.angel { [10, 18, 48] } else { [98, 10, 22] };
         }
-        // Much is drawn only once, so a change of ink or icons starts afresh.
-        if self.dressed && (saved.paper(), saved.ribbon, saved.angel) != (on_paper(), cute(), angel()) {
-            // Saving can bring in an edit of the file and come back here, and
-            // one new start is enough.
-            self.dressed = false;
-            self.save_config();
-            if let Ok(exe) = std::env::current_exe() {
-                if std::process::Command::new(exe).args([AGAIN, SHOW]).spawn().is_ok() {
-                    os::quit();
-                    return Ok(());
-                }
-            }
-            self.dressed = true;
-        }
+        // Much is drawn only once, so a change of ink or icons paints it again.
         // As above, with no white island under a camera.
-        set_paper(saved.paper() && self.windows.camera().is_none());
+        let paper = saved.paper() && self.windows.camera().is_none();
+        let inked = self.dressed && (paper, saved.ribbon, saved.angel) != (on_paper(), cute(), angel());
+        set_paper(paper);
         set_cute(saved.ribbon);
         set_angel(saved.angel);
         set_accent(saved.line);
@@ -1607,8 +1584,36 @@ impl App {
             self.main.seen(size)?;
             self.bubble.seen(size)?;
         }
+        if inked {
+            // The Ribbon theme has a font of its own.
+            self.set_font()?;
+            self.repaint()?;
+        }
         self.watch();
         Ok(())
+    }
+
+    /// The theme's rounded font where the system has it, or else the chosen one.
+    fn set_font(&mut self) -> Result<()> {
+        self.ui.text = Text::new(font(&self.config))?;
+        Ok(())
+    }
+
+    /// Draws again all that was drawn in other words, ink, icons or font. What
+    /// the island holds stays.
+    fn repaint(&mut self) -> Result<()> {
+        self.ui.repaint_kept()?;
+        for view in self.views.all() {
+            view.repaint(&self.ui)?;
+        }
+        // The card that asks to connect is filled with what it asks about.
+        self.sync_connect()?;
+        self.extras.stale();
+        self.extras_right.stale();
+        // The divider of a split card is drawn when its height changes.
+        self.ruled = 0.0;
+        self.shown = None;
+        self.refresh()
     }
 
     /// Looks at the screen only while glass is on it.

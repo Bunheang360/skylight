@@ -286,6 +286,27 @@ struct Views {
 }
 
 impl Views {
+    /// Every view there is.
+    fn all(&mut self) -> impl Iterator<Item = &mut dyn Activity> {
+        let all: [Option<&mut dyn Activity>; 14] = [
+            self.connect.as_mut().map(|v| v as _),
+            self.music.as_mut().map(|v| v as _),
+            self.ai.as_mut().map(|v| v as _),
+            self.notice.as_mut().map(|v| v as _),
+            self.call.as_mut().map(|v| v as _),
+            self.voice.as_mut().map(|v| v as _),
+            self.runs.as_mut().map(|v| v as _),
+            self.focus.as_mut().map(|v| v as _),
+            self.todo.as_mut().map(|v| v as _),
+            self.status.as_mut().map(|v| v as _),
+            self.memory.as_mut().map(|v| v as _),
+            self.plugins.as_mut().map(|v| v as _),
+            self.visit.as_mut().map(|v| v as _),
+            self.menu.as_mut().map(|v| v as _),
+        ];
+        all.into_iter().flatten()
+    }
+
     fn get(&mut self, kind: Kind) -> Option<&mut dyn Activity> {
         match kind {
             Kind::Music => self.music.as_mut().map(|v| v as _),
@@ -464,6 +485,12 @@ fn cover(old: Area, new: Area) -> Area {
     (old.0.min(new.0), old.1.max(new.1), old.2.max(new.2))
 }
 
+/// The theme's rounded font where the system has it, or else the chosen one.
+fn font(config: &Config) -> Option<&str> {
+    let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
+    rounded.or(config.font.as_deref())
+}
+
 impl App {
     fn new() -> Result<Self> {
         let mut config = Config::load();
@@ -485,9 +512,7 @@ impl App {
         crate::theme::set_cute(config.theme.ribbon);
         crate::theme::set_angel(config.theme.angel);
         crate::theme::set_accent(config.theme.line);
-        // The theme's rounded font, where the system has it.
-        let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
-        let ui = Ui::new(compositor, windows.scale, moves(&config), rounded.or(config.font.as_deref()))?;
+        let ui = Ui::new(compositor, windows.scale, moves(&config), font(&config))?;
         let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
         screen.SetStretch(CompositionStretch::Fill)?;
         picture.SetStretch(CompositionStretch::UniformToFill)?;
@@ -500,7 +525,7 @@ impl App {
         root.Children()?.InsertAtTop(&bubble.root)?;
         root.Children()?.InsertAtTop(&main.root)?;
         host.show(&root)?;
-        let gear = ui.layer((PILL, PILL), |c| icon(c, &icons::GEAR, (PILL / 2.0, PILL / 2.0), 22.0, 0.85))?;
+        let gear = ui.still((PILL, PILL), |c| icon(c, &icons::GEAR, (PILL / 2.0, PILL / 2.0), 22.0, 0.85))?;
         bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
         let seam = ui.layer((1.0, 1.0), |_| Ok(()))?;
         main.content.Children()?.InsertAtTop(&seam.visual)?;

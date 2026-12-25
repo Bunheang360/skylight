@@ -344,6 +344,10 @@ impl Plugins {
 }
 
 impl Activity for Plugins {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (self.wide_card, self.tall()) } else { (COMPACT, PILL) }
     }

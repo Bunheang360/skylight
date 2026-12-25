@@ -124,7 +124,7 @@ impl Visit {
         let reel = Reel::new(ui, (COLUMNS, ROWS), dot(ui.scale) * LARGE, &root)?;
         let (w, h) = SIZE;
         let x = PAD + dot(ui.scale) * LARGE * COLUMNS as f32 / ui.scale + 16.0;
-        let card = ui.layer(SIZE, |c| {
+        let card = ui.still(SIZE, move |c| {
             let (says, name) = (style(16.0, 640.0, Align::Left), style(13.5, 520.0, Align::Left));
             c.text.draw(c.dc, tr(self::says(why, times)), says, (x, h / 2.0 - 21.0, w - x - 12.0, 23.0), &c.white(1.0)?)?;
             c.text.draw(c.dc, tr(animal.name()), name, (x, h / 2.0 + 1.0, w - x - 12.0, 20.0), &c.white(0.55)?)
@@ -144,6 +144,12 @@ impl Visit {
 }
 
 impl Activity for Visit {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        // Its card is painted still.
+        let _ = ui;
+        Ok(())
+    }
+
     fn size(&self, _: Form) -> (f32, f32) {
         SIZE
     }
