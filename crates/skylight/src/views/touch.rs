@@ -61,7 +61,7 @@ impl Ripple {
         let v = ui.c.CreateSpriteVisual()?;
         v.SetSize(ui.v2((SIDE, SIDE)))?;
         v.SetCenterPoint(ui.v3((SIDE / 2.0, SIDE / 2.0)))?;
-        v.SetBrush(&ui.c.CreateColorBrushWithColor(color((1.0, 1.0, 1.0), 1.0))?)?;
+        v.SetBrush(&ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), 1.0))?)?;
         let round = ui.c.CreateEllipseGeometry()?;
         round.SetCenter(ui.v2((SIDE / 2.0, SIDE / 2.0)))?;
         round.SetRadius(ui.v2((SIDE / 2.0, SIDE / 2.0)))?;

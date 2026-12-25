@@ -1,6 +1,7 @@
 //! Tells about newer versions of this app, and installs one when asked to.
 
 use super::*;
+use crate::i18n::{fill, tr};
 use crate::sources::update::{self, News, State as Found, Version};
 use crate::views::menu::{End, Pick, Row};
 use crate::views::update::UpdateView;
@@ -73,6 +74,11 @@ impl App {
                 }
                 Ok(())
             }
+            // The new one waits for this one to be gone.
+            News::Installed => {
+                os::quit();
+                Ok(())
+            }
         }
     }
 
@@ -121,21 +127,26 @@ impl App {
     /// In the quick menu, only when there is something to get.
     pub(super) fn update_row(&self) -> Option<Row> {
         let version = self.updates.state.offers()?;
-        Some(Row::new(&format!("Update to {version}"), End::More, Pick::Update))
+        Some(Row::new(&fill(tr("Update to {}"), &[("", &version)]), End::More, Pick::Update))
     }
 
     /// The version in the settings, with what is known about a newer one.
     pub(super) fn version_row(&self) -> Row {
+        let check = tr("Check now");
+        let named = |text: &'static str, v: Version| fill(tr(text), &[("", &v)]);
         let (note, button) = match self.updates.state {
-            Found::Unknown => (String::new(), "Check now"),
-            Found::Asking => ("Looking for a newer one".into(), ""),
-            Found::Unreachable => ("GitHub did not answer. Try again later".into(), "Check now"),
-            Found::Current => ("This is the newest".into(), "Check now"),
-            Found::Found(v) => (format!("{v} is available"), if update::installed() { "Update" } else { "Open page" }),
-            Found::Loading(v) => (format!("Getting {v}. The island opens again by itself"), ""),
-            Found::Failed(v) => (format!("{v} was not installed. Download it yourself"), "Open page"),
+            Found::Unknown => (String::new(), check),
+            Found::Asking => (tr("Looking for a newer one").into(), ""),
+            Found::Unreachable => (tr("GitHub did not answer. Try again later").into(), check),
+            Found::Current => (tr("This is the newest").into(), check),
+            Found::Found(v) => {
+                (named("{} is available", v), tr(if update::installed() { "Update" } else { "Open page" }))
+            }
+            Found::Loading(v) => (named("Getting {}. The island opens again by itself", v), ""),
+            Found::Failed(v) => (named("{} was not installed. Download it yourself", v), tr("Open page")),
         };
-        let mut row = Row::new(&format!("Version {}", Version::own()), End::Word(button), Pick::Update).note(note);
+        let label = named("Version {}", Version::own());
+        let mut row = Row::new(&label, End::Word(button), Pick::Update).note(note);
         row.pick = row.pick.filter(|_| !button.is_empty());
         row
     }

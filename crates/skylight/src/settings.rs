@@ -2,16 +2,21 @@
 //! and says what was changed. Changes show on the island at once.
 
 use crate::guide::{Button, Shown, Step};
+use crate::i18n::{fill, tr};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::sources::picture;
+use crate::sources::plugins::Listed;
 use crate::theme::{from_hsv, rgb, to_hsv, Back, Corner, Kit, Theme, LIGHT, PRESETS};
+use crate::angel;
+use crate::ribbon;
+use crate::theme;
 use crate::tree;
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
 use crate::views::menu::{End, Page, Pick, Row, Slide, Which};
-use crate::views::parts::{icon, tinted};
+use crate::views::parts::{self, icon, tinted};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use windows::core::Result;
@@ -59,19 +64,25 @@ const DRAWING_Y: f32 = 94.0;
 const MAIN_H: f32 = 42.0;
 const GUIDE: f32 = 500.0;
 const LINK: f32 = 68.0;
+/// The logo of a plugin, and the switch beside it.
+const BADGE: f32 = 38.0;
+const SWITCH: (f32, f32) = (42.0, 25.0);
 /// A click this soon after the page turned by itself was meant for the page
 /// before. Coming back to the window turns it, often with that same click.
 const SETTLE: Duration = Duration::from_millis(350);
 type Tab = (Page, &'static str, &'static Icon, Rgb);
 
-const TABS: [Tab; 9] = [
+const TABS: [Tab; 12] = [
     (Page::Look, "Appearance", &icons::DROP, (0.35, 0.34, 0.84)),
     (Page::Island, "Island", &icons::ISLAND, (0.3, 0.3, 0.33)),
+    (Page::Bar, "Bar", &icons::STAR, (0.93, 0.42, 0.62)),
     (Page::Notices, "Alerts", &icons::BELL, (1.0, 0.27, 0.23)),
     (Page::Music, "Music", &icons::NOTE, (0.98, 0.18, 0.38)),
     (Page::Ai, "AI tools", &icons::PROMPT, (0.85, 0.47, 0.2)),
     (Page::Talk, "Calls", &icons::MIC, (0.19, 0.72, 0.35)),
     (Page::Focus, "Focus timer", &icons::TIMER, (1.0, 0.58, 0.0)),
+    (Page::Todo, "To-do", &icons::CHECK, (0.0, 0.6, 0.65)),
+    (Page::Plugins, "Plugins", &icons::BOLT, (0.55, 0.36, 0.9)),
     (Page::Keys, "Shortcuts", &icons::KEYBOARD, (0.2, 0.55, 0.95)),
     (Page::General, "General", &icons::MIXER, (0.45, 0.45, 0.5)),
 ];
@@ -88,6 +99,8 @@ pub enum Item {
     Key { label: &'static str, value: String, which: usize },
     /// Something to connect: its name, how that is going, and the button.
     Link { label: String, note: String, good: Option<bool>, button: Button },
+    /// A plugin: what it says about itself, its command, and its switch.
+    Plugin(Box<Listed>),
     /// One step of the guide. It has the page to itself.
     Guide(Box<Shown>),
 }
@@ -100,6 +113,7 @@ impl Item {
             Self::Row(r) if !r.note.is_empty() => 56.0,
             Self::Choice { note, .. } if !note.is_empty() => 58.0,
             Self::Link { .. } => LINK,
+            Self::Plugin(p) => if p.about.text.is_empty() { 66.0 } else { 85.0 },
             Self::Guide(_) => GUIDE,
             Self::Themes(_) => INSET * 2.0 + (TILE.1 + 10.0) * PRESETS.len().div_ceil(TILES) as f32 - 10.0,
             _ => 46.0,
@@ -109,7 +123,18 @@ impl Item {
 
 /// Width of a button, from the text in it.
 fn wide(text: &str) -> f32 {
-    text.chars().count() as f32 * 7.6 + 36.0
+    units(text) * 7.6 + 36.0
+}
+
+/// Character count where CJK and full-width glyphs count for almost two Latin ones.
+pub fn units(text: &str) -> f32 {
+    text.chars().map(|c| if fullwidth(c) { 1.85 } else { 1.0 }).sum()
+}
+
+fn fullwidth(c: char) -> bool {
+    matches!(c as u32,
+        0x2e80..=0x303f | 0x3040..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff
+        | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x20000..=0x3ffff)
 }
 
 fn inside((x, y, w, h): Area, (px, py): (f32, f32)) -> bool {
@@ -134,6 +159,13 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
             let w = wide(&button.text);
             vec![((X + W - INSET - w, y + LINK / 2.0 - 17.0, w, 34.0), button.pick.clone())]
         }
+        Item::Plugin(p) => {
+            // The command has the whole width below, so that all of it is seen.
+            let right = X + W - INSET - if p.command.is_some() { SWITCH.0 + 10.0 } else { 0.0 };
+            let site = p.about.website.clone().map(|w| ((right - 28.0, y + 10.0, 28.0, 28.0), Pick::PluginSite(w)));
+            let turn = p.command.clone().map(|c| ((X, y, W, item.height()), Pick::Plugin(p.id.clone(), c)));
+            site.into_iter().chain(turn).collect()
+        }
         Item::Guide(s) => {
             let back = s.step.before().map_or(Pick::Unguide, Pick::Guide);
             let (main, other) = under(s, y);
@@ -147,7 +179,7 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
 
 /// Widths of the parts of a choice, from the text in them.
 fn parts(options: &[&str]) -> Vec<f32> {
-    options.iter().map(|o| o.chars().count() as f32 * 7.1 + 22.0).collect()
+    options.iter().map(|o| units(o) * 7.1 + 22.0).collect()
 }
 
 pub struct Settings {
@@ -203,7 +235,7 @@ impl Settings {
             self.listening = None;
         }
         self.page = page;
-        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| t.1);
+        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| tr(t.1));
         self.items = items;
         self.theme = theme.clone();
         self.scroll = self.scroll.min(self.longest());
@@ -213,6 +245,10 @@ impl Settings {
 
     /// Puts the drawing that belongs to the page into it, or takes it away.
     fn illustrate(&mut self, ui: &Ui) -> Result<()> {
+        theme::in_the_dark(|| self.sketch(ui))
+    }
+
+    fn sketch(&mut self, ui: &Ui) -> Result<()> {
         let step = self.items.iter().find_map(|i| if let Item::Guide(s) = i { Some(s.step) } else { None });
         let put = self.root.Children()?;
         if self.art.as_ref().map(|a| a.step) != step {
@@ -329,7 +365,7 @@ impl Settings {
         let (i, from) = self.placed().find(|(_, _, r)| r.contains(&y)).map(|(i, _, r)| (i, r.start))?;
         match &self.items[i] {
             Item::Row(row) => row.pick.clone(),
-            item @ (Item::Link { .. } | Item::Guide(_)) => {
+            item @ (Item::Link { .. } | Item::Plugin(_) | Item::Guide(_)) => {
                 buttons(item, from).into_iter().find(|b| inside(b.0, (x, y))).map(|b| b.1)
             }
             Item::Slide { .. } if x >= X + W - INSET - SLIDER - 12.0 => {
@@ -383,9 +419,9 @@ impl Settings {
         let mut all: Vec<&str> = mods.filter(|m| m.0).map(|m| m.1).collect();
         if !all.iter().any(|m| *m != "Shift") {
             self.trouble = Some(if cfg!(target_os = "macos") {
-                "Hold Control, Option or Command as well"
+                tr("Hold Control, Option or Command as well")
             } else {
-                "Hold Ctrl, Alt or Win as well"
+                tr("Hold Ctrl, Alt or Win as well")
             });
             return Some(Pick::Listen);
         }
@@ -395,6 +431,10 @@ impl Settings {
     }
 
     fn draw(&self, ui: &Ui) -> Result<()> {
+        theme::in_the_dark(|| self.paint(ui))
+    }
+
+    fn paint(&self, ui: &Ui) -> Result<()> {
         self.layer.redraw(ui, |c| {
             c.fill((0.115, 0.115, 0.125));
             self.draw_items(ui, c)?;
@@ -418,7 +458,7 @@ impl Settings {
             }
             c.card((19.0, y + 8.0, 22.0, 22.0), 6.0, &c.color(*tint, 1.0)?);
             icon(c, glyph, (30.0, y + TAB / 2.0), 15.0, 1.0)?;
-            c.text.draw(c.dc, name, style(14.0, 560.0, Align::Left), (51.0, y, SIDE - 66.0, TAB), &c.white(0.95)?)?;
+            c.text.draw(c.dc, tr(name), style(14.0, 560.0, Align::Left), (51.0, y, SIDE - 66.0, TAB), &c.white(0.95)?)?;
         }
         Ok(())
     }
@@ -485,11 +525,7 @@ impl Settings {
                 self.label(c, &row.label, &row.note, y, h, room, ink, if row.pick.is_some() { 1.0 } else { 0.5 })?;
                 match row.end {
                     End::Switch(on) => {
-                        let (sw, sh) = (42.0, 25.0);
-                        let x = right - sw;
-                        c.pill((x, middle - sh / 2.0, sw, sh), &if on { c.color(GREEN, 1.0)? } else { c.white(0.2)? });
-                        c.disc((if on { x + sw - sh / 2.0 } else { x + sh / 2.0 }, middle), sh / 2.0 - 2.0, &c.white(1.0)?);
-                        Ok(())
+                        draw_switch(c, on, right, middle)
                     }
                     End::More => icon(c, &icons::MORE, (right - 5.0, middle), 17.0, 0.45),
                     End::Word(word) => {
@@ -566,13 +602,14 @@ impl Settings {
                 c.text.draw(c.dc, note, style(13.0, 480.0, Align::Left), (x, middle, w, 20.0), &c.white(0.65)?)?;
                 self.draw_button(c, button, area, 13.5)
             }
+            Item::Plugin(p) => self.draw_plugin(ui, c, p, buttons(item, y), y),
             Item::Guide(shown) => self.draw_guide(c, shown, y),
             Item::Key { label, value, which } => {
                 let waits = self.listening == Some(*which);
                 self.label(c, label, "", y, h, 260.0, white, 1.0)?;
                 let text = match (waits, value.as_str()) {
-                    (true, _) => self.trouble.unwrap_or("Press the keys\u{2026}"),
-                    (_, "") => "None",
+                    (true, _) => self.trouble.unwrap_or(tr("Press the keys\u{2026}")),
+                    (_, "") => tr("None"),
                     (_, v) => v,
                 };
                 // Stored as on Windows; named as the Mac names them.
@@ -584,6 +621,45 @@ impl Settings {
                 c.text.draw(c.dc, text, style(13.5, 580.0, Align::Center), area, &c.white(1.0)?)
             }
         }
+    }
+
+    fn draw_plugin(&self, ui: &Ui, c: &Canvas, p: &Listed, buttons: Vec<(Area, Pick)>, y: f32) -> Result<()> {
+        let alpha = if p.command.is_some() { 1.0 } else { 0.5 };
+        let at = (X + INSET + BADGE / 2.0, y + 14.0 + BADGE / 2.0);
+        if let Some(logo) = &p.logo {
+            parts::logo(ui, c, logo, at, BADGE)?;
+        } else {
+            c.card((at.0 - BADGE / 2.0, at.1 - BADGE / 2.0, BADGE, BADGE), 9.0, &c.white(0.1)?);
+            icon(c, &icons::BOLT, at, 22.0, 0.7)?;
+        }
+        let (x, right) = (X + INSET + BADGE + 12.0, X + W - INSET);
+        let mut room = right - x;
+        let site = buttons.iter().find(|b| matches!(b.1, Pick::PluginSite(_))).map(|b| b.0);
+        if p.command.is_some() {
+            draw_switch(c, p.on, right, y + 24.0)?;
+            room -= SWITCH.0 + 10.0;
+        }
+        if let Some(area) = site {
+            let over = self.at.is_some_and(|at| inside(area, at));
+            icon(c, &icons::GO, (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 20.0, if over { 1.0 } else { 0.5 })?;
+            room -= area.2 + 6.0;
+        }
+        let name = style(14.5, 560.0, Align::Left);
+        c.text.draw(c.dc, &p.name, name, (x, y + 11.0, room, 22.0), &c.white(alpha)?)?;
+        let by = if p.about.author.is_empty() { String::new() } else { fill(tr("by {author}"), &[("author", &p.about.author)]) };
+        let from = [by.as_str(), &p.about.version].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let start = c.text.width(&p.name, name)? + 9.0;
+        if start + 40.0 < room {
+            c.text.draw(c.dc, &from, style(12.5, 460.0, Align::Left), (x + start, y + 11.5, room - start, 22.0), &c.white(0.45)?)?;
+        }
+        let mut top = y + 33.0;
+        if !p.about.text.is_empty() {
+            c.text.draw(c.dc, &p.about.text, style(13.0, 480.0, Align::Left), (x, top, room, 19.0), &c.white(0.75 * alpha)?)?;
+            top += 20.0;
+        }
+        // The user agrees to this command, so none of it is cut off.
+        let how = c.text.fit(&p.note, style(12.0, 460.0, Align::Left), right - x)?;
+        c.text.draw(c.dc, &p.note, how, (x, top, right - x, 17.0), &c.white(0.5)?)
     }
 
     fn draw_button(&self, c: &Canvas, button: &Button, area: Area, size: f32) -> Result<()> {
@@ -601,9 +677,9 @@ impl Settings {
         let back = buttons(&self.items[0], y).first().map_or((0.0, 0.0, 0.0, 0.0), |b| b.0);
         let ink = if over(back) { 1.0 } else { 0.65 };
         icon(c, &icons::BACK, (X + 5.0, y + 9.0), 16.0, ink)?;
-        c.text.draw(c.dc, "Back", style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
+        c.text.draw(c.dc, tr("Back"), style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
         let (now, all) = (s.step.number(), s.step.all().len());
-        let text = format!("Step {now} of {all}");
+        let text = fill(tr("Step {now} of {all}"), &[("now", &now), ("all", &all)]);
         c.text.draw(c.dc, &text, style(13.0, 540.0, Align::Right), (X + W - 90.0, y - 2.0, 90.0, 22.0), &c.white(0.6)?)?;
         for i in 0..all {
             // The step of now is a longer dot.
@@ -642,10 +718,23 @@ impl Settings {
             let sample = p.kit.and_then(|k| self.samples[k as usize].as_ref()).or(self.sky.as_ref());
             if p.tree {
                 c.within((x + 1.0, top + 1.0, TILE.0 - 2.0, area.3 - 2.0), |c| winter(c, (x, top)))?;
+            } else if p.ribbon {
+                // Its own colour, with the pattern in white.
+                let (r, g, b) = rgb(p.line);
+                c.card(area, 10.0, &c.color((r * 0.75, g * 0.75, b * 0.75), 1.0)?);
+                c.within((x + 3.0, top + 3.0, TILE.0 - 6.0, area.3 - 6.0), |c| ribbon::pattern(c, area, 17.0, (1.0, 1.0, 1.0)))?;
+            } else if p.angel {
+                c.card(area, 10.0, &c.color((1.0, 1.0, 1.0), 1.0)?);
+                c.within((x + 3.0, top + 3.0, TILE.0 - 6.0, area.3 - 6.0), |c| angel::word(c, (area.0 + area.2 / 2.0, area.1 + 17.0), area.2 * 0.55, rgb(p.line)))?;
             } else if let Some((pixels, side)) = sample {
                 ui.gpu.rounded(c.dc, pixels, *side, (x + TILE.0 / 2.0, top + area.3 / 2.0), TILE.0, 0.0)?;
             }
-            let body = (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0);
+            // Smaller for Angel, to have room for the word and the wings.
+            let body = if p.angel {
+                (x + 20.0, top + 34.0, TILE.0 - 40.0, 24.0)
+            } else {
+                (x + 13.0, top + 20.0, TILE.0 - 26.0, 27.0)
+            };
             let alpha = if p.back == Back::Solid { 1.0 } else { (p.cover as f32 / 100.0 + 0.12).min(1.0) };
             if p.kit.is_some() {
                 let (fill, line) = match p.corner() {
@@ -664,6 +753,17 @@ impl Settings {
             if p.tree {
                 snowed_in(c, (x, top), body, rgb(p.line))?;
             }
+            if p.angel {
+                c.frame(body, body.3 / 2.0, 2.0, &c.color(rgb(p.line), 1.0)?);
+                for (x, way) in [(body.0, -1.0), (body.0 + body.2, 1.0)] {
+                    angel::wing(c, (x, body.1 - 3.0), way, 0.26, rgb(p.line))?;
+                }
+            }
+            if p.ribbon {
+                c.frame(body, body.3 / 2.0, 2.0, &c.color(rgb(p.line), 1.0)?);
+                ribbon::pattern(c, (body.0 + 18.0, body.1 + 2.0, body.2 - 30.0, body.3 - 4.0), 11.0, rgb(p.line))?;
+                ribbon::bow(c, (body.0 + 10.0, body.1 + 3.0), 30.0, rgb(p.line))?;
+            }
             if p.back == Back::Picture && p.kit.is_none() {
                 tinted(c, &icons::PHOTO, (x + TILE.0 / 2.0, top + 33.5), 18.0, (1.0, 1.0, 1.0), 1.0)?;
             }
@@ -671,10 +771,18 @@ impl Settings {
             let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
             c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
             let label = (x, top + TILE.1 - 21.0, TILE.0, 18.0);
-            c.text.draw(c.dc, p.name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
+            c.text.draw(c.dc, tr(p.name), style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
         }
         Ok(())
     }
+}
+
+/// A switch that ends at `right`.
+fn draw_switch(c: &Canvas, on: bool, right: f32, middle: f32) -> Result<()> {
+    let ((w, h), x) = (SWITCH, right - SWITCH.0);
+    c.pill((x, middle - h / 2.0, w, h), &if on { c.color(GREEN, 1.0)? } else { c.white(0.2)? });
+    c.disc((if on { x + w - h / 2.0 } else { x + h / 2.0 }, middle), h / 2.0 - 2.0, &c.white(1.0)?);
+    Ok(())
 }
 
 /// What is behind the sample of the Christmas theme: hills at night.
@@ -750,5 +858,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_plugin_that_cannot_run_has_no_switch() {
+        use crate::sources::plugins::About;
+        let item = |command: Option<&str>, website: Option<&str>| Item::Plugin(Box::new(Listed {
+            id: "p".into(), name: "P".into(), on: false, note: String::new(), logo: None, command: command.map(|c| vec![c.into()]),
+            about: About { website: website.map(Into::into), ..Default::default() },
+        }));
+        let site = Pick::PluginSite("https://a".into());
+        let turn = Pick::Plugin("p".into(), vec!["c".into()]);
+        let picks = |item: &Item| buttons(item, 0.0).into_iter().map(|b| b.1).collect::<Vec<_>>();
+        assert!(picks(&item(None, None)) == []);
+        assert!(picks(&item(None, Some("https://a"))) == std::slice::from_ref(&site));
+        // The link comes first, as the switch takes the whole row.
+        assert!(picks(&item(Some("c"), Some("https://a"))) == [site, turn]);
+        let (link, _) = buttons(&item(Some("c"), Some("https://a")), 0.0).remove(0);
+        assert!(link.0 + link.2 <= X + W - INSET - SWITCH.0);
+    }
+
+    #[test]
+    fn chinese_buttons_and_choices_are_sized_wider_than_latin() {
+        assert_eq!(wide("Allow"), 5.0 * 7.6 + 36.0);
+        assert!(wide("连接 Discord") >= "连接 Discord".chars().filter(|c| !c.is_ascii()).count() as f32 * 14.0 + 20.0);
+        let ws = parts(&["关闭", "跟随系统", "English"]);
+        assert!(ws[0] >= 2.0 * 13.0 + 16.0);
+        assert!(ws[1] >= 4.0 * 13.0 + 16.0);
+        assert_eq!(ws[2], 7.0 * 7.1 + 22.0);
     }
 }

@@ -2,6 +2,7 @@
 
 use super::{post, Event};
 use crate::config::Config;
+use crate::i18n::{fill, tr};
 use crate::theme::{Art, Kit};
 use std::path::{Path, PathBuf};
 
@@ -37,14 +38,14 @@ fn packed(kit: Kit) -> &'static [u8] {
 }
 
 fn load(art: &Art) -> Result<Pixels, String> {
-    let broken = |_| "This picture could not be opened".to_string();
+    let broken = |_| tr("This picture could not be opened").to_string();
     match art {
         Art::Own(kit) => decode(packed(*kit), SIDE).map_err(broken),
         Art::File(path) => {
             if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
-                return Err("This picture is larger than 40 MB".into());
+                return Err(tr("This picture is larger than 40 MB").into());
             }
-            let bytes = std::fs::read(path).map_err(|_| "This picture could not be opened".to_string())?;
+            let bytes = std::fs::read(path).map_err(|_| tr("This picture could not be opened").to_string())?;
             decode(&bytes, SIDE).map_err(broken)
         }
     }
@@ -74,6 +75,86 @@ pub fn choose(slot: usize) {
     });
 }
 
+/// Pixels on a side of the icon on the bar.
+const ICON: u32 = 64;
+
+/// Reads the icon for the bar in the background and posts it.
+pub fn open_icon(path: String) {
+    std::thread::spawn(move || {
+        os::ready(false);
+        post(Event::Icon(load_icon(Path::new(&path))));
+    });
+}
+
+/// Lets the user choose an icon, keeps a copy and posts where it is.
+pub fn choose_icon() {
+    std::thread::spawn(move || {
+        os::ready(true);
+        let Ok(file) = ask() else { return };
+        let kept = match load_icon(&file) {
+            Some(_) => keep_in(&icons(), &file),
+            None => Err(tr("This picture could not be opened").into()),
+        };
+        post(Event::IconChosen(kept));
+    });
+}
+
+/// Deletes the copy of an icon that is not used any more.
+pub fn forget_icon(path: &str) {
+    if Path::new(path).parent() == Some(&icons()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn icons() -> PathBuf {
+    Config::path().with_file_name("icon")
+}
+
+fn load_icon(path: &Path) -> Option<(Vec<u8>, u32)> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
+        return None;
+    }
+    shrink(&std::fs::read(path).ok()?, ICON)
+}
+
+/// The logo of a plugin. Nobody agreed to anything yet when it is read, so only
+/// a PNG that cannot take much time or memory is.
+pub fn logo(path: &Path) -> Option<(Vec<u8>, u32)> {
+    const SIDE: u32 = 128;
+    if std::fs::metadata(path).ok()?.len() > 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (w, h) = png(&bytes)?;
+    ((1..=1024).contains(&w) && (1..=1024).contains(&h) && w.max(h) <= w.min(h) * 4).then(|| shrink(&bytes, SIDE))?
+}
+
+/// The size of a PNG, from its start.
+fn png(bytes: &[u8]) -> Option<(u32, u32)> {
+    let size = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
+    let number = |at: usize| Some(u32::from_be_bytes(size.get(at..at + 4)?.try_into().ok()?));
+    Some((number(0)?, number(4)?))
+}
+
+/// The square in the middle, about `side` pixels wide.
+fn shrink(bytes: &[u8], side: u32) -> Option<(Vec<u8>, u32)> {
+    let (mut pixels, mut size) = decode(bytes, side).ok()?;
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1).max(1));
+    if long > short {
+        // Read larger, so that the short side still has enough to show.
+        (pixels, size) = decode(bytes, (side * long / short).min(side * 16)).ok()?;
+    }
+    Some(crop(&pixels, size))
+}
+
+/// The square in the middle of a picture.
+fn crop(pixels: &[u8], (w, h): (u32, u32)) -> (Vec<u8>, u32) {
+    let side = w.min(h);
+    let (left, top) = ((w - side) / 2, (h - side) / 2);
+    let rows = pixels.chunks_exact((w * 4).max(4) as usize).skip(top as usize).take(side as usize);
+    (rows.flat_map(|row| &row[(left * 4) as usize..((left + side) * 4) as usize]).copied().collect(), side)
+}
+
 /// Where copies of pictures are, by slot. Files with the same name must not
 /// replace each other's.
 fn folder(slot: usize) -> PathBuf {
@@ -88,16 +169,19 @@ fn folder(slot: usize) -> PathBuf {
 
 /// Copies the file beside the settings, so moving the original changes nothing.
 fn keep(file: &Path, slot: usize) -> Result<String, String> {
+    keep_in(&folder(slot), file)
+}
+
+fn keep_in(folder: &Path, file: &Path) -> Result<String, String> {
     let copy = || -> std::io::Result<PathBuf> {
-        let folder = folder(slot);
-        std::fs::create_dir_all(&folder)?;
+        std::fs::create_dir_all(folder)?;
         let to = folder.join(file.file_name().unwrap_or_default());
         if to != file {
             std::fs::copy(file, &to)?;
         }
         Ok(to)
     };
-    copy().map(|p| p.to_string_lossy().into_owned()).map_err(|e| format!("The picture was not saved: {e}"))
+    copy().map(|p| p.to_string_lossy().into_owned()).map_err(|e| fill(tr("The picture was not saved: {e}"), &[("e", &e)]))
 }
 
 /// Deletes the copy of a picture that is not used any more.
@@ -174,6 +258,19 @@ mod tests {
     }
 
     #[test]
+    fn a_logo_is_a_png_of_a_sensible_size() {
+        os::ready(false);
+        let asset = |name: &str| format!("{}/{name}", env!("CARGO_MANIFEST_DIR"));
+        let (pixels, side) = logo(Path::new(&asset("../../examples/plugins/hello/logo.png"))).unwrap();
+        assert!(side > 0 && side <= 128 && pixels.len() == (side * side * 4) as usize);
+        for other in ["assets/app.ico", "assets/themes/spider.jpg", "Cargo.toml", "nowhere.png"] {
+            assert!(logo(Path::new(&asset(other))).is_none(), "{other}");
+        }
+        assert_eq!(png(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\0\x40\x08"), Some((256, 64)));
+        assert_eq!(png(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0"), None);
+    }
+
+    #[test]
     fn every_theme_has_its_picture_with_it() {
         os::ready(false);
         for kit in Kit::ALL {
@@ -192,6 +289,13 @@ mod tests {
         assert_eq!(firsts(square(&wide, (4, 2), (0, 0))), (vec![0, 1, 4, 5], 2));
         assert_eq!(firsts(square(&wide, (4, 2), (100, 50))), (vec![2, 3, 6, 7], 2));
         assert_eq!(firsts(square(&wide, (2, 4), (0, 50))), (vec![2, 3, 4, 5], 2));
+    }
+
+    #[test]
+    fn an_icon_is_the_square_in_the_middle() {
+        let wide = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
+        assert_eq!(crop(&wide, (3, 1)), (vec![2, 2, 2, 2], 1));
+        assert_eq!(crop(&wide, (1, 3)), (vec![2, 2, 2, 2], 1));
     }
 
     #[test]

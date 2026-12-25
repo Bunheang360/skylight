@@ -23,7 +23,7 @@ const GLOWS: [((f32, f32), f32, (f32, f32, f32)); 3] = [
 pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
     let (icon, tint) = match tool {
         0 => (&icons::SPARK, CORAL),
-        1 => (&icons::KNOT, (1.0, 1.0, 1.0)),
+        1 => (&icons::KNOT, crate::theme::ink()),
         _ => (&icons::ARCH, SKY),
     };
     tinted(c, icon, at, size, tint, alpha)?;

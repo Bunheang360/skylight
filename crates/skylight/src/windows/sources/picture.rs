@@ -1,8 +1,9 @@
 //! Through the imaging parts and the file dialog of Windows.
 
+use crate::i18n::tr;
 use super::Pixels;
 use std::path::PathBuf;
-use windows::core::{w, Interface, Result};
+use windows::core::{w, HSTRING, PCWSTR, Interface, Result};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -16,11 +17,13 @@ pub(super) fn ready(dialog: bool) {
 pub(super) fn ask() -> Result<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let filter_name = HSTRING::from(tr("Pictures"));
+        let title = HSTRING::from(tr("Choose a picture"));
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("Pictures"),
+            pszName: PCWSTR(filter_name.as_ptr()),
             pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif"),
         }])?;
-        dialog.SetTitle(w!("Choose a background"))?;
+        dialog.SetTitle(&title)?;
         dialog.Show(None)?;
         let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = PathBuf::from(name.to_string()?);

@@ -4,6 +4,8 @@ use super::draft::{self, Draft, Key, FIELD};
 use super::mascot::{self, Mascot};
 use super::parts::tinted;
 use super::tick::Tick;
+use crate::i18n::{fill, tr};
+use crate::theme::ink;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons;
@@ -15,11 +17,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 
-#[cfg_attr(windows, path = "../windows/views/clock.rs")]
-#[cfg_attr(target_os = "macos", path = "../mac/views/clock.rs")]
-#[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
-mod clock;
-use clock::moment;
+use super::clock::moment;
 
 const PAD: f32 = 22.0;
 const ROW: f32 = 84.0;
@@ -76,7 +74,6 @@ type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
 const ORANGE: Rgb = (1.0, 0.62, 0.04);
 const RED: Rgb = (1.0, 0.27, 0.23);
-const WHITE: Rgb = (1.0, 1.0, 1.0);
 
 struct Session {
     id: String,
@@ -351,7 +348,7 @@ impl Card {
     }
 
     fn measure(&mut self, ui: &Ui, w: f32) -> Result<()> {
-        self.long = ui.text.height(self.text(), BODY, w - PAD * 2.0)?;
+        self.long = ui.text.height(&crate::i18n::sandbox_text(self.text()), BODY, w - PAD * 2.0)?;
         self.from = 0.0;
         self.read = self.long <= ASK_PAGE;
         Ok(())
@@ -804,7 +801,7 @@ impl Ai {
                 let used = if numbers { self.model.tools[front].used(now) } else { used };
                 self.ring.redraw(ui, |c| match used {
                     Some(used) if numbers => {
-                        let tint = if used >= 0.7 { strain(used) } else { WHITE };
+                        let tint = if used >= 0.7 { strain(used) } else { ink() };
                         let area = (0.0, 0.0, PILL, PILL);
                         c.text.draw(c.dc, &percent(used), PERCENT, area, &c.color(tint, 1.0)?)
                     }
@@ -838,33 +835,33 @@ impl Ai {
             let wide = w - PAD * 2.0 - 136.0;
             c.text.draw(c.dc, &label(i), style(17.0, 620.0, Align::Left), (PAD + LARGE + 8.0, y + 13.0, wide - LARGE - 8.0, 24.0), &c.white(1.0)?)?;
             let resets = tool.limits.and_then(|l| l.short).filter(|l| l.resets > now);
-            let resets = resets.map(|l| format!("Resets {}", moment(l.resets, now)));
+            let resets = resets.map(|l| fill(tr("Resets {}"), &[("", &moment(l.resets, now))]));
             let busy = match tool.top() {
-                Some(s) if s.phase == Phase::Waiting => Some((format!("Needs you \u{b7} {}", s.folder), ORANGE)),
-                Some(s) if s.phase == Phase::Working => Some((format!("Working \u{b7} {}", s.folder), GREEN)),
+                Some(s) if s.phase == Phase::Waiting => Some((fill(tr("Needs you · {}"), &[("", &s.folder)]), ORANGE)),
+                Some(s) if s.phase == Phase::Working => Some((fill(tr("Working · {}"), &[("", &s.folder)]), GREEN)),
                 _ => None,
             };
             // Under what the tool is doing, when the limit starts over.
             let below = busy.as_ref().and(resets.clone());
-            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), WHITE));
-            let alpha = if tint == WHITE { 0.6 } else { 1.0 };
+            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), ink()));
+            let alpha = if tint == ink() { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
             if let Some(text) = below {
                 c.text.draw(c.dc, &text, style(12.0, 500.0, Align::Left), (PAD, y + 55.0, wide, 18.0), &c.white(0.4)?)?;
             }
             let Some(limits) = tool.limits else { continue };
-            dial(c, (w - PAD - 92.0, y + 34.0), limits.short, "5 h used", now)?;
-            dial(c, (w - PAD - 24.0, y + 34.0), limits.week, "Week used", now)?;
+            dial(c, (w - PAD - 92.0, y + 34.0), limits.short, tr("5 h used"), now)?;
+            dial(c, (w - PAD - 24.0, y + 34.0), limits.week, tr("Week used"), now)?;
         }
         for (i, (tool, s)) in self.model.list().into_iter().enumerate() {
             let y = self.list_top() + (i as f32 + 0.5) * LIST;
             let (what, tint) = match s.phase {
-                Phase::Waiting => ("Needs you".into(), ORANGE),
-                Phase::Working => (format!("Working {}", span(now - s.began)), GREEN),
-                Phase::Done => (format!("Finished {} ago", span(now - s.at)), WHITE),
-                _ => ("Open".into(), WHITE),
+                Phase::Waiting => (tr("Needs you").into(), ORANGE),
+                Phase::Working => (fill(tr("Working {}"), &[("", &span(now - s.began))]), GREEN),
+                Phase::Done => (fill(tr("Finished {} ago"), &[("", &span(now - s.at))]), ink()),
+                _ => (tr("Open").into(), ink()),
             };
-            let alpha = if tint == WHITE { 0.5 } else { 1.0 };
+            let alpha = if tint == ink() { 0.5 } else { 1.0 };
             c.disc((PAD + 5.0, y), 3.5, &c.color(tint, alpha)?);
             let (x, mid) = (PAD + 20.0, w - PAD - 150.0);
             let name = if s.folder.is_empty() { label(tool) } else { s.folder.clone() };
@@ -873,11 +870,11 @@ impl Ai {
             let up = if said.is_some() { 8.0 } else { 0.0 };
             c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0 - up, mid - x, 22.0), &c.white(0.95)?)?;
             if let Some(said) = said {
-                c.text.draw(c.dc, said, style(12.0, 500.0, Align::Left), (x, y + 1.0, mid - x, 18.0), &c.white(0.55)?)?;
+                c.text.draw(c.dc, &mine(said), style(12.0, 500.0, Align::Left), (x, y + 1.0, mid - x, 18.0), &c.white(0.55)?)?;
             }
             c.text.draw(c.dc, &what, style(12.5, 500.0, Align::Right), (mid, y - 11.0, 126.0, 22.0), &c.color(tint, alpha)?)?;
             let mark = if s.reply.is_some() { &icons::MORE } else { &icons::GO };
-            tinted(c, mark, (w - PAD - 8.0, y), 16.0, WHITE, 0.45)?;
+            tinted(c, mark, (w - PAD - 8.0, y), 16.0, ink(), 0.45)?;
         }
         Ok(())
     }
@@ -885,18 +882,18 @@ impl Ai {
     fn draw_reply(&self, c: &Canvas) -> Result<()> {
         let Some((tool, s, reply, from)) = self.open_reply() else { return Ok(()) };
         let w = self.col.width;
-        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, WHITE, 0.8)?;
-        tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
-        let title = if self.failed { "That did not arrive. Try again".into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
+        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, ink(), 0.8)?;
+        tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, ink(), 0.8)?;
+        let title = if self.failed { tr("That did not arrive. Try again").into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, w - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
         if let Some(said) = &s.said {
-            c.text.draw(c.dc, said, style(13.0, 500.0, Align::Left), (PAD, HEAD - 3.0, w - PAD * 2.0, SAID), &c.white(0.5)?)?;
+            c.text.draw(c.dc, &mine(said), style(13.0, 500.0, Align::Left), (PAD, HEAD - 3.0, w - PAD * 2.0, SAID), &c.white(0.5)?)?;
         }
         let (h, top) = (self.page(), self.text_top());
         c.text.page(c.dc, reply, BODY, (PAD, top, w - PAD * 2.0, h), from, &c.white(0.85)?)?;
         thumb(c, top, h, self.long, from, w)?;
         if self.hears(tool, s) {
-            draft::draw(c, &self.draft, self.typing, "Reply", !self.draft.empty(), (PAD, top + h + 12.0, w - PAD * 2.0))?;
+            draft::draw(c, &self.draft, self.typing, tr("Reply"), !self.draft.empty(), (PAD, top + h + 12.0, w - PAD * 2.0))?;
         }
         Ok(())
     }
@@ -1180,6 +1177,11 @@ fn quote(text: &str) -> String {
 
 const YOU: &str = "You: ";
 
+/// The same as the island's language puts it.
+fn mine(said: &str) -> String {
+    fill(tr("You: {}"), &[("", &said.strip_prefix(YOU).unwrap_or(said))])
+}
+
 /// A reply without its first line, if that only repeats what the user wrote, as
 /// the hook asks for. The island shows that by itself.
 fn unquote(reply: String) -> String {
@@ -1193,7 +1195,7 @@ fn news_y(news: &News) -> f32 {
 }
 
 fn draw_news(c: &Canvas, news: &News, lines: u32, width: f32) -> Result<()> {
-    let title = if news.waiting { "needs your permission" } else { "finished" };
+    let title = if news.waiting { tr("needs your permission") } else { tr("finished") };
     if news.waiting {
         let at = (PAD + 21.0, news_y(news));
         c.disc(at, 21.0, &c.color(ORANGE, 0.2)?);
@@ -1205,7 +1207,7 @@ fn draw_news(c: &Canvas, news: &News, lines: u32, width: f32) -> Result<()> {
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 16.0, w, 24.0), &c.white(1.0)?)?;
         let mut top = 41.0;
         if let Some(said) = &news.said {
-            c.text.draw(c.dc, said, style(13.0, 500.0, Align::Left), (x, 39.0, w, SAID), &c.white(0.5)?)?;
+            c.text.draw(c.dc, &mine(said), style(13.0, 500.0, Align::Left), (x, 39.0, w, SAID), &c.white(0.5)?)?;
             top += SAID;
         }
         return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, top, w, lines as f32 * 19.0), &c.white(0.7)?);
@@ -1253,7 +1255,7 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
     if !numbers && i != AGENT {
         ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
     }
-    let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
+    let tint = used.filter(|u| *u >= 0.7).map_or(ink(), strain);
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
     c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
 }
@@ -1264,21 +1266,21 @@ fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -
     c.disc(at, 17.0, &c.color(ORANGE, 0.2)?);
     tinted(c, &icons::ALERT, at, 21.0, ORANGE, 1.0)?;
     let (x, w) = (PAD + 46.0, width - PAD * 2.0 - 46.0 - 30.0);
-    let more = if waiting > 1 { format!(" \u{b7} {} more", waiting - 1) } else { String::new() };
+    let more = if waiting > 1 { fill(tr(" · {} more"), &[("", &(waiting - 1))]) } else { String::new() };
     let title = format!("{} \u{b7} {}", label(ask.from), ask.folder);
     c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 14.0, w, 22.0), &c.white(1.0)?)?;
     let what = match &ask.want {
-        Want::Leave { plan: true, .. } => "Wants to start on this plan".into(),
-        Want::Leave { tool, .. } => format!("Wants to use {tool}"),
+        Want::Leave { plan: true, .. } => tr("Wants to start on this plan").into(),
+        Want::Leave { tool, .. } => fill(tr("Wants to use {tool}"), &[("tool", &tool)]),
         Want::Choice(all) => {
-            let about = card.question().map(|q| q.header.as_str()).filter(|h| !h.is_empty()).unwrap_or("Has a question");
-            if all.len() > 1 { format!("{about} \u{b7} {} of {}", card.answers.len(), all.len()) } else { about.into() }
+            let about = card.question().map(|q| q.header.as_str()).filter(|h| !h.is_empty()).unwrap_or(tr("Has a question"));
+            if all.len() > 1 { fill(tr("{about} · {} of {}"), &[("about", &about), ("", &card.answers.len()), ("", &all.len())]) } else { about.into() }
         }
     };
     c.text.draw(c.dc, &(what + &more), style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
-    tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, WHITE, 0.8)?;
+    tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, ink(), 0.8)?;
     let h = card.page();
-    c.text.page(c.dc, card.text(), BODY, (PAD, ASK_TOP, width - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+    c.text.page(c.dc, &crate::i18n::sandbox_text(card.text()), BODY, (PAD, ASK_TOP, width - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
     thumb(c, ASK_TOP, h, card.long, card.from, width)?;
     if let Some(q) = card.question() {
         return draw_options(c, card, q, typing, width);
@@ -1292,12 +1294,12 @@ fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -
     let bold = style(15.0, 620.0, Align::Center);
     let deny = (PAD, top, wide, BUTTON);
     c.pill(deny, &c.white(0.16)?);
-    c.text.draw(c.dc, if plan { "Keep planning" } else { "Deny" }, bold, deny, &c.white(1.0)?)?;
+    c.text.draw(c.dc, if plan { tr("Keep planning") } else { tr("Deny") }, bold, deny, &c.white(1.0)?)?;
     let allow = (PAD + wide + 10.0, top, wide, BUTTON);
     let (text, back, front) = match (card.can_allow(), whole) {
-        (true, _) => (if plan { "Start" } else { "Allow" }, 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
-        (_, true) => (if plan { "Scroll to start" } else { "Scroll to allow" }, 0.1, c.white(0.5)?),
-        _ => (if plan { "Too long to start here" } else { "Too long to allow" }, 0.1, c.white(0.5)?),
+        (true, _) => (if plan { tr("Start") } else { tr("Allow") }, 0.95, c.color(crate::theme::inverse(), 1.0)?),
+        (_, true) => (if plan { tr("Scroll to start") } else { tr("Scroll to allow") }, 0.1, c.white(0.5)?),
+        _ => (if plan { tr("Too long to start here") } else { tr("Too long to allow") }, 0.1, c.white(0.5)?),
     };
     c.pill(allow, &c.white(back)?);
     c.text.draw(c.dc, text, bold, allow, &front)
@@ -1321,11 +1323,11 @@ fn draw_options(c: &Canvas, card: &Card, q: &Question, typing: bool, width: f32)
             let at = (PAD + wide - 20.0, y + tall / 2.0);
             c.disc(at, 9.0, &c.white(if on { 0.95 } else { 0.14 })?);
             if on {
-                tinted(c, &icons::CHECK, at, 13.0, (0.0, 0.0, 0.0), 1.0)?;
+                tinted(c, &icons::CHECK, at, 13.0, crate::theme::inverse(), 1.0)?;
             }
         }
     }
-    draft::draw(c, &card.draft, typing, "Something else", card.answered(), (PAD, card.field(), wide))
+    draft::draw(c, &card.draft, typing, tr("Something else"), card.answered(), (PAD, card.field(), wide))
 }
 
 /// Scroll position of a text `long` DIPs tall in a box of height `h`.
@@ -1378,9 +1380,9 @@ fn each<T>(make: impl Fn(usize) -> Result<T>) -> Result<[T; TOOLS]> {
 /// Short length of time, such as "45 s" or "2 h".
 fn span(seconds: i64) -> String {
     match seconds.max(0) {
-        s @ 0..60 => format!("{s} s"),
-        s @ 60..3600 => format!("{} min", s / 60),
-        s => format!("{} h", s / 3600),
+        s @ 0..60 => fill(tr("{s} s"), &[("s", &s)]),
+        s @ 60..3600 => fill(tr("{} min"), &[("", &(s / 60))]),
+        s => fill(tr("{} h"), &[("", &(s / 3600))]),
     }
 }
 
@@ -1388,17 +1390,17 @@ fn span(seconds: i64) -> String {
 /// figures are once that is worth knowing.
 fn idle(read: Option<i64>, resets: Option<String>, now: i64) -> String {
     match read {
-        None => "Ready".into(),
+        None => tr("Ready").into(),
         Some(at) => resets.filter(|_| now - at <= STALE).unwrap_or_else(|| age(at, now)),
     }
 }
 
 fn age(at: i64, now: i64) -> String {
     match (now - at).max(0) / 60 {
-        0 => "Updated just now".into(),
-        m @ 1..60 => format!("Updated {m} min ago"),
-        m @ 60..1440 => format!("Updated {} h ago", m / 60),
-        m => format!("Updated {} d ago", m / 1440),
+        0 => tr("Updated just now").into(),
+        m @ 1..60 => fill(tr("Updated {m} min ago"), &[("m", &m)]),
+        m @ 60..1440 => fill(tr("Updated {} h ago"), &[("", &(m / 60))]),
+        m => fill(tr("Updated {} d ago"), &[("", &(m / 1440))]),
     }
 }
 

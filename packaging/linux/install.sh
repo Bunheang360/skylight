@@ -22,7 +22,12 @@ from=$here
 for f in skylight skylight-hook sky; do
     [ -x "$from/$f" ] || { echo "$f is missing. Run: cargo build --release --workspace" >&2; exit 1; }
 done
-for tool in pw-dump pw-record wpctl gsettings; do
+# Plasma needs no gsettings, and no extension: the island does it all itself.
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *:KDE:*) tools="pw-dump pw-record wpctl" ;;
+    *) tools="pw-dump pw-record wpctl gsettings" ;;
+esac
+for tool in $tools; do
     command -v "$tool" >/dev/null || echo "Note: $tool is not installed, so what needs it will not work."
 done
 data=${XDG_DATA_HOME:-$HOME/.local/share}

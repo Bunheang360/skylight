@@ -16,9 +16,12 @@ mod autostart;
 #[cfg_attr(target_os = "macos", path = "mac/boot.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/boot.rs")]
 mod boot;
+mod angel;
+mod angel_word;
 mod config;
 mod connect;
 mod guide;
+mod i18n;
 mod island;
 #[cfg_attr(windows, path = "windows/keys.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/keys.rs")]
@@ -32,6 +35,7 @@ mod render;
 mod settings;
 mod shape;
 mod snow;
+mod ribbon;
 mod tree;
 mod sources;
 mod theme;
@@ -42,6 +46,9 @@ mod thrift;
 #[cfg(target_os = "linux")]
 #[path = "linux/desk.rs"]
 mod desk;
+#[cfg(target_os = "linux")]
+#[path = "linux/kde.rs"]
+mod kde;
 #[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;

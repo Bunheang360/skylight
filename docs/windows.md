@@ -34,13 +34,13 @@ To check a download, compare what `Get-FileHash SkylightSetup.exe` prints with
 
 ## Update
 
-From version 0.8.3 on, the island tells you when there is a newer one. Click **Update**: it downloads
+The island tells you when there is a newer version. Click **Update**: it downloads
 the setup, checks it against the checksum of the release, installs it and opens again. Your settings
 stay. **Later** puts it off until the next day. Nothing is installed without your click.
 
 You can also start it yourself, or turn the daily look off, under **General** in the settings.
 
-Versions before 0.8.3 cannot do this. Install the newer version once the same way as the first time,
+Versions up to 0.8.6 cannot do this. Install the newer version once the same way as the first time,
 which also works for any later version. Your settings stay.
 
 Skylight was called Dynamic Islet before. Installing it replaces that version and keeps your

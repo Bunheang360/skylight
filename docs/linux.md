@@ -8,6 +8,7 @@
 - [Open at sign-in](#open-at-sign-in)
 - [Remove](#remove)
 - [The GNOME extension](#the-gnome-extension)
+- [KDE Plasma](#kde-plasma)
 - [What is different](#what-is-different)
 - [Where things are](#where-things-are)
 - [Problems](#problems)
@@ -17,9 +18,10 @@
 
 - A 64-bit Intel or AMD computer. For others, [build it yourself](#build-it-yourself).
 - Ubuntu 22.04 or newer, or another system with glibc 2.35 or newer (`ldd --version` tells).
-- An X11 session, or Wayland with XWayland. It is made for GNOME on Wayland, best with GNOME 45 or newer.
+- An X11 session, or Wayland with XWayland. It is made for GNOME and KDE Plasma on Wayland, on GNOME best with version 45 or newer.
 
-It was tried on Ubuntu 22.04 and 24.04. Other systems and desktops may work, but are not tested.
+It was tried on Ubuntu 22.04 and 24.04, and with the KWin of Plasma 5.27. Plasma 6 should work, but has not
+been tried. Other systems and desktops may work, but are not tested.
 
 These are optional. The installer names the missing ones, and the rest works without them:
 
@@ -57,14 +59,14 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 
 ## Update
 
-From version 0.8.3 on, the island tells you when there is a newer one. Click **Update**: it downloads
+The island tells you when there is a newer version. Click **Update**: it downloads
 the package, checks it against the checksum of the release, installs it and opens again. Your settings
 stay, and so do your choices about opening at sign-in and the GNOME extension. **Later** puts it off until
 the next day. Nothing is installed without your click.
 
 You can also start it yourself, or turn the daily look off, under **General** in the settings.
 
-Versions before 0.8.3 cannot do this. Download the newer file once and install it the same way as the first
+Versions up to 0.8.6 cannot do this. Download the newer file once and install it the same way as the first
 time, which also works for any later version. An island you built and did not install, or one on another
 kind of processor, only opens the download page.
 
@@ -99,16 +101,25 @@ a glass theme is on, a quarter of its size, and stays in memory. Only the progra
 window gets it, and only of what is behind that window. Other programs of yours can ask where windows
 are, and bring one to the front. You find it as Skylight in the Extensions app. It was tried on GNOME 46.
 
+## KDE Plasma
+
+There is nothing extra to install. When it starts, the island loads a small script into KWin, which tells
+it where windows are, and takes it out again when it quits. So the island hides over any app window, and a
+click brings a window to the front. Shortcuts are set in KDE's own list of global shortcuts, under
+**Skylight**, and work while the island runs. Change them in the settings of the island, not there.
+
+Glass is clear rather than blurred. `gsettings` is not needed.
+
 ## What is different
 
 It looks and works the same as on Windows, but the desktop keeps some things from it:
 
 | | On Linux |
 |---|---|
-| Auto hide | Without the [extension](#the-gnome-extension), so on other desktops and before GNOME 45, it only hides by itself over X apps. To keep it out of the way everywhere, choose **Always** for **Auto hide**, under **Island** |
-| Glass | Without the extension, clear instead of blurred |
+| Auto hide | Outside KDE Plasma, without the [extension](#the-gnome-extension), so on other desktops and before GNOME 45, it only hides by itself over X apps. To keep it out of the way everywhere, choose **Always** for **Auto hide**, under **Island** |
+| Glass | Clear instead of blurred on KDE Plasma, and elsewhere without the extension |
 | Screenshots | It cannot be left out of screenshots and screen sharing |
-| Shortcuts | Added to the custom shortcuts of GNOME, and set there while Skylight is installed |
+| Shortcuts | Added to the custom shortcuts of GNOME, or the global shortcuts of KDE Plasma |
 | Chat messages | No photo, and the desktop decides whether it shows a pop-up |
 | Voice chat sign-in | Kept in a file only you can read, but not encrypted |
 | Its own memory use | About 15 to 25 MB |
@@ -136,7 +147,7 @@ It looks and works the same as on Windows, but the desktop keeps some things fro
 | An update was not installed | The version you had is kept. Click **Open page**, download the package and install it. The new version may need a newer system than yours |
 | It covers the clock | Set **Auto hide** to **Always**, under **Island** |
 | The waveform is flat, or volume and calls do not work | Install the programs [above](#what-it-needs). Your sound has to run through PipeWire |
-| Shortcuts do nothing | They need GNOME and `gsettings`. On another desktop, add a shortcut that runs `~/.local/share/Skylight/skylight --key 1`: 1 opens or closes, 2 is the next player, 3 plays or pauses |
+| Shortcuts do nothing | They need KDE Plasma, or GNOME and `gsettings`. On another desktop, add a shortcut that runs `~/.local/share/Skylight/skylight --key 1`: 1 opens or closes, 2 is the next player, 3 plays or pauses |
 | `sky` is not found | Sign out and in again, or add `~/.local/bin` to your `PATH` |
 
 Something else? [Open an issue](https://github.com/COPPSARY/skylight/issues/new/choose), and say which

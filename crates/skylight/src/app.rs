@@ -8,7 +8,7 @@ use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
 use crate::sources::voice::Trouble;
-use crate::sources::{self, ai, behind, lyrics, media, memory, notices, power, Event};
+use crate::sources::{self, ai, behind, lyrics, media, memory, notices, plugins, power, Event};
 use crate::render::icons;
 use crate::ui::{Layer, Ui};
 use crate::views::parts::icon;
@@ -19,10 +19,13 @@ use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
+use crate::views::plugin::Plugins;
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
+use crate::views::todo::Todo;
+use crate::views::extras::{self, Extras, Part};
 use crate::views::voice::Voice;
-use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL};
+use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
 use crate::{connect, launch};
 use std::cell::RefCell;
@@ -33,7 +36,6 @@ use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
 #[path = "options.rs"]
 mod options;
-#[cfg(not(target_os = "macos"))]
 #[path = "updates.rs"]
 mod updates;
 // A Mac offers the calls of Windows, so it runs the same file.
@@ -43,6 +45,8 @@ mod os;
 
 /// Argument that lets a new process wait for the old one.
 pub const AGAIN: &str = "--again";
+/// And the one that has it show the settings, where the user was.
+const SHOW: &str = "--settings";
 const IDLE: (f32, f32) = (126.0, PILL);
 const GAP: f32 = 8.0;
 /// Canvas below the island, for springs that overshoot.
@@ -57,10 +61,11 @@ const REST: Duration = Duration::from_secs(90);
 const KEYED: Duration = Duration::from_secs(6);
 const ALERT: Duration = Duration::from_secs(5);
 /// A new version is worth a longer look, as it has a question.
-#[cfg(not(target_os = "macos"))]
 const OFFER: Duration = Duration::from_secs(10);
 /// Chargers and headsets say less.
 const BRIEF: Duration = Duration::from_millis(3600);
+/// How long a crossed out task stays to be seen.
+const CROSSED: Duration = Duration::from_millis(700);
 /// Called back over an app window, it opens only after this long.
 const LINGER: Duration = Duration::from_millis(550);
 const LOOK: Duration = Duration::from_millis(250);
@@ -71,7 +76,9 @@ fn row(camera: f32) -> f32 {
 }
 /// What was last laid out: the view, the widths of the bar's parts, the camera,
 /// whether the bar is split round it and the card that opened from it.
-type Laid = (View, (f32, f32), Option<Camera>, bool, Option<Opened>);
+type Laid = (View, (f32, f32), Ends, Option<Camera>, bool, Option<Opened>);
+/// Where the user's own things start on the canvas, left and right.
+type Ends = (Option<f32>, Option<f32>);
 /// Least width of one side of the card that opens from a split bar.
 const SIDE: f32 = 310.0;
 /// Length of each side of the short split bar, with one thing on it, and with
@@ -121,9 +128,14 @@ enum Timer {
     Look,
     /// Reads memory use.
     Memory,
+    /// The next minute, for the time and date on the bar.
+    Clock,
+    /// A task of the to-do is being crossed out.
+    Cross,
 }
 
 pub struct App {
+    config_watch: Option<crate::config::ConfigWatch>,
     ui: Ui,
     windows: Windows,
     main: Shape,
@@ -188,7 +200,6 @@ pub struct App {
     tight: bool,
     beat: u32,
     settings: Option<Settings>,
-    #[cfg(not(target_os = "macos"))]
     updates: updates::Updates,
     /// Colours of the theme as the sliders have them. Black alone would forget
     /// its hue.
@@ -202,12 +213,24 @@ pub struct App {
     loaded: Option<(crate::theme::Art, f32)>,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
+    /// The user's own things on the bar, and the battery as last read. The
+    /// second holds those right of a camera.
+    extras: Extras,
+    extras_right: Extras,
+    /// The island has had a look once.
+    dressed: bool,
+    battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
     ruled: f32,
     geared: bool,
     /// The pointer is on it.
     lit: bool,
+    saved_config: Config,
+    fav_sync: FavouriteSync,
+    save_trouble: Option<String>,
+    watch_trouble: Option<String>,
+    disconnect_trouble: [Option<String>; 3],
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     host: os::Host,
 }
@@ -224,10 +247,11 @@ struct Views {
     voice: Option<Voice>,
     runs: Option<Runs>,
     focus: Option<Focus>,
+    todo: Option<Todo>,
     status: Option<StatusView>,
     memory: Option<Memory>,
+    plugins: Option<Plugins>,
     menu: Option<Menu>,
-    #[cfg(not(target_os = "macos"))]
     update: Option<crate::views::update::UpdateView>,
 }
 
@@ -243,10 +267,11 @@ impl Views {
             },
             Kind::Run => self.runs.as_mut().map(|v| v as _),
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
+            Kind::Todo => self.todo.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
-            #[cfg(not(target_os = "macos"))]
             Kind::Update => self.update.as_mut().map(|v| v as _),
         }
     }
@@ -260,10 +285,35 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn run() -> Result<()> {
+    // Nobody has chosen anything yet, so the tools that are found get connected.
+    let first = !Config::path().exists();
     APP.set(Some(App::new()?));
     with(|a| {
+        match Config::watch() {
+            Ok(watch) => {
+                a.config_watch = Some(watch);
+                a.watch_trouble = None;
+            }
+            Err(reason) => {
+                eprintln!("skylight: live settings reload disabled: {reason}");
+                a.watch_trouble = Some(reason);
+            }
+        }
+        // Reconcile once after installing the watcher so edits made between
+        // Config::load() and watcher registration are not missed.
+        if let Ok(text) = std::fs::read_to_string(Config::path()) {
+            if let Some(config) = Config::update(&text, &a.config) {
+                if a.sync_config(config).unwrap_or(false) {
+                    a.saved_config = a.config.clone();
+                }
+            }
+        }
         a.windows.hang(a.config.notch)?;
         a.dress()?;
+        a.dressed = true;
+        if std::env::args().any(|arg| arg == SHOW) {
+            a.open_settings(Page::Look)?;
+        }
         a.start(Timer::Minute, Duration::from_secs(60));
         a.start(Timer::Look, LOOK);
         let _ = power::start(a.windows.input);
@@ -274,6 +324,11 @@ pub fn run() -> Result<()> {
         a.set_keys();
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
         a.state.set_ready(Kind::Focus, a.config.focus_card);
+        a.views.todo = Todo::new(&a.ui, &a.main, &a.bubble).ok();
+        a.state.set_ready(Kind::Todo, a.config.todo_card);
+        a.battery = power::read().map(power::Reading::level);
+        a.load_icon();
+        a.clock();
         // To see how a trouble looks without being in a call.
         if guide::pretended().is_some() {
             let found = sources::calls::running().into_iter().find(|p| sources::voice::is(&p.1));
@@ -285,19 +340,39 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
+        let mut connected = true;
         for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
-            if on && connect::available(tool) {
+            // Switched off in the file while the island was closed.
+            if !on && connect::present(tool) {
+                a.let_go(tool);
+                continue;
+            }
+            if should_renew_tool(on, connect::available(tool), first || connect::present(tool)) {
+                if tool == 2 {
+                    let installed = connect::installed_commands(tool).unwrap_or(false);
+                    a.config.commands = installed;
+                    a.saved_config.commands = installed;
+                }
                 // If this fails, the switch in settings stays off and says why
                 // when clicked.
-                let _ = connect::renew(tool, a.config.commands);
+                connected &= connect::renew(tool, a.config.commands).is_ok();
             }
+        }
+        // From here on only the switches connect a tool. One that could not be
+        // connected gets another try at the next start.
+        if first && connected {
+            a.save_config();
         }
         ai::follow(a.config.logged);
         // Starting up leaves a lot behind.
         a.start(Timer::Trim, Duration::from_secs(8));
     });
     ai::start();
+    plugins::sync();
     let done = os::listen();
+    plugins::stop();
+    // Stop and join the config watcher before destroying windows or host state.
+    with(|a| a.config_watch = None);
     APP.set(None);
     done
 }
@@ -315,7 +390,7 @@ fn split_bar((_, second): (f32, f32), (one, other): (f32, f32), camera: f32) -> 
     (edge - one, edge + camera + other - second, (other - one) / 2.0)
 }
 
-/// The card a split bar opens into.
+/// The card a split bar opens into, or one with the lyrics beside the player.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Opened {
     /// Left edge and width on the canvas.
@@ -323,7 +398,8 @@ struct Opened {
     width: f32,
     /// Music on the left of the camera and the AI tools on the right.
     pair: bool,
-    /// The full lyrics are open and take the AI tools' side.
+    /// The full lyrics are open beside the player. On a card with both, they
+    /// take the AI tools' side.
     sung: bool,
 }
 
@@ -341,6 +417,13 @@ fn opened((left, right): (f32, f32), both: bool) -> Opened {
     Opened { from: middle + (right - left - width) / 2.0, width, pair: false, sung: false }
 }
 
+/// The card with the player on the left and the lyrics on the right.
+/// It is never narrower than the closed bar, `rested`.
+fn song(rested: f32) -> Opened {
+    let width = SONG_WIDTH.max(rested);
+    Opened { from: left(width), width, pair: false, sung: true }
+}
+
 fn cover(old: Area, new: Area) -> Area {
     (old.0.min(new.0), old.1.max(new.1), old.2.max(new.2))
 }
@@ -348,10 +431,19 @@ fn cover(old: Area, new: Area) -> Area {
 impl App {
     fn new() -> Result<Self> {
         let config = Config::load();
+        crate::i18n::set(config.lang);
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
+        state.ai_off_bar = !config.bar_ai;
         let (windows, compositor, host) = os::open()?;
-        let ui = Ui::new(compositor, windows.scale, moves(&config), config.font.as_deref())?;
+        // Before anything is drawn.
+        crate::theme::set_paper(config.theme.paper() && windows.camera().is_none());
+        crate::theme::set_cute(config.theme.ribbon);
+        crate::theme::set_angel(config.theme.angel);
+        crate::theme::set_accent(config.theme.line);
+        // The theme's rounded font, where the system has it.
+        let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
+        let ui = Ui::new(compositor, windows.scale, moves(&config), rounded.or(config.font.as_deref()))?;
         let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
         screen.SetStretch(CompositionStretch::Fill)?;
         picture.SetStretch(CompositionStretch::UniformToFill)?;
@@ -368,7 +460,13 @@ impl App {
         bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
         let seam = ui.layer((1.0, 1.0), |_| Ok(()))?;
         main.content.Children()?.InsertAtTop(&seam.visual)?;
+        let extras = Extras::new(&ui, &main)?;
+        let extras_right = Extras::new(&ui, &main)?;
         Ok(Self {
+            extras,
+            extras_right,
+            dressed: false,
+            battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
             chat: sources::voice::start((26.0 * windows.scale) as u32, &config.discord_app).ok(),
@@ -382,6 +480,7 @@ impl App {
             ui, windows, main, bubble, screen, picture,
             views: Views::default(),
             state,
+            saved_config: config.clone(),
             config,
             shown: None,
             opened: None,
@@ -402,7 +501,6 @@ impl App {
             tight: false,
             beat: 0,
             settings: None,
-            #[cfg(not(target_os = "macos"))]
             updates: Default::default(),
             seen: None,
             behind: None,
@@ -420,8 +518,90 @@ impl App {
             ruled: 0.0,
             geared: false,
             lit: false,
+            config_watch: None,
+            fav_sync: FavouriteSync::default(),
+            save_trouble: None,
+            watch_trouble: None,
+            disconnect_trouble: [None, None, None],
             host,
         })
+    }
+
+    /// Reads the picture for the bar, if the icon is one.
+    fn load_icon(&mut self) {
+        self.extras.set_picture(None);
+        if std::path::Path::new(&self.config.bar_icon).is_absolute() {
+            sources::picture::open_icon(self.config.bar_icon.clone());
+        }
+    }
+
+    /// Wakes at the next minute, only while the time or date is on the bar.
+    fn clock(&self) {
+        if self.config.bar_clock || self.config.bar_date {
+            self.start(Timer::Clock, Duration::from_secs(60 - ai::now().rem_euclid(60) as u64));
+        } else {
+            self.stop(Timer::Clock);
+        }
+    }
+
+    /// Brings the user's own things up to date.
+    fn extras(&mut self) -> Result<()> {
+        let c = &self.config;
+        let mut parts = vec![];
+        if std::path::Path::new(&c.bar_icon).is_absolute() {
+            parts.extend(self.extras.picture());
+        } else if !c.bar_icon.is_empty() {
+            parts.push(Part::Text(c.bar_icon.clone()));
+        }
+        if c.bar_date {
+            parts.push(Part::Date(crate::views::date()));
+        }
+        if c.bar_clock {
+            parts.push(Part::Time(crate::views::time()));
+        }
+        if let Some((level, plugged)) = self.battery.filter(|_| c.bar_battery) {
+            parts.push(Part::Battery { level, plugged });
+        }
+        let todo = self.views.todo.as_ref().filter(|_| c.bar_tasks && c.todo_card);
+        if let Some(left) = todo.map(Todo::left).filter(|left| *left > 0) {
+            parts.push(Part::Tasks(left));
+        }
+        let mut sizes = vec![];
+        for part in &parts {
+            sizes.push(extras::wide(&self.ui, part)?);
+        }
+        // Split round a camera, some go to its other side.
+        let mut right = vec![];
+        if self.split() {
+            right = parts.split_off(extras::halve(&sizes));
+        } else {
+            parts.truncate(extras::fit(&sizes, self.room()));
+        }
+        self.extras.set(&self.ui, parts)?;
+        self.extras_right.set(&self.ui, right)
+    }
+
+    /// What music, AI and a bubble leave free on a bar that is not split.
+    fn room(&mut self) -> f32 {
+        let view = self.state.view();
+        let (music, ai) = self.parts(view);
+        let bubble = if let View::Bar { bubble, .. } = view { bubble } else { None };
+        // What opens is as wide as the bar, with the gear where a bubble is. The
+        // bar is in the middle, so what is at one end counts for both.
+        let ball = bubble.and_then(|k| self.views.get(k)).map_or(PILL, |a| a.ball());
+        CANVAS.0 - music - ai - (GAP + ball + GAP) * 2.0
+    }
+
+    /// Whether `x`, from the left end of the closed bar, is on the tasks count.
+    fn on_tasks(&mut self, view: View, x: f32) -> bool {
+        if !self.split() {
+            return self.extras.on_tasks(x);
+        }
+        if self.pad(view) == 0.0 {
+            return false;
+        }
+        let right = self.size(view).0 - self.extras_right.width();
+        self.extras.on_tasks(x) || self.extras_right.on_tasks(x - right)
     }
 
     /// Widths of the music and AI parts of the wide bar.
@@ -435,8 +615,28 @@ impl App {
     }
 
     /// How long each side of the split bar is, left and right of the camera.
-    /// With something on both, they are as long as each other.
     fn wings(&mut self, view: View) -> (f32, f32) {
+        let pad = self.pad(view);
+        let (one, other) = self.base_wings(view);
+        (one + pad, other + pad)
+    }
+
+    /// What each side of a split bar grows by for the user's own things: both
+    /// alike, so it stays balanced. Nothing when they would not fit.
+    fn pad(&mut self, view: View) -> f32 {
+        let Some(camera) = self.camera.filter(|_| self.split()) else { return 0.0 };
+        let View::Bar { bubble, .. } = view else { return 0.0 };
+        let pad = self.extras.width().max(self.extras_right.width());
+        let (one, other) = self.base_wings(view);
+        // A bubble hangs off the right end.
+        let ball = bubble.and_then(|k| self.views.get(k)).map_or(0.0, |a| GAP + a.ball());
+        let room = (CANVAS.0 - camera.width) / 2.0 - one.max(other + ball);
+        if pad <= room { pad } else { 0.0 }
+    }
+
+    /// The two sides with only music and AI on them. With something on both,
+    /// they are as long as each other.
+    fn base_wings(&mut self, view: View) -> (f32, f32) {
         let View::Bar { music, ai, .. } = view else { return (0.0, 0.0) };
         if !self.config.split_long {
             let each = match (music, ai) {
@@ -462,22 +662,32 @@ impl App {
     fn lay_out(&mut self, view: View) -> Result<Option<Opened>> {
         let View::Expanded(kind) = view else { return Ok(None) };
         let camera = self.camera.filter(|_| self.split() && matches!(kind, Kind::Music | Kind::Ai));
+        let beside = self.config.lyrics_beside && !self.split();
+        if let Some(music) = self.views.music.as_mut().filter(|_| beside && kind == Kind::Music) {
+            music.lead(&self.ui)?;
+        }
+        let sings = kind == Kind::Music && self.views.music.as_ref().is_some_and(Music::sings);
         let card = camera.map(|c| {
             let reach = self.reach(c.width);
             let both = self.state.sides() == (true, true);
             // A question or a piece of news has both sides to itself.
             let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
             Opened { pair: self.state.paired, sung, ..opened(reach, both) }
-        });
+        }).or((beside && sings).then(|| song(self.rested)));
         let column = |from, width| Column { from, width };
+        let half = SONG_WIDTH.max(self.rested) / 2.0;
+        // Opening is never narrower than the closed bar, so what is in the card
+        // spreads to that. A split bar is not placed this way.
+        let full = if self.split() { EXPANDED_WIDTH } else { EXPANDED_WIDTH.max(self.rested) };
         let at = match card {
             Some(o) if o.pair => {
                 let middle = CANVAS.0 / 2.0;
                 let right = column(middle, o.from + o.width - middle);
                 [(Kind::Music, Some(column(o.from, middle - o.from))), (Kind::Ai, Some(right))]
             }
+            Some(o) if o.sung => [(kind, Some(column(o.from, half))), (kind, None)],
             _ => {
-                let one = card.map_or(Column::card(), |o| column(o.from, o.width));
+                let one = card.map_or(column(left(full), full), |o| column(o.from, o.width));
                 [(kind, Some(one)), (kind, None)]
             }
         };
@@ -487,7 +697,9 @@ impl App {
             }
         }
         if let Some(music) = &mut self.views.music {
-            music.set_beside(&self.ui, at[1].1.filter(|_| card.is_some_and(|o| o.pair)))?;
+            // It knows its place before the lyrics open.
+            let words = beside.then(|| column(CANVAS.0 / 2.0, half));
+            music.set_beside(&self.ui, at[1].1.filter(|_| card.is_some_and(|o| o.pair)).or(words))?;
         }
         Ok(card)
     }
@@ -535,9 +747,14 @@ impl App {
             View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
             View::Bar { .. } => {
                 let (music, ai) = self.parts(view);
-                if music + ai > 0.0 { (music + ai, PILL) } else { IDLE }
+                // Split round a camera, they are counted in its two sides.
+                let own = if self.split() { 0.0 } else { self.extras.width() };
+                if own + music + ai > 0.0 { (own + music + ai, PILL) } else { IDLE }
             }
-            View::Expanded(kind) => self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded)),
+            View::Expanded(kind) => {
+                let (w, h) = self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded));
+                (self.opened.filter(|o| o.sung && !o.pair).map_or(w, |o| o.width), h)
+            }
         }
     }
 
@@ -561,6 +778,10 @@ impl App {
         // A question or a piece of news takes the whole card.
         let news = self.views.ai.as_ref().is_some_and(Ai::has_news);
         self.state.paired = split && self.state.sides() == (true, true) && !news;
+        self.extras()?;
+        // Split, they are part of the two sides, not a length of their own.
+        let own = if split { 0.0 } else { self.extras.width() };
+        self.state.extra = self.extras.width() + self.extras_right.width() > 0.0;
         let view = self.state.view();
         self.opened = self.lay_out(view)?;
         let card = self.opened;
@@ -569,17 +790,32 @@ impl App {
         let parts = self.parts(view);
         // Where the two parts of the wide bar start, and how far the middle of
         // the island is from the middle of the screen.
+        let own = if matches!(view, View::Bar { .. }) { own } else { 0.0 };
         let (first, second, shift) = match self.camera {
-            Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.wings(view), c.width),
+            Some(c) if split && matches!(view, View::Bar { .. }) => split_bar(parts, self.base_wings(view), c.width),
             // Under a camera, the two may be narrower than what they hang from.
             _ => {
-                let start = left(if parts.0 + parts.1 > 0.0 { parts.0 + parts.1 } else { size.0 });
+                let whole = own + parts.0 + parts.1;
+                let start = left(if whole > 0.0 { whole } else { size.0 }) + own;
                 (start, start + parts.0, 0.0)
             }
         };
-        let changed = self.shown != Some((view, parts, self.camera, split, card));
+        // The user's own things keep to the outer ends.
+        let ends = match self.camera.filter(|_| self.pad(view) > 0.0) {
+            Some(c) => {
+                let (one, other) = self.wings(view);
+                let edge = (CANVAS.0 - c.width) / 2.0;
+                let (first, second) = (self.extras.width(), self.extras_right.width());
+                let end = edge + c.width + other;
+                ((first > 0.0).then_some(edge - one), (second > 0.0).then(|| end - second))
+            }
+            None => ((own > 0.0).then(|| first - own), None),
+        };
+        let changed = self.shown != Some((view, parts, ends, self.camera, split, card));
         if changed {
-            self.shown = Some((view, parts, self.camera, split, card));
+            self.shown = Some((view, parts, ends, self.camera, split, card));
+            self.extras.arrange(&self.ui, ends.0)?;
+            self.extras_right.arrange(&self.ui, ends.1)?;
             let (shown, bubble) = match view {
                 View::Hidden | View::Idle => (None, None),
                 View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
@@ -590,7 +826,7 @@ impl App {
             // thing to show, the whole of it spread round the camera.
             let (music_part, ai_part) = match (view, self.camera) {
                 (View::Bar { music, ai, .. }, Some(c)) if split && !self.config.split_long => {
-                    let wing = self.wings(view).0;
+                    let wing = self.base_wings(view).0;
                     let edge = (CANVAS.0 - c.width) / 2.0;
                     let (from, to) = (edge - wing, edge + c.width + wing);
                     if music && ai {
@@ -601,7 +837,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu, #[cfg(not(target_os = "macos"))] Kind::Update] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Update, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -623,8 +859,8 @@ impl App {
             self.windows.place()?;
         }
 
-        let pair = card.is_some_and(|o| o.pair);
-        if pair {
+        let halves = card.is_some_and(|o| o.pair || o.sung);
+        if halves {
             let tall = (size.1 - below - SEAM_GAP * 2.0).max(1.0);
             if tall != self.ruled {
                 self.ruled = tall;
@@ -633,7 +869,7 @@ impl App {
                 self.seam.redraw(&self.ui, |c| c.line((0.5, 0.0), (0.5, tall), 1.0, &c.white(0.12)?))?;
             }
         }
-        self.seam.show(&self.ui, pair)?;
+        self.seam.show(&self.ui, halves)?;
 
         let open = matches!(view, View::Expanded(_));
         // Split and closed, everything is in the row of the camera. Else it is
@@ -706,7 +942,9 @@ impl App {
             _ => PILL,
         };
         let width = if open { wide } else { size.0 };
-        let reach = if out { width / 2.0 + GAP + long / 2.0 } else { 0.0 };
+        // The Angel theme's wings stick out, and what is beside stays clear.
+        let ears = if self.config.theme.angel { crate::angel::reach(open) } else { 0.0 };
+        let reach = if out { width / 2.0 + ears + GAP + long / 2.0 } else { 0.0 };
         self.bubble.slide(&self.ui, middle + shift + reach)?;
         // Smaller while hidden, so its outline never peeks out.
         // Beside the camera it is no taller than the camera's row.
@@ -720,7 +958,7 @@ impl App {
         self.follow_music();
 
         let from = left(wide) + shift;
-        let end = from + wide + if out { GAP + long } else { 0.0 };
+        let end = from + wide + if out { ears + GAP + long } else { 0.0 };
         self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.watch();
@@ -784,7 +1022,39 @@ impl App {
     fn drain(&mut self) -> Result<()> {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Media(track, players, favourite) => self.media(track.map(|t| *t), players, favourite)?,
+                Event::Config(text, seen_gen) => {
+                    let latest_gen = Config::save_generation();
+                    let text = if seen_gen == latest_gen {
+                        text
+                    } else {
+                        let Ok(fresh) = std::fs::read_to_string(Config::path()) else { continue };
+                        if Config::is_own_save(latest_gen, &fresh) { continue; }
+                        fresh
+                    };
+                    if let Some(config) = Config::update(&text, &self.config) {
+                        let changed = if self.save_trouble.is_some() {
+                            // Pending local edits failed to save earlier; retry merging
+                            // them into the newly valid file instead of reverting them.
+                            let prev_trouble = self.save_trouble.clone();
+                            self.save_config();
+                            self.save_trouble != prev_trouble
+                        } else {
+                            let applied = self.sync_config(config)?;
+                            self.saved_config = self.config.clone();
+                            applied
+                        };
+                        if changed {
+                            self.fill_settings(None, None)?;
+                            if self.state.view() == View::Expanded(Kind::Menu) {
+                                if let Some(page) = self.views.menu.as_ref().map(|m| m.page) {
+                                    self.fill_menu(page, None)?;
+                                }
+                            }
+                            self.refresh()?;
+                        }
+                    }
+                }
+                Event::Media(track, players, favourite, fav_ack) => self.media(track.map(|t| *t), players, favourite, fav_ack)?,
                 Event::Levels(levels) => {
                     if let Some(m) = &self.views.music {
                         m.levels(&self.ui, &levels)?;
@@ -822,11 +1092,17 @@ impl App {
                         self.status(Status::Power(change))?;
                     }
                 }
+                Event::Plugin(news) => self.plugin(news)?,
                 Event::Memory(apps) => {
                     if let Some(view) = &mut self.views.memory {
                         view.list(&self.ui, apps)?;
                     }
                 }
+                Event::Icon(picture) => {
+                    self.extras.set_picture(picture);
+                    self.refresh()?;
+                }
+                Event::IconChosen(chosen) => self.icon_chosen(chosen)?,
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
@@ -837,7 +1113,6 @@ impl App {
                         self.bubble.seen(shot.real)?;
                     }
                 }
-                #[cfg(not(target_os = "macos"))]
                 Event::Update(news) => self.update_news(news)?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
@@ -892,11 +1167,7 @@ impl App {
     }
 
     fn wanted(&self, tool: usize) -> bool {
-        match tool {
-            1 => self.config.logged,
-            2 => self.config.agent,
-            _ => true,
-        }
+        tool_wanted(&self.config, tool)
     }
 
     fn desk(&mut self, desk: ai::Desk) -> Result<()> {
@@ -917,10 +1188,19 @@ impl App {
     }
 
     fn typing(&self) -> bool {
-        self.views.ai.as_ref().is_some_and(Ai::typing)
+        self.views.ai.as_ref().is_some_and(Ai::typing) || self.views.todo.as_ref().is_some_and(Todo::typing)
     }
 
     fn typed(&mut self, unit: u16) -> Result<()> {
+        if let Some(view) = self.views.todo.as_mut().filter(|v| v.typing()) {
+            if view.key(&self.ui, unit)? {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    view.paste(&self.ui, &text)?;
+                }
+            }
+            // A task more makes the card taller.
+            return self.refresh();
+        }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
         let asked = view.has_asks();
         if view.key(&self.ui, unit)? {
@@ -937,8 +1217,15 @@ impl App {
     /// The user went to another window. What was written stays.
     fn unfocused(&mut self) -> Result<()> {
         self.keys = None;
-        let Some(view) = self.views.ai.as_mut().filter(|v| v.typing()) else { return Ok(()) };
-        view.stop_typing(&self.ui)?;
+        if !self.typing() {
+            return Ok(());
+        }
+        if let Some(view) = self.views.ai.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
+        if let Some(view) = self.views.todo.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
         if !self.hover {
             self.start(Timer::Close, CLOSE);
         }
@@ -992,7 +1279,7 @@ impl App {
             if first {
                 // Nobody would look for this, so the first call opens once.
                 self.config.offered = true;
-                let _ = self.config.save();
+                self.save_config();
                 return self.alert(Kind::Call);
             }
         }
@@ -1053,6 +1340,45 @@ impl App {
         self.start(Timer::Second, Duration::from_secs(1));
         self.shown = None;
         if news { self.alert(Kind::Run) } else { self.refresh() }
+    }
+
+    fn plugin(&mut self, news: plugins::News) -> Result<()> {
+        // Switched off while this was on its way.
+        if !plugins::fresh(&news) {
+            return Ok(());
+        }
+        let card = match news.what {
+            plugins::What::Card(card) => Some(Some(*card)),
+            plugins::What::Nothing => Some(None),
+            plugins::What::Failed => None,
+        };
+        if let Some(card) = card {
+            if self.views.plugins.is_none() && card.is_some() {
+                self.views.plugins = Some(Plugins::new(&self.ui, &self.main, &self.bubble)?);
+            }
+            if let Some(view) = &mut self.views.plugins {
+                if view.put(&self.ui, &news.id, card)? {
+                    self.plugins_changed()?;
+                }
+            }
+        }
+        // It says there what went wrong.
+        self.fill_settings(Some(Page::Plugins), None)
+    }
+
+    /// Goes by which plugins are there and switched on now.
+    fn sync_plugins(&mut self) -> Result<()> {
+        plugins::sync();
+        let Some(view) = &mut self.views.plugins else { return Ok(()) };
+        if view.keep(&self.ui, plugins::runs)? { self.plugins_changed() } else { Ok(()) }
+    }
+
+    fn plugins_changed(&mut self) -> Result<()> {
+        let (any, live) = self.views.plugins.as_ref().map_or((false, false), Plugins::state);
+        self.state.set_ready(Kind::Plugin, any);
+        self.state.set_live(Kind::Plugin, live);
+        self.shown = None;
+        self.refresh()
     }
 
     /// Once a second while a build or the focus timer runs.
@@ -1142,6 +1468,9 @@ impl App {
     /// The charger or the battery may have changed.
     fn powered(&mut self) -> Result<()> {
         let Some(now) = power::read() else { return Ok(()) };
+        if self.battery.replace(now.level()) != Some(now.level()) && self.config.bar_battery {
+            self.refresh()?;
+        }
         match self.power.look(now, self.config.low, Instant::now()) {
             Some(change) if self.config.power => self.status(Status::Power(change)),
             _ => Ok(()),
@@ -1296,7 +1625,6 @@ impl App {
             let current = match kind {
                 Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
                 Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
-                #[cfg(not(target_os = "macos"))]
                 Kind::Update => self.updates.state.offers().is_some(),
                 _ => true,
             };
@@ -1308,11 +1636,22 @@ impl App {
     }
 
     fn media(
-        &mut self, track: Option<media::Track>, players: Vec<media::Player>, favourite: Option<String>,
+        &mut self,
+        track: Option<media::Track>,
+        players: Vec<media::Player>,
+        favourite: Option<String>,
+        fav_ack: media::FavouriteAck,
     ) -> Result<()> {
-        if self.config.favourite != favourite {
-            self.config.favourite = favourite;
-            let _ = self.config.save();
+        match self.fav_sync.apply_worker(&mut self.config.favourite, favourite, fav_ack) {
+            FavOutcome::Ignore => {}
+            FavOutcome::UserChanged { save, reassert_seq } => {
+                if let Some(seq) = reassert_seq {
+                    let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone(), seq));
+                }
+                if save {
+                    self.save_config();
+                }
+            }
         }
         let track = track.filter(|t| !t.title.is_empty());
         // Paused players stay reachable by hovering.
@@ -1377,6 +1716,9 @@ impl App {
     fn under(&mut self, x: f32) -> Option<Kind> {
         let view = self.state.view();
         let beyond = x > self.size(view).0 + GAP / 2.0;
+        if matches!(view, View::Bar { .. }) && self.on_tasks(view, x) {
+            return Some(Kind::Todo);
+        }
         match view {
             View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } if beyond => Some(kind),
             View::Compact { main, .. } => Some(main),
@@ -1387,7 +1729,8 @@ impl App {
                     // Centred, should the body be wider than the two.
                     None => {
                         let (first, second) = self.parts(view);
-                        first + (self.size(view).0 - first - second).max(0.0) / 2.0
+                        let own = self.extras.width();
+                        own + first + (self.size(view).0 - own - first - second).max(0.0) / 2.0
                     }
                 };
                 if music && (x < edge || !ai) { Some(Kind::Music) } else { ai.then_some(Kind::Ai) }
@@ -1400,7 +1743,11 @@ impl App {
     fn offer(&mut self, what: Pointer, x: f32, y: f32) -> Result<bool> {
         let View::Expanded(kind) = self.state.view() else { return Ok(false) };
         let (x, y) = (x - self.inset(kind), y - self.below());
-        self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))
+        let used = self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
+        if what == Pointer::Down && kind == Kind::Todo && self.views.todo.as_ref().is_some_and(Todo::striking) {
+            self.start(Timer::Cross, CROSSED);
+        }
+        Ok(used)
     }
 
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
@@ -1431,7 +1778,6 @@ impl App {
         self.press = os::pointer().filter(|_| !self.spent);
         self.focus_changed();
         let link = self.views.call.as_mut().and_then(Call::take);
-        #[cfg(not(target_os = "macos"))]
         let link = link.or_else(|| self.views.update.as_mut().and_then(|v| v.take()));
         if let Some(pick) = link.or_else(|| self.views.menu.as_mut().and_then(Menu::take)) {
             return self.picked(pick, false);
@@ -1674,6 +2020,13 @@ impl App {
                 self.rest(true);
                 self.refresh()?;
             }
+        } else if id == Timer::Cross as usize {
+            self.stop(Timer::Cross);
+            if let Some(view) = &mut self.views.todo {
+                if view.finish(&self.ui)? {
+                    self.refresh()?;
+                }
+            }
         } else if id == Timer::Open as usize {
             self.open_now()?;
         } else if id == Timer::Close as usize {
@@ -1703,6 +2056,9 @@ impl App {
                 self.start(Timer::Trim, Duration::from_secs(3));
             }
             self.look()?;
+        } else if id == Timer::Clock as usize {
+            self.clock();
+            self.refresh()?;
         } else if id == Timer::Memory as usize {
             self.measure()?;
         } else if id == Timer::Second as usize {
@@ -1726,9 +2082,12 @@ impl App {
                 view.expire(&self.ui)?;
             }
             self.sync_ai();
+            if let Some(view) = &mut self.views.todo {
+                view.roll(&self.ui)?;
+            }
+            self.battery = power::read().map(power::Reading::level);
             self.refresh()?;
             if id == Timer::Minute as usize {
-                #[cfg(not(target_os = "macos"))]
                 self.look_for_updates()?;
                 self.save_memory();
             }
@@ -1759,7 +2118,6 @@ impl App {
         self.state.alert(kind);
         self.start(Timer::Alert, match kind {
             Kind::Status => BRIEF,
-            #[cfg(not(target_os = "macos"))]
             Kind::Update => {
                 self.mentioned();
                 OFFER
@@ -1816,6 +2174,87 @@ fn moves(config: &Config) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FavOutcome {
+    Ignore,
+    UserChanged { save: bool, reassert_seq: Option<u64> },
+}
+
+/// Tracks ordering between external `favourite` edits and user star clicks in
+/// the media worker so neither stale acks nor newer user actions can get stuck
+/// or be discarded.
+#[derive(Default)]
+struct FavouriteSync {
+    next_set_seq: u64,
+    pending_set_seq: Option<u64>,
+    seen_user_rev: u64,
+}
+
+impl FavouriteSync {
+    fn begin_external(&mut self) -> u64 {
+        self.next_set_seq = self.next_set_seq.wrapping_add(1);
+        self.pending_set_seq = Some(self.next_set_seq);
+        self.next_set_seq
+    }
+
+    /// Reconciles a worker report `(reported, ack)` with `config_fav`.
+    /// User revisions are tracked independently from external `set_seq` acks so
+    /// a newer explicit user click is never discarded while an external
+    /// `SetFavourite` is in flight.
+    fn apply_worker(
+        &mut self,
+        config_fav: &mut Option<String>,
+        reported: Option<String>,
+        ack: media::FavouriteAck,
+    ) -> FavOutcome {
+        if ack.user_rev > self.seen_user_rev {
+            self.seen_user_rev = ack.user_rev;
+            let reassert_seq = if let Some(pending) = self.pending_set_seq {
+                if ack.set_seq < pending {
+                    Some(self.begin_external())
+                } else {
+                    self.pending_set_seq = None;
+                    None
+                }
+            } else {
+                None
+            };
+            let save = *config_fav != reported;
+            if save || reassert_seq.is_some() {
+                *config_fav = reported;
+                return FavOutcome::UserChanged { save, reassert_seq };
+            }
+            return FavOutcome::Ignore;
+        }
+        if let Some(pending) = self.pending_set_seq {
+            if ack.set_seq >= pending {
+                self.pending_set_seq = None;
+            }
+        }
+        FavOutcome::Ignore
+    }
+}
+
+/// Whether incoming events for `tool` should be accepted and allowed to create
+/// or update the AI view. Goes by the switches alone: the tool's settings file
+/// may be half written just now, and a hook can also be in a project's own file.
+fn tool_wanted(config: &Config, tool: usize) -> bool {
+    match tool {
+        0 => config.hooked,
+        1 => config.logged,
+        2 => config.agent,
+        _ => false,
+    }
+}
+
+/// Only renew AI-tool hooks on startup when the user previously authorized the
+/// integration (its hook entry is already present in the tool's settings file),
+/// or at the very first start, before there is a `settings.txt`. Externally
+/// flipping a flag in there must never grant consent across restarts.
+fn should_renew_tool(configured: bool, available: bool, already_authorized: bool) -> bool {
+    configured && available && already_authorized
+}
+
 #[cfg(test)]
 mod tests {
     /// The canvas of a Mac is the one made for a split bar.
@@ -1860,10 +2299,140 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_lyrics_beside_the_player_fit_the_canvas() {
+        let card = song(0.0);
+        assert_eq!(card.from + card.width / 2.0, CANVAS.0 / 2.0);
+        // With the gear beside it, and room for a spring that overshoots.
+        assert!(card.from >= 0.0 && card.from + card.width + GAP + PILL + 8.0 <= CANVAS.0);
+    }
+
+    #[test]
     fn shrinking_never_drops_the_pointer() {
         let (bar, card, short) = ((90.0, 550.0, 37.0), (114.0, 526.0, 248.0), (114.0, 526.0, 84.0));
         // The bubble beside the bar stays covered once the card is open.
         assert_eq!(cover(bar, card), (90.0, 550.0, 248.0));
         assert_eq!(cover(card, short), card);
+    }
+
+    #[test]
+    fn favourite_sync_reconciles_external_updates_and_user_clicks() {
+        use media::FavouriteAck;
+        let ack = |set_seq, user_rev| FavouriteAck { set_seq, user_rev };
+
+        // External B -> stale A ignored -> ack B clears pending without rewriting.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        let seq1 = sync.begin_external();
+        assert_eq!(seq1, 1);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("A".into()), ack(0, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+
+        // External B -> user selects C -> worker reports C -> delayed ack for B arrives.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        let _ = sync.begin_external();
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(1, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
+        assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+
+        // Multiple rapid external edits: B (1) then D (2).
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        config_fav = Some("D".to_owned());
+        assert_eq!(sync.begin_external(), 2);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("D"));
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("D".into()), ack(2, 0)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+
+        // Multiple rapid user selections: C (1) then E (2), plus delayed C (1).
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("A".to_owned());
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("E".into()), ack(0, 2)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("E"));
+
+        // Reverse queue ordering: user click C (user_rev=1) ran before SetFavourite(B, 1).
+        // C must win immediately and be re-asserted with seq=2 so the stale B report is ignored.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: Some(2) },
+        );
+        assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.seen_user_rev, 1);
+        assert_eq!(sync.pending_set_seq, Some(2));
+        // Stale SetFavourite(B, 1) arrives carrying user_rev=1 -> ignored!
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 1)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.pending_set_seq, Some(2));
+        // Re-asserted SetFavourite(C, 2) ack arrives -> clears pending cleanly.
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("C".into()), ack(2, 1)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+
+        // Rapid user clicks C then E while SetFavourite(B, 1) is still in flight.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(0, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: Some(2) },
+        );
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("E".into()), ack(0, 2)),
+            FavOutcome::UserChanged { save: true, reassert_seq: Some(3) },
+        );
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 1)), FavOutcome::Ignore);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("C".into()), ack(2, 2)), FavOutcome::Ignore);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("E".into()), ack(3, 2)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("E"));
+    }
+
+    #[test]
+    fn external_disable_stops_tool_zero_events_and_reconnect() {
+        let enabled = Config { hooked: true, logged: true, agent: true, ..Config::default() };
+        assert!((0..3).all(|tool| tool_wanted(&enabled, tool)));
+
+        // Disabling tool 0 in settings.txt blocks incoming events immediately,
+        // even if hook removal failed.
+        let disabled = Config { hooked: false, logged: true, agent: true, ..Config::default() };
+        assert!(!tool_wanted(&disabled, 0));
+        assert!(!should_renew_tool(disabled.hooked, true, true));
+
+        // Once the hook is removed, even flipping hooked back to true in
+        // settings.txt cannot reconnect tool 0 on startup.
+        assert!(!should_renew_tool(enabled.hooked, true, false));
+    }
+
+    #[test]
+    fn startup_consent_gate_requires_prior_authorization() {
+        // Externally enabled setting without an existing hook must NOT renew on restart.
+        assert!(!should_renew_tool(true, true, false));
+        // Previously authorized integration survives restart when available and enabled.
+        assert!(should_renew_tool(true, true, true));
+        // Disabled or unavailable tools are never renewed.
+        assert!(!should_renew_tool(false, true, true));
+        assert!(!should_renew_tool(true, false, true));
     }
 }

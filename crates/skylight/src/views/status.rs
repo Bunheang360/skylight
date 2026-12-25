@@ -4,6 +4,7 @@
 use super::parts::{color, tinted};
 use super::touch::pop;
 use super::{left, Activity, Form, Pointer, PILL};
+use crate::i18n::{fill, tr, tr_ctx};
 use crate::launch::Place;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
@@ -55,32 +56,32 @@ impl Status {
         match self {
             Self::Power(Change::Plugged(level)) => {
                 let full = *level >= 100;
-                Look { level: Some(*level), slim: true, ..look(if full { "Charged" } else { "Charging" }, "", &icons::BOLT, GREEN) }
+                Look { level: Some(*level), slim: true, ..look(if full { tr("Charged") } else { tr("Charging") }, "", &icons::BOLT, GREEN) }
             }
             Self::Power(Change::Unplugged(level)) => {
-                Look { level: Some(*level), slim: true, ..look("On battery", "", &icons::BOLT, GREY) }
+                Look { level: Some(*level), slim: true, ..look(tr("On battery"), "", &icons::BOLT, GREY) }
             }
             Self::Power(Change::Low(level)) => {
-                Look { level: Some(*level), ..look("Low battery", &format!("{level}% left. Plug in soon"), &icons::BOLT, RED) }
+                Look { level: Some(*level), ..look(tr("Low battery"), &fill(tr("{level}% left. Plug in soon"), &[("level", &level)]), &icons::BOLT, RED) }
             }
             Self::Power(Change::Saver(true)) => {
                 let saving = if cfg!(windows) {
-                    "On. Windows is saving battery"
+                    tr("On. Windows is saving battery")
                 } else if cfg!(target_os = "macos") {
-                    "On. Your Mac is saving battery"
+                    tr("On. Your Mac is saving battery")
                 } else {
-                    "On. Saving battery"
+                    tr("On. Saving battery")
                 };
-                look("Energy saver", saving, &icons::LEAF, YELLOW)
+                look(tr("Energy saver"), saving, &icons::LEAF, YELLOW)
             },
-            Self::Power(Change::Saver(false)) => look("Energy saver", "Off", &icons::LEAF, GREY),
+            Self::Power(Change::Saver(false)) => look(tr("Energy saver"), tr_ctx("Off", "saver"), &icons::LEAF, GREY),
             Self::Power(Change::Mode(name)) => {
                 let tint = match *name {
                     "Best efficiency" => GREEN,
                     "Best performance" => RED,
                     _ => BLUE,
                 };
-                look("Power mode", name, &icons::GAUGE, tint)
+                look(tr("Power mode"), tr(name), &icons::GAUGE, tint)
             }
             Self::Device(d) => {
                 let icon = match d.kind {
@@ -94,7 +95,7 @@ impl Status {
                     Kind::Watch => &icons::WATCH,
                     Kind::Other => &icons::BLUETOOTH,
                 };
-                let (note, tint) = if d.on { ("Connected", BLUE) } else { ("Disconnected", GREY) };
+                let (note, tint) = if d.on { (tr("Connected"), BLUE) } else { (tr("Disconnected"), GREY) };
                 Look { level: d.battery.filter(|_| d.on), ..look(&d.name, note, icon, tint) }
             }
         }
@@ -186,6 +187,11 @@ impl StatusView {
         Ok(!late)
     }
 
+    /// Redraws the card in place after the language changes.
+    pub fn refresh_text(&self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn draw(&self, ui: &Ui) -> Result<()> {
         let look = self.data.look();
         let (w, h) = self.size(Form::Expanded);
@@ -201,7 +207,7 @@ impl StatusView {
                 c.frame((x, middle - bh / 2.0, bw, bh), 4.4, 1.3, &c.white(0.5)?);
                 c.pill((x + bw + 1.4, middle - 2.2, 1.7, 4.4), &c.white(0.5)?);
                 let area = (x - 60.0, middle - 11.0, 53.0, 22.0);
-                let tint = if look.tint == BLUE { (1.0, 1.0, 1.0) } else { look.tint };
+                let tint = if look.tint == BLUE { crate::theme::ink() } else { look.tint };
                 c.text.draw(c.dc, &format!("{level}%"), style(14.5, 620.0, Align::Right), area, &c.color(tint, ink)?)?;
                 room = x - 56.0;
             }
@@ -212,7 +218,7 @@ impl StatusView {
             }
             let x = PAD + SIGN + 14.0;
             c.text.draw(c.dc, &look.title, style(16.0, 640.0, Align::Left), (x, middle - 21.0, room - x, 23.0), &c.white(1.0)?)?;
-            let under = c.color(if look.tint == GREY { (1.0, 1.0, 1.0) } else { look.tint }, if look.tint == GREY { 0.55 } else { 1.0 })?;
+            let under = c.color(if look.tint == GREY { crate::theme::ink() } else { look.tint }, if look.tint == GREY { 0.55 } else { 1.0 })?;
             c.text.draw(c.dc, &look.note, style(13.5, 520.0, Align::Left), (x, middle + 1.0, room - x, 20.0), &under)
         })?;
         self.sign.redraw(ui, |c| {
@@ -242,7 +248,7 @@ impl StatusView {
         };
         let tint = match level {
             0..=20 if look.tint != GREEN => RED,
-            _ if look.tint == GREY => (1.0, 1.0, 1.0),
+            _ if look.tint == GREY => crate::theme::ink(),
             _ => GREEN,
         };
         self.fill.SetColor(color(tint, 1.0))?;

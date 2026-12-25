@@ -307,7 +307,7 @@ fn want(v: &Value) -> Option<Want> {
 }
 
 /// Shows characters that could hide or reorder text as a plain mark.
-fn visible(text: &str) -> String {
+pub(super) fn visible(text: &str) -> String {
     let hides = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
             || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
@@ -348,7 +348,7 @@ fn message(v: &Value, now: i64) -> Option<Update> {
 /// and finds the one that is the tool from the home folder `tool`.
 fn lineage(mut pids: Vec<u32>, tool: &str) -> (Vec<u32>, Option<u32>) {
     let name = |p: &u32| called(*p).map(|e| stem(&e)).unwrap_or_default();
-    pids.retain(|p| !["explorer", "systemd", "gnome-shell"].contains(&name(p).as_str()));
+    pids.retain(|p| !["explorer", "systemd", "gnome-shell", "plasmashell", "kwin_wayland"].contains(&name(p).as_str()));
     let tool = tool.rsplit('/').next().unwrap_or(tool).trim_start_matches('.');
     // One comes in several editions, whose names begin the same.
     let owner = pids.iter().copied().find(|p| {

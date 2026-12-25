@@ -38,7 +38,17 @@ playing to draw the level bars. Saying no only turns that part off.
 
 ## Update
 
-Quit Skylight, then install the newer version the same way and let it replace the old one. Your settings stay.
+The island tells you when there is a newer version. Click **Update**: it downloads the disk image, checks it
+against the checksum of the release, puts the new app where the old one is and opens it. Your settings stay.
+**Later** puts it off until the next day. Nothing is installed without your click.
+
+You can also start it yourself, or turn the daily look off, under **General** in the settings.
+
+Versions up to 0.8.6 cannot do this. Quit Skylight, then install the newer version once the same way as the
+first time and let it replace the old one.
+
+This works for an app in **Applications** that you may change. Elsewhere, such as in one you built, the button
+opens the download page. macOS may ask again for the permissions below, as Apple has not checked the app.
 
 ## Open at login
 
@@ -53,7 +63,8 @@ It does, unless you turn off **Start at login** in the settings, under **General
    ```
 
 2. Quit it with a right-click on the island.
-3. Delete the app, and `~/Library/Application Support/Skylight`.
+3. Delete the app, `~/Library/Application Support/Skylight` and, if it was updated from the island,
+   `~/Library/Caches/Skylight`.
 
 ## What is different
 

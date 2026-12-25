@@ -1,6 +1,7 @@
 //! Installing a newer version with the installer in its package.
 
 use super::Version;
+use crate::app::AGAIN;
 use crate::{autostart, boot};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -59,7 +60,7 @@ pub fn run(package: &Path, version: Version) -> Result<()> {
         return Err(Error::other("does not run here"));
     }
     let extension = data().join("gnome-shell/extensions/skylight@coppsary.github.io").exists();
-    let status = quiet("sh")
+    let status = apart()
         .arg(from.join("install.sh"))
         .args(choices(autostart::enabled(), extension))
         // Goes on when this program ends, however it was started.
@@ -68,15 +69,31 @@ pub fn run(package: &Path, version: Version) -> Result<()> {
     Err(Error::other(format!("the installer ended with {status}")))
 }
 
+/// A shell for the installer that is not counted as part of this program, which
+/// it ends. Opened at sign-in, the island is a service, and systemd before
+/// version 250 stops everything a service started once its program has ended.
+/// In a scope of its own the installer goes on.
+fn apart() -> Command {
+    let own = ["--user", "--scope", "--quiet", "--collect"];
+    // Without systemd there is nothing to get away from.
+    if !quiet("systemd-run").args(own).arg("true").status().is_ok_and(|s| s.success()) {
+        return quiet("sh");
+    }
+    let mut command = quiet("systemd-run");
+    command.args(own).arg("sh");
+    command
+}
+
 fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c
 }
 
-/// True if this program starts and is the version it should be.
+/// True if this program starts and is the version it should be. One too old to
+/// be asked takes it for a restart, and leaves without opening the settings.
 fn answers(program: &Path, version: Version) -> bool {
-    let said = quiet(program).arg("--version").stdout(Stdio::piped()).output();
+    let said = quiet(program).args(["--version", AGAIN]).stdout(Stdio::piped()).output();
     said.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == version.to_string())
 }
 

@@ -24,6 +24,8 @@ struct Fonts {
     /// The face for a character, once looked up.
     known: HashMap<char, usize>,
     ids: HashMap<fontdb::ID, usize>,
+    /// The bold of a chosen font that has it in a file of its own.
+    bold: Option<usize>,
     system: OnceCell<fontdb::Database>,
 }
 
@@ -123,15 +125,20 @@ impl Text {
             faces: vec![Face::from_slice(FONT, 0).ok_or_else(failed)?, Face::from_slice(KHMER, 0).ok_or_else(failed)?],
             known: HashMap::new(),
             ids: HashMap::new(),
+            bold: None,
             system: OnceCell::new(),
         };
         if let Some(name) = family {
             let query = fontdb::Query { families: &[fontdb::Family::Name(name)], ..Default::default() };
-            let chosen = fonts.database().query(&query).and_then(|id| fonts.load(id));
+            let regular = fonts.database().query(&query);
+            let chosen = regular.and_then(|id| fonts.load(id));
             if let Some(at) = chosen {
                 fonts.faces.swap(MAIN, at);
                 fonts.ids.clear();
                 fonts.faces.truncate(OWN_KHMER + 1);
+                let heavy = fontdb::Query { weight: fontdb::Weight::BOLD, ..query };
+                let bold = fonts.database().query(&heavy).filter(|id| regular != Some(*id));
+                fonts.bold = bold.and_then(|id| fonts.load(id));
             }
         }
         Ok(Self { fonts: RefCell::new(fonts) })
@@ -169,6 +176,10 @@ impl Text {
                     pieces.reverse();
                 }
                 for (at, from, to) in pieces {
+                    let at = match fonts.bold {
+                        Some(bold) if at == MAIN && s.weight >= 600.0 => bold,
+                        _ => at,
+                    };
                     let mut face = fonts.faces[at].clone();
                     face.set_variations(&variations(s));
                     let scale = s.size / face.units_per_em() as f32;

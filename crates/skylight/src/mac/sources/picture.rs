@@ -1,5 +1,6 @@
 //! Reading and choosing the user's picture, with Image I/O and an open panel.
 
+use crate::i18n::tr;
 use super::Pixels;
 use skylight_mac::{cf, host};
 use std::path::PathBuf;
@@ -27,7 +28,7 @@ pub(super) fn decode(bytes: &[u8], side: u32) -> Result<Pixels> {
 pub(super) fn ask() -> Result<PathBuf> {
     const KINDS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "heic", "avif"];
     let (send, chosen) = channel();
-    host::choose_file("Choose a background", KINDS, Box::new(move |file| {
+    host::choose_file(tr("Choose a picture"), KINDS, Box::new(move |file| {
         let _ = send.send(file);
     }));
     chosen.recv().ok().flatten().ok_or_else(|| Error::new("nothing chosen"))

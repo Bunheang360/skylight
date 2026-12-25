@@ -3,6 +3,7 @@
 use crate::render::icons::{self, Icon};
 use crate::sources::levels::BANDS;
 use crate::sources::media::Art;
+use crate::sources::plugins::Logo;
 use crate::ui::{ms, Canvas, Ui};
 use windows::core::Result;
 use windows::Foundation::Numerics::{Vector2, Vector3};
@@ -14,16 +15,23 @@ pub fn color((r, g, b): (f32, f32, f32), a: f32) -> Color {
     Color { A: byte(a), R: byte(r), G: byte(g), B: byte(b) }
 }
 
+/// The logo of a plugin on a dark tile, as many are white and see-through.
+pub fn logo(ui: &Ui, c: &Canvas, logo: &Logo, at: (f32, f32), size: f32) -> Result<()> {
+    let round = size * 0.23;
+    c.card((at.0 - size / 2.0, at.1 - size / 2.0, size, size), round, &c.color((0.12, 0.12, 0.14), 1.0)?);
+    ui.gpu.rounded(c.dc, &logo.0, logo.1, at, size, round)
+}
+
 pub fn icon(c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
     let ink = c.white(alpha)?;
-    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
+    icons::draw(c.dc, icons::themed(icon), (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
 }
 
 pub fn tinted(
     c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, tint: (f32, f32, f32), alpha: f32,
 ) -> Result<()> {
     let ink = c.color(tint, alpha)?;
-    icons::draw(c.dc, icon, (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
+    icons::draw(c.dc, icons::themed(icon), (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)
 }
 
 /// Rounded bar with a fill the compositor can move on its own.
@@ -42,7 +50,7 @@ impl Slider {
         let sprite = |alpha| -> Result<SpriteVisual> {
             let v = ui.c.CreateSpriteVisual()?;
             v.SetSize(ui.v2(size))?;
-            v.SetBrush(&ui.c.CreateColorBrushWithColor(color((1.0, 1.0, 1.0), alpha))?)?;
+            v.SetBrush(&ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), alpha))?)?;
             Ok(v)
         };
         let (track, fill) = (sprite(0.22)?, sprite(0.92)?);
@@ -148,7 +156,7 @@ impl Bars {
         let root = ui.c.CreateShapeVisual()?;
         root.SetSize(ui.v2(BARS))?;
         root.SetOpacity(0.0)?;
-        let brush = ui.c.CreateColorBrushWithColor(color((1.0, 1.0, 1.0), 1.0))?;
+        let brush = ui.c.CreateColorBrushWithColor(color(crate::theme::ink(), 1.0))?;
         let step = (BARS.0 - BAR) / (BANDS - 1) as f32;
         let mut bars = vec![];
         for i in 0..BANDS {

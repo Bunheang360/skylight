@@ -11,6 +11,8 @@
   - [Messages from a chat app](#messages-from-a-chat-app)
 - [Memory](#memory)
 - [Focus timer](#focus-timer)
+- [To-do](#to-do)
+- [Your own things on the bar](#your-own-things-on-the-bar)
 - [Builds and tests](#builds-and-tests)
 - [Shortcuts](#shortcuts)
 - [Settings](#settings)
@@ -42,6 +44,14 @@ Open the island and click the gear beside it. Everything you change shows on the
 - **Edgerunners, Spider-Man and Hunter x Hunter:** themes with a picture, an outline and corners of their own. With
   **Choose a picture** you can use another one, which the theme remembers. **Use the original picture**
   brings the first one back. Your own corners return when you choose another theme.
+- **Ribbon:** a white theme with red edges, a bow on the corner of the island, and a faint pattern of bows, cats,
+  hearts and paws. **Hue** and **Richness** under **Outline** turn it any colour. It has icons of its own, and on Linux
+  a rounded font, Quicksand, if that is installed, whichever font you chose. The tasks of your to-do have hearts to tick. Under **Ribbon** you can have the bow
+  and pattern with any other theme. A screen with a camera shows it in red.
+- **Angel:** a pearl white theme with a sky blue outline, a little pixel wing at each side of the island, and "Angel"
+  in pixel script behind what the open island shows. Tasks of your
+  to-do have a halo to tick, which becomes a heart with wings. Under **Angel** you can have all this with any other
+  theme.
 - **Christmas:** a red snow globe with a string of lights along the top and Christmas trees in the snow. The snow
   lies in a pile until you open the island, swipe to another card or pull it. Then it swirls up, falls and piles up
   again. More falls while the island is open, and the pile grows up to a limit. Under **Christmas** you can have the
@@ -76,8 +86,10 @@ player, however many tabs are playing.
 ## Lyrics
 
 When a song has synced lyrics, a speech bubble appears beside its title. Click it, or
-the two lines at the bottom, for the whole song. On a Mac's split card the words go beside
-the player, in place of the AI tools until you close them. Scroll to read ahead and it
+the two lines at the bottom, for the whole song. It opens over the player, or next to it with
+**Lyrics beside the player** on, under Music in settings. On a Mac's split card the words always go
+beside the player, in place of the AI tools until you close them. With the setting on they open there by themselves when you open a
+song that has them; the speech bubble closes them until the card is opened again. Scroll to read ahead and it
 returns to the song by itself. Click a line to jump there.
 
 ## Alerts
@@ -120,6 +132,30 @@ Its card is on the island to start it from: open the island, swipe to it and pre
 notch**) under Focus timer in settings takes the card off or puts it back, as does **Show focus
 timer** in the right-click menu. Settings can change both lengths, and pause your music during breaks.
 
+## To-do
+
+A list of what needs doing today. It is off at first: turn on **Show to-do list** in the right-click
+menu, or **Add to island** (or **Add to notch**) under To-do in settings. Then open the island and
+swipe to it.
+
+Click the field, type a task and press Enter. Esc leaves the field. Click the circle when a task is
+done: it is crossed out and then removed. The cross removes it at once. **Undo** brings back the last task
+that went, either way. Five tasks show at once, and the rest scroll.
+
+The two arrows make a task daily. A daily task stays when ticked, and is unticked again the next day.
+Tasks you have not ticked stay until you do. Turning the list off keeps the tasks. They are in `todo.txt`, beside the settings.
+
+## Your own things on the bar
+
+Under **Bar** in settings you can put the time, the date, the battery, the number of tasks left and an
+icon of your own left of the music. Click the number of tasks to open the list.
+Switch off **AI tools** there to keep usage off the bar. You can still open the island and swipe to it. For the icon, pick an emoji, or copy your own emoji or emoticon and click
+**Paste emoji or emoticon**, or choose a picture such as a PNG, which is cut to a square. Your own things are all off at first and need the wide bar.
+If the bar gets too long, as can happen with music and several AI tools on it, the last of them are left out until there is room.
+
+On a bar split round a Mac's camera they are shared between the two outer ends, as evenly as they can be, and both sides grow to hold them.
+If there is no room, as can happen with long sides and several AI tools, they are not shown.
+
 ## Builds and tests
 
 Put `sky` in front of a command:
@@ -150,9 +186,14 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Appearance** | Themes, colours, glass, corners, outline, background picture |
 | **Island** | Island or notch, wide bar, auto hide, animations, swiping, memory use |
 | **Alerts** | Charging, low battery, Bluetooth, and which apps may show notifications |
-| **Music** | Synced lyrics, pausing during focus breaks |
+| **Music** | Synced lyrics, and where they open, pausing during focus breaks |
 | **AI tools** | Which tools are connected, usage, replies |
 | **Calls** | The microphone, and who is talking |
 | **Focus timer** | Its card, and the length of work and breaks |
+| **To-do** | Its card |
+| **Plugins** | Cards made by others. [More about them](plugins.md) |
+| **Bar** | Time, date, battery, tasks left and your own icon |
 | **Shortcuts** | On or off, and which keys |
-| **General** | Opening at sign-in, screenshots (not on Linux), font, version, updates (not on macOS), quit |
+| **General** | Opening at sign-in, screenshots (not on Linux), language, font, version, updates, support, quit |
+
+The interface follows a Simplified Chinese desktop, and is in English otherwise. In **General** under **Language**, pick **System**, **English** or **简体中文** to switch right away. In `settings.txt` this is `language = system`, `english` or `chinese`.

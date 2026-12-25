@@ -1,5 +1,6 @@
 //! The settings window on a Mac.
 
+use crate::i18n::tr;
 use crate::ui::Ui;
 use skylight_mac::host;
 use windows::core::{Interface, Result};
@@ -20,7 +21,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), root: &ContainerVisual) -> Result<Self> {
-        let role = host::Role::Titled("Skylight settings", size.0 as f64, size.1 as f64);
+        let role = host::Role::Titled(tr("Skylight settings"), size.0 as f64, size.1 as f64);
         let window = host::create(role, proc);
         host::center(window);
         let target = unsafe { ui.c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)? };
@@ -33,6 +34,11 @@ impl Frame {
     pub fn front(&self) {
         host::show(self.window, true);
         host::focus(self.window);
+    }
+
+    /// Changes the title bar after a language switch.
+    pub fn set_title(&self, title: &str) {
+        host::set_title(self.window, title);
     }
 
     /// Whether Control, Option, Shift and Command are held.

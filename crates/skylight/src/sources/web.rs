@@ -9,7 +9,6 @@ mod sys;
 use sys::ask;
 #[cfg(target_os = "linux")]
 pub use sys::request;
-#[cfg(not(target_os = "macos"))]
 pub use sys::{fetch, moved};
 
 pub fn encode(s: &str) -> String {

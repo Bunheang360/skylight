@@ -78,7 +78,7 @@ pub fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--disconnect") {
         connect::leave();
-        keys::clear(0, 3);
+        keys::forget(3);
         sources::voice::forget();
         return Ok(());
     }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs};
 
 #[cfg_attr(windows, path = "../windows/sources/update.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/update.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/sources/update.rs")]
 mod sys;
 pub use sys::installed;
@@ -55,6 +56,9 @@ pub enum News {
     Newest(Option<Version>),
     /// The new version was not installed. This one still runs.
     Failed,
+    /// The new version is in place and opening, so this one has to end. Only a
+    /// Mac says so, as elsewhere the installer ends it.
+    Installed,
 }
 
 /// What is known about a newer version.
@@ -115,13 +119,13 @@ fn tagged(address: &str) -> Option<Version> {
     Version::read(address.split_once("/releases/tag/")?.1)
 }
 
-/// Downloads and installs `version`. The setup, or on Linux the installer in the
-/// package, closes this program and opens the new one, so only a failure is
-/// ever told.
+/// Downloads and installs `version`. On Windows the setup, and on Linux the
+/// installer in the package, closes this program and opens the new one, so only
+/// a failure is ever told. On a Mac this program does both.
 pub fn install(version: Version) {
-    std::thread::spawn(move || {
-        let done = download(version, &folder()).and_then(|setup| run(&setup, version));
-        if done.is_err() {
+    std::thread::spawn(move || match download(version, &folder()).and_then(|setup| run(&setup, version)) {
+        Ok(()) => post(Event::Update(News::Installed)),
+        Err(_) => {
             clean();
             post(Event::Update(News::Failed));
         }
@@ -264,7 +268,13 @@ mod tests {
         let to = std::env::temp_dir().join(format!("skylight-test-update-{}", std::process::id()));
         let version = newest().unwrap();
         let setup = download(version, &to).unwrap();
-        assert!(fs::read(&setup).unwrap().starts_with(if cfg!(windows) { b"MZ" } else { &[0x1f, 0x8b] }));
+        let got = fs::read(&setup).unwrap();
+        if cfg!(target_os = "macos") {
+            // A disk image says what it is at its end.
+            assert!(got[got.len() - 512..].starts_with(b"koly"));
+        } else {
+            assert!(got.starts_with(if cfg!(windows) { b"MZ" } else { &[0x1f, 0x8b] }));
+        }
         // One that was never released leaves nothing to run.
         fs::remove_dir_all(&to).unwrap();
         assert!(download(v("0.0.1"), &to).is_err() && !to.exists());
