@@ -3,6 +3,7 @@
 use super::parts::tinted;
 use super::tick::Tick;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::tr;
 use crate::launch;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
@@ -101,9 +102,9 @@ impl Runs {
         let Some(item) = self.list.0.last() else { return Ok(()) };
         let run = &item.run;
         let (glyph, tint, state): (&Icon, _, _) = match run.code {
-            None => (&icons::PROMPT, BLUE, "Running"),
-            Some(0) => (&icons::CHECK, GREEN, "Passed"),
-            Some(_) => (&icons::CROSS, RED, "Failed"),
+            None => (&icons::PROMPT, BLUE, tr("Running")),
+            Some(0) => (&icons::CHECK, GREEN, tr("Passed")),
+            Some(_) => (&icons::CROSS, RED, tr("Failed")),
         };
         let seconds = if run.code.is_some() { run.seconds } else { item.at.elapsed().as_secs() };
         let time = format!("{}:{:02}", seconds / 60, seconds % 60);

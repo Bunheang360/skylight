@@ -7,6 +7,7 @@ use super::parts::{icon, tinted};
 use super::touch::Ripple;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::config::Config;
+use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -382,18 +383,18 @@ impl Todo {
             } else {
                 (14.0, 650.0, c.white(0.95)?)
             };
-            c.text.draw(c.dc, "To-do", style(size, heavy, Align::Left), (PAD, 14.0, 160.0, 20.0), &title)?;
+            c.text.draw(c.dc, tr("To-do"), style(size, heavy, Align::Left), (PAD, 14.0, 160.0, 20.0), &title)?;
             let note = match list.left() {
-                0 if count > 0 => "All done".into(),
+                0 if count > 0 => tr("All done").into(),
                 0 => String::new(),
-                n => format!("{n} left"),
+                n => fill(tr("{n} left"), &[("n", &n)]),
             };
             c.text.draw(c.dc, &note, style(12.5, 560.0, Align::Right), (width - PAD - 120.0, 14.0, 120.0, 20.0), &c.white(0.55)?)?;
             if undo {
                 let (x, y, w, h) = UNDO;
                 c.pill(UNDO, &c.white(0.12)?);
                 icon(c, &icons::UNDO, (x + 16.0, y + h / 2.0), 14.0, 0.85)?;
-                c.text.draw(c.dc, "Undo", style(12.0, 600.0, Align::Left), (x + 28.0, y + 3.0, w - 28.0, 18.0), &c.white(0.85)?)?;
+                c.text.draw(c.dc, tr("Undo"), style(12.0, 600.0, Align::Left), (x + 28.0, y + 3.0, w - 28.0, 18.0), &c.white(0.85)?)?;
             }
             for (i, task) in list.tasks.iter().enumerate().skip(first).take(ROWS) {
                 let y = HEAD + ((i - first) as f32 + 0.5) * ROW;
@@ -406,9 +407,9 @@ impl Todo {
             }
             if count == 0 {
                 let area = (PAD, HEAD, width - PAD * 2.0, ROW);
-                c.text.draw(c.dc, "Nothing for today", style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
+                c.text.draw(c.dc, tr("Nothing for today"), style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
             }
-            draft::draw(c, draft, typing, "Add a task", !draft.empty(), (PAD, field(count), width - PAD * 2.0))
+            draft::draw(c, draft, typing, tr("Add a task"), !draft.empty(), (PAD, field(count), width - PAD * 2.0))
         })
     }
 

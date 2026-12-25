@@ -3,6 +3,7 @@
 use super::parts::{tinted, Slider};
 use super::touch::Ripple;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::{fill, tr};
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -286,11 +287,11 @@ impl Voice {
         self.sign(ui, c, (PAD + ICON / 2.0, TOP + ICON / 2.0), ICON / 2.0)?;
         let (x, w) = (PAD + ICON + 14.0, width - PAD * 2.0 - ICON - 14.0 - 90.0);
         let (title, below) = match (room.name.is_empty(), room.server.is_empty()) {
-            (true, _) => ("Call".to_string(), people(room.people.len())),
+            (true, _) => (tr("Call").to_string(), people(room.people.len())),
             (_, true) => (room.name.clone(), people(room.people.len())),
             _ => (room.name.clone(), room.server.clone()),
         };
-        let below = if room.refused { format!("{} did not accept that", voice::name()) } else { below };
+        let below = if room.refused { fill(tr("{} did not accept that"), &[("", &voice::name())]) } else { below };
         c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, TOP, w, 24.0), &c.white(1.0)?)?;
         c.text.draw(c.dc, &below, style(14.0, 500.0, Align::Left), (x, TOP + 22.0, w, 20.0), &c.white(0.55)?)?;
         let area = (width - PAD - 90.0, TOP, 90.0, ICON);
@@ -313,14 +314,14 @@ impl Voice {
             if off {
                 tinted(c, glyph, (x + column - 24.0, y), 17.0, RED, 0.95)?;
             }
-            let you = if p.id == room.me { "You" } else { &p.name };
+            let you = if p.id == room.me { tr("You") } else { &p.name };
             let wide = column - 38.0 - if off { 36.0 } else { 14.0 };
             let ink = c.white(if p.talking { 1.0 } else { 0.78 })?;
             c.text.draw(c.dc, you, style(14.0, 560.0, Align::Left), (x + 38.0, y - 11.0, wide, 22.0), &ink)?;
         }
         if over {
             let (x, y) = (PAD + column, LIST_Y + (MAX_ROWS - 1) as f32 * ROW);
-            let text = format!("{} more", room.people.len() - fits + 1);
+            let text = fill(tr("{} more"), &[("", &(room.people.len() - fits + 1))]);
             c.text.draw(c.dc, &text, style(14.0, 560.0, Align::Left), (x + 4.0, y, column, ROW), &c.white(0.55)?)?;
         }
 
@@ -332,8 +333,8 @@ impl Voice {
             let area = (x + 37.0, y, BUTTON.0 - 40.0, BUTTON.1);
             c.text.draw(c.dc, word, style(14.0, 620.0, Align::Left), area, &c.color(ink, 1.0)?)
         };
-        switch(PAD, room.muted || room.deaf, [&icons::MIC, &icons::MIC_OFF], "Mute")?;
-        switch(DEAFEN_X, room.deaf, [&icons::HEADPHONES, &icons::HEADPHONES_OFF], "Deafen")?;
+        switch(PAD, room.muted || room.deaf, [&icons::MIC, &icons::MIC_OFF], tr("Mute"))?;
+        switch(DEAFEN_X, room.deaf, [&icons::HEADPHONES, &icons::HEADPHONES_OFF], tr("Deafen"))?;
         if self.sound.is_some() {
             tinted(c, &icons::SPEAKER, (self.loud_x() - 17.0, y + BUTTON.1 / 2.0), 19.0, crate::theme::ink(), 0.6)?;
         }
@@ -342,7 +343,7 @@ impl Voice {
 }
 
 fn people(n: usize) -> String {
-    if n == 1 { "Only you".into() } else { format!("{n} people") }
+    if n == 1 { tr("Only you").into() } else { fill(tr("{n} people"), &[("n", &n)]) }
 }
 
 /// Round picture, or the first letter on a colour of their own.

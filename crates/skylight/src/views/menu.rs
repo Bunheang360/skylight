@@ -72,6 +72,7 @@ pub enum Which {
     Swipe,
     Memory,
     Font,
+    Language,
     NotchLayout,
     SplitLength,
 }

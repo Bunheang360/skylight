@@ -2,6 +2,7 @@
 //! and says what was changed. Changes show on the island at once.
 
 use crate::guide::{Button, Shown, Step};
+use crate::i18n::{fill, tr};
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::sources::picture;
@@ -114,7 +115,18 @@ impl Item {
 
 /// Width of a button, from the text in it.
 fn wide(text: &str) -> f32 {
-    text.chars().count() as f32 * 7.6 + 36.0
+    units(text) * 7.6 + 36.0
+}
+
+/// Character count where CJK and full-width glyphs count for almost two Latin ones.
+fn units(text: &str) -> f32 {
+    text.chars().map(|c| if fullwidth(c) { 1.85 } else { 1.0 }).sum()
+}
+
+fn fullwidth(c: char) -> bool {
+    matches!(c as u32,
+        0x2e80..=0x303f | 0x3040..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff
+        | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x20000..=0x3ffff)
 }
 
 fn inside((x, y, w, h): Area, (px, py): (f32, f32)) -> bool {
@@ -152,7 +164,7 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
 
 /// Widths of the parts of a choice, from the text in them.
 fn parts(options: &[&str]) -> Vec<f32> {
-    options.iter().map(|o| o.chars().count() as f32 * 7.1 + 22.0).collect()
+    options.iter().map(|o| units(o) * 7.1 + 22.0).collect()
 }
 
 pub struct Settings {
@@ -208,7 +220,7 @@ impl Settings {
             self.listening = None;
         }
         self.page = page;
-        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| t.1);
+        self.title = TABS.iter().find(|t| t.0 == page).map_or("", |t| tr(t.1));
         self.items = items;
         self.theme = theme.clone();
         self.scroll = self.scroll.min(self.longest());
@@ -392,9 +404,9 @@ impl Settings {
         let mut all: Vec<&str> = mods.filter(|m| m.0).map(|m| m.1).collect();
         if !all.iter().any(|m| *m != "Shift") {
             self.trouble = Some(if cfg!(target_os = "macos") {
-                "Hold Control, Option or Command as well"
+                tr("Hold Control, Option or Command as well")
             } else {
-                "Hold Ctrl, Alt or Win as well"
+                tr("Hold Ctrl, Alt or Win as well")
             });
             return Some(Pick::Listen);
         }
@@ -431,7 +443,7 @@ impl Settings {
             }
             c.card((19.0, y + 8.0, 22.0, 22.0), 6.0, &c.color(*tint, 1.0)?);
             icon(c, glyph, (30.0, y + TAB / 2.0), 15.0, 1.0)?;
-            c.text.draw(c.dc, name, style(14.0, 560.0, Align::Left), (51.0, y, SIDE - 66.0, TAB), &c.white(0.95)?)?;
+            c.text.draw(c.dc, tr(name), style(14.0, 560.0, Align::Left), (51.0, y, SIDE - 66.0, TAB), &c.white(0.95)?)?;
         }
         Ok(())
     }
@@ -584,8 +596,8 @@ impl Settings {
                 let waits = self.listening == Some(*which);
                 self.label(c, label, "", y, h, 260.0, white, 1.0)?;
                 let text = match (waits, value.as_str()) {
-                    (true, _) => self.trouble.unwrap_or("Press the keys\u{2026}"),
-                    (_, "") => "None",
+                    (true, _) => self.trouble.unwrap_or(tr("Press the keys\u{2026}")),
+                    (_, "") => tr("None"),
                     (_, v) => v,
                 };
                 // Stored as on Windows; named as the Mac names them.
@@ -614,9 +626,9 @@ impl Settings {
         let back = buttons(&self.items[0], y).first().map_or((0.0, 0.0, 0.0, 0.0), |b| b.0);
         let ink = if over(back) { 1.0 } else { 0.65 };
         icon(c, &icons::BACK, (X + 5.0, y + 9.0), 16.0, ink)?;
-        c.text.draw(c.dc, "Back", style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
+        c.text.draw(c.dc, tr("Back"), style(13.5, 560.0, Align::Left), (X + 17.0, y - 2.0, 50.0, 22.0), &c.white(ink)?)?;
         let (now, all) = (s.step.number(), s.step.all().len());
-        let text = format!("Step {now} of {all}");
+        let text = fill(tr("Step {now} of {all}"), &[("now", &now), ("all", &all)]);
         c.text.draw(c.dc, &text, style(13.0, 540.0, Align::Right), (X + W - 90.0, y - 2.0, 90.0, 22.0), &c.white(0.6)?)?;
         for i in 0..all {
             // The step of now is a longer dot.
@@ -708,7 +720,7 @@ impl Settings {
             let edge = if on { c.color(BLUE, 1.0)? } else { c.white(0.12)? };
             c.frame(area, 10.0, if on { 2.4 } else { 1.0 }, &edge);
             let label = (x, top + TILE.1 - 21.0, TILE.0, 18.0);
-            c.text.draw(c.dc, p.name, style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
+            c.text.draw(c.dc, tr(p.name), style(12.5, if on { 640.0 } else { 520.0 }, Align::Center), label, &c.white(if on { 1.0 } else { 0.7 })?)?;
         }
         Ok(())
     }
@@ -787,5 +799,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn chinese_buttons_and_choices_are_sized_wider_than_latin() {
+        assert_eq!(wide("Allow"), 5.0 * 7.6 + 36.0);
+        assert!(wide("连接 Discord") >= "连接 Discord".chars().filter(|c| !c.is_ascii()).count() as f32 * 14.0 + 20.0);
+        let ws = parts(&["关闭", "跟随系统", "English"]);
+        assert!(ws[0] >= 2.0 * 13.0 + 16.0);
+        assert!(ws[1] >= 4.0 * 13.0 + 16.0);
+        assert_eq!(ws[2], 7.0 * 7.1 + 22.0);
     }
 }

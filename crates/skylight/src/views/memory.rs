@@ -2,6 +2,7 @@
 
 use super::parts::tinted;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -101,7 +102,7 @@ impl Memory {
             Form::Compact => self.pill.redraw(ui, |c| {
                 c.arc((small.0 + 1.0, small.1), 8.5, 2.8, 1.0, &c.color(tint, 0.25)?)?;
                 c.arc((small.0 + 1.0, small.1), 8.5, 2.8, part, &c.color(tint, 1.0)?)?;
-                c.text.draw(c.dc, "Memory", style(14.0, 600.0, Align::Left), (PILL + 2.0, 0.0, 90.0, PILL), &c.white(1.0)?)?;
+                c.text.draw(c.dc, tr("Memory"), style(14.0, 600.0, Align::Left), (PILL + 2.0, 0.0, 90.0, PILL), &c.white(1.0)?)?;
                 let area = (COMPACT - 74.0, 0.0, 60.0, PILL);
                 c.text.draw(c.dc, &format!("{number}%"), style(14.0, 600.0, Align::Right), area, &c.color(tint, 1.0)?)
             }),
@@ -111,8 +112,9 @@ impl Memory {
                 let area = (MIDDLE.0 - RING, MIDDLE.1 - 12.0, RING * 2.0, 24.0);
                 c.text.draw(c.dc, &format!("{number}%"), style(17.0, 680.0, Align::Center), area, &c.white(1.0)?)?;
                 let under = |y: f32| (PAD - 12.0, MIDDLE.1 + RING + y, RING * 2.0 + 28.0, 16.0);
-                c.text.draw(c.dc, "Memory", style(12.5, 650.0, Align::Center), under(8.0), &c.white(0.95)?)?;
-                let sum = format!("{:.1} of {:.0} GB", self.now.used, self.now.total);
+                c.text.draw(c.dc, tr("Memory"), style(12.5, 650.0, Align::Center), under(8.0), &c.white(0.95)?)?;
+                let (used, total) = (format!("{:.1}", self.now.used), format!("{:.0}", self.now.total));
+                let sum = fill(tr("{used} of {total} GB"), &[("used", &used), ("total", &total)]);
                 c.text.draw(c.dc, &sum, style(11.5, 540.0, Align::Center), under(24.0), &c.white(0.55)?)?;
                 self.draw_apps(ui, c, tint)
             }),
@@ -136,7 +138,7 @@ impl Memory {
         }
         if self.apps.is_empty() {
             let area = (LIST_X, 0.0, self.wide_card - PAD - LIST_X, TALL);
-            c.text.draw(c.dc, "Looking at your apps\u{2026}", style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
+            c.text.draw(c.dc, tr("Looking at your apps\u{2026}"), style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
         }
         Ok(())
     }

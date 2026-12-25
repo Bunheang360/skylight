@@ -70,6 +70,7 @@ impl Text {
         let axis = |tag, value| DWRITE_FONT_AXIS_VALUE { axisTag: tag, value };
         let clock = text.chars().all(|c| c.is_ascii_digit() || ":-%".contains(c));
         let text: Vec<u16> = text.encode_utf16().collect();
+        let locale: HSTRING = if crate::i18n::chinese() { "zh-cn" } else { "en-us" }.into();
         unsafe {
             let format = self.factory.CreateTextFormat(
                 &self.family,
@@ -79,7 +80,7 @@ impl Text {
                     axis(DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, s.size.clamp(14.0, 32.0)),
                 ],
                 s.size,
-                windows::core::w!("en-us"),
+                &locale,
             )?;
             format.SetFontFallback(&self.others)?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;

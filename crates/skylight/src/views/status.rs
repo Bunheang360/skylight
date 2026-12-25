@@ -4,6 +4,7 @@
 use super::parts::{color, tinted};
 use super::touch::pop;
 use super::{left, Activity, Form, Pointer, PILL};
+use crate::i18n::{fill, tr, tr_ctx};
 use crate::launch::Place;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
@@ -55,32 +56,32 @@ impl Status {
         match self {
             Self::Power(Change::Plugged(level)) => {
                 let full = *level >= 100;
-                Look { level: Some(*level), slim: true, ..look(if full { "Charged" } else { "Charging" }, "", &icons::BOLT, GREEN) }
+                Look { level: Some(*level), slim: true, ..look(if full { tr("Charged") } else { tr("Charging") }, "", &icons::BOLT, GREEN) }
             }
             Self::Power(Change::Unplugged(level)) => {
-                Look { level: Some(*level), slim: true, ..look("On battery", "", &icons::BOLT, GREY) }
+                Look { level: Some(*level), slim: true, ..look(tr("On battery"), "", &icons::BOLT, GREY) }
             }
             Self::Power(Change::Low(level)) => {
-                Look { level: Some(*level), ..look("Low battery", &format!("{level}% left. Plug in soon"), &icons::BOLT, RED) }
+                Look { level: Some(*level), ..look(tr("Low battery"), &fill(tr("{level}% left. Plug in soon"), &[("level", &level)]), &icons::BOLT, RED) }
             }
             Self::Power(Change::Saver(true)) => {
                 let saving = if cfg!(windows) {
-                    "On. Windows is saving battery"
+                    tr("On. Windows is saving battery")
                 } else if cfg!(target_os = "macos") {
-                    "On. Your Mac is saving battery"
+                    tr("On. Your Mac is saving battery")
                 } else {
-                    "On. Saving battery"
+                    tr("On. Saving battery")
                 };
-                look("Energy saver", saving, &icons::LEAF, YELLOW)
+                look(tr("Energy saver"), saving, &icons::LEAF, YELLOW)
             },
-            Self::Power(Change::Saver(false)) => look("Energy saver", "Off", &icons::LEAF, GREY),
+            Self::Power(Change::Saver(false)) => look(tr("Energy saver"), tr_ctx("Off", "saver"), &icons::LEAF, GREY),
             Self::Power(Change::Mode(name)) => {
                 let tint = match *name {
                     "Best efficiency" => GREEN,
                     "Best performance" => RED,
                     _ => BLUE,
                 };
-                look("Power mode", name, &icons::GAUGE, tint)
+                look(tr("Power mode"), tr(name), &icons::GAUGE, tint)
             }
             Self::Device(d) => {
                 let icon = match d.kind {
@@ -94,7 +95,7 @@ impl Status {
                     Kind::Watch => &icons::WATCH,
                     Kind::Other => &icons::BLUETOOTH,
                 };
-                let (note, tint) = if d.on { ("Connected", BLUE) } else { ("Disconnected", GREY) };
+                let (note, tint) = if d.on { (tr("Connected"), BLUE) } else { (tr("Disconnected"), GREY) };
                 Look { level: d.battery.filter(|_| d.on), ..look(&d.name, note, icon, tint) }
             }
         }
@@ -184,6 +185,11 @@ impl StatusView {
             self.open = false;
         }
         Ok(!late)
+    }
+
+    /// Redraws the card in place after the language changes.
+    pub fn refresh_text(&self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
     }
 
     fn draw(&self, ui: &Ui) -> Result<()> {

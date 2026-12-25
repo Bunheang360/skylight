@@ -374,6 +374,15 @@ impl Windows {
 }
 
 impl X {
+    /// Names a window, for old desktops and for current ones.
+    pub fn rename(&self, window: Window, title: &str) -> Result<()> {
+        let names = [(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()), (self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)];
+        for (what, kind) in names {
+            self.conn.change_property8(PropMode::REPLACE, window, what, kind, title.as_bytes()).map(drop).map_err(failed)?;
+        }
+        Ok(())
+    }
+
     /// Makes a window that the desktop manages and gives the keyboard to. A
     /// `helper` is never seen.
     pub fn managed(&self, title: &str, (x, y, w, h): (i32, i32, u16, u16), helper: bool, events: EventMask) -> Result<Window> {
@@ -385,8 +394,7 @@ impl X {
         let text = |what: Atom, kind: Atom, value: &[u8]| {
             self.conn.change_property8(PropMode::REPLACE, window, what, kind, value).map(drop).map_err(failed)
         };
-        text(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), title.as_bytes())?;
-        text(a._NET_WM_NAME, a.UTF8_STRING, title.as_bytes())?;
+        self.rename(window, title)?;
         text(AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into(), b"skylight\0Skylight\0")?;
         text(a._GTK_THEME_VARIANT, a.UTF8_STRING, b"dark")?;
         let numbers = |what: Atom, kind: AtomEnum, value: &[u32]| {

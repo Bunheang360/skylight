@@ -2,6 +2,7 @@
 
 use super::{post, Event};
 use crate::config::Config;
+use crate::i18n::{fill, tr};
 use crate::theme::{Art, Kit};
 use std::path::{Path, PathBuf};
 
@@ -37,14 +38,14 @@ fn packed(kit: Kit) -> &'static [u8] {
 }
 
 fn load(art: &Art) -> Result<Pixels, String> {
-    let broken = |_| "This picture could not be opened".to_string();
+    let broken = |_| tr("This picture could not be opened").to_string();
     match art {
         Art::Own(kit) => decode(packed(*kit), SIDE).map_err(broken),
         Art::File(path) => {
             if std::fs::metadata(path).is_ok_and(|m| m.len() > HEAVY) {
-                return Err("This picture is larger than 40 MB".into());
+                return Err(tr("This picture is larger than 40 MB").into());
             }
-            let bytes = std::fs::read(path).map_err(|_| "This picture could not be opened".to_string())?;
+            let bytes = std::fs::read(path).map_err(|_| tr("This picture could not be opened").to_string())?;
             decode(&bytes, SIDE).map_err(broken)
         }
     }
@@ -92,7 +93,7 @@ pub fn choose_icon() {
         let Ok(file) = ask() else { return };
         let kept = match load_icon(&file) {
             Some(_) => keep_in(&icons(), &file),
-            None => Err("This picture could not be opened".into()),
+            None => Err(tr("This picture could not be opened").into()),
         };
         post(Event::IconChosen(kept));
     });
@@ -157,7 +158,7 @@ fn keep_in(folder: &Path, file: &Path) -> Result<String, String> {
         }
         Ok(to)
     };
-    copy().map(|p| p.to_string_lossy().into_owned()).map_err(|e| format!("The picture was not saved: {e}"))
+    copy().map(|p| p.to_string_lossy().into_owned()).map_err(|e| fill(tr("The picture was not saved: {e}"), &[("e", &e)]))
 }
 
 /// Deletes the copy of a picture that is not used any more.

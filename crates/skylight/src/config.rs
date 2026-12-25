@@ -1,5 +1,6 @@
 //! Settings: a plain `key = value` file the user can also edit by hand.
 
+use crate::i18n::Lang;
 use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme};
 use notify::{event::{ModifyKind, RenameMode}, EventKind, RecursiveMode, Watcher};
 use std::{
@@ -192,6 +193,8 @@ pub struct Config {
     /// play or pause.
     pub shortcuts: bool,
     pub keys: [String; 3],
+    /// Interface language: follows the system unless set to English or Chinese.
+    pub lang: Lang,
     /// Installed font family to use instead of the bundled one.
     pub font: Option<String>,
     /// App id of the player that wins over others.
@@ -234,7 +237,7 @@ impl Default for Config {
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open,
             hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
-            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), font: None, favourite: None, notify: vec![], discord_app: String::new() }
+            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::System, font: None, favourite: None, notify: vec![], discord_app: String::new() }
     }
 }
 
@@ -534,6 +537,7 @@ impl Config {
                 "key_open" => c.keys[0] = value.into(),
                 "key_next_player" => c.keys[1] = value.into(),
                 "key_play" => c.keys[2] = value.into(),
+                "language" => c.lang = Lang::from_code(value),
                 "font" => c.font = (!value.is_empty()).then(|| value.into()),
                 "favourite" => c.favourite = (!value.is_empty()).then(|| value.into()),
                 "notify" => {
@@ -696,6 +700,8 @@ impl Config {
              key_open = {}\n\
              key_next_player = {}\n\
              key_play = {}\n\
+             # Interface language: system, english or chinese. System uses Chinese on a Simplified Chinese desktop.\n\
+             language = {}\n\
              # Name of an installed font, or empty for the built-in one.\n\
              font = {}\n\
              # App id of your favourite player. Set it with the star in the sound list.\n\
@@ -718,6 +724,7 @@ impl Config {
             yes(self.usage),
             yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2],
+            self.lang.code(),
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
             self.notify.join(", "),
@@ -1134,6 +1141,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "animations" => matches!(value, "windows" | "on" | "off"),
         "low_battery" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
         "memory" => matches!(value, "off" | "open" | "bar"),
+        "language" => matches!(value, "system" | "english" | "chinese"),
         "discord_app" => value.is_empty() || discord_id(value).is_some(),
         _ => match slot(key) {
             Some((_, "_place")) => value.split_whitespace().count() == 3 && value.split_whitespace().all(|v| v.parse::<u32>().is_ok()),
@@ -1233,6 +1241,7 @@ mod tests {
             bar_tasks: true,
             shortcuts: false,
             keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into()],
+            lang: Lang::Chinese,
             font: Some("Some Font".into()),
             favourite: Some("Player.exe".into()),
             notify: vec!["Mail".into(), "Team Chat".into()],
@@ -1296,6 +1305,13 @@ mod tests {
                 assert_eq!(live, current, "{}", &text[..=end]);
             }
         }
+    }
+
+    #[test]
+    fn a_half_written_language_keeps_the_current_one() {
+        let current = Config { lang: Lang::Chinese, ..Config::default() };
+        assert!(Config::update("language = chi\n", &current).is_none());
+        assert_eq!(Config::update("language = english\n", &current).unwrap().lang, Lang::English);
     }
 
     #[test]

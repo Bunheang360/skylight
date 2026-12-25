@@ -603,6 +603,14 @@ pub fn set_frame(window: HWND, to: RECT) {
     wake();
 }
 
+/// Changes what a titled window is called.
+pub fn set_title(window: HWND, title: &str) {
+    let Some(window) = window_of(id_of(window)) else { return };
+    unsafe {
+        let _: () = msg_send![&*window, setTitle: &*NSString::from_str(title)];
+    }
+}
+
 /// Puts a titled window in the middle, a little low so the island stays in
 /// view.
 pub fn center(window: HWND) {

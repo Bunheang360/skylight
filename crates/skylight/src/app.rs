@@ -419,6 +419,7 @@ fn cover(old: Area, new: Area) -> Area {
 impl App {
     fn new() -> Result<Self> {
         let config = Config::load();
+        crate::i18n::set(config.lang);
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;
