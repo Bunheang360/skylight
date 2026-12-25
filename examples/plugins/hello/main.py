@@ -21,7 +21,6 @@ print(json.dumps({
     "title": "Hello from a plugin",
     "text": f"Clicked {clicks} times",
     "lines": [f"Last run at {datetime.now():%H:%M:%S}"],
-    "icon": "star",
     "color": "#ffb02e",
     "actions": [{"id": "add", "label": "Click me"}, {"id": "reset", "label": "Reset"}],
 }))

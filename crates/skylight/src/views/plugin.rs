@@ -1,13 +1,13 @@
 //! The cards of plugins, one at a time. Scrolling leads to the others.
 
-use super::parts::tinted;
+use super::parts::{self, tinted};
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::i18n::tr;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::plugins::{self, Action, Card, ACTIONS};
-use crate::theme::{from_hsv, to_hsv};
+use crate::theme::{from_hsv, on_paper, to_hsv};
 use crate::ui::{Layer, Ui};
 use std::time::{Duration, Instant};
 use windows::core::Result;
@@ -252,16 +252,25 @@ impl Plugins {
         let size = (self.wide_card, self.tall());
         let Some(card) = self.deck.card() else { return Ok(()) };
         let (glyph, tint) = (glyph(&card.icon), tint(card));
+        // Closed there is room for one of them.
+        let logo = card.logo.as_ref().filter(|_| card.icon.is_empty());
         match self.form {
             // Nobody sees it then.
             Form::Hidden | Form::Bar(_) | Form::Wings(..) if !card.live => Ok(()),
             Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
                 let middle = (PILL / 2.0, PILL / 2.0);
+                if let Some(logo) = logo {
+                    return parts::logo(ui, c, logo, middle, 24.0);
+                }
                 c.disc(middle, 12.0, &c.color(tint, 0.22)?);
                 tinted(c, glyph, middle, 17.0, tint, 1.0)
             }),
             Form::Compact => self.pill.redraw(ui, |c| {
-                tinted(c, glyph, (PILL / 2.0 + 1.0, PILL / 2.0), 20.0, tint, 1.0)?;
+                let at = (PILL / 2.0 + 1.0, PILL / 2.0);
+                match logo {
+                    Some(logo) => parts::logo(ui, c, logo, at, 22.0)?,
+                    None => tinted(c, glyph, at, 20.0, tint, 1.0)?,
+                }
                 let area = (PILL + 4.0, 0.0, COMPACT - PILL - 20.0, PILL);
                 c.text.draw(c.dc, &card.bar, style(14.0, 600.0, Align::Left), area, &c.white(0.95)?)
             }),
@@ -272,23 +281,37 @@ impl Plugins {
                     self.card.visual.SetOffset(ui.v3((self.from, 0.0)))?;
                 }
                 let p = plan(card, size.0);
+                // Solid, as a tree of the theme or a picture may be behind it.
+                let deep = (tint.0 * 0.25, tint.1 * 0.25, tint.2 * 0.25);
+                // In a theme as light as paper, what is written has to be dark.
+                let ink = if on_paper() { (tint.0 * 0.5, tint.1 * 0.5, tint.2 * 0.5) } else { tint };
                 let all = &self.deck.cards;
                 self.card.redraw(ui, |c| {
                     let at = (PAD + 21.0, 42.0);
-                    c.disc(at, 21.0, &c.color(tint, 0.2)?);
-                    tinted(c, glyph, at, 24.0, tint, 1.0)?;
+                    if let Some(logo) = &card.logo {
+                        parts::logo(ui, c, logo, at, 42.0)?;
+                    } else {
+                        c.disc(at, 21.0, &c.color(tint, 0.2)?);
+                        tinted(c, glyph, at, 24.0, tint, 1.0)?;
+                    }
+                    if card.logo.is_some() && !card.icon.is_empty() {
+                        // How things are, on the corner of the logo.
+                        let corner = (at.0 + 18.0, at.1 + 18.0);
+                        c.disc(corner, 10.5, &c.color(deep, 1.0)?);
+                        tinted(c, glyph, corner, 14.0, tint, 1.0)?;
+                    }
                     // Always there, so no card passes for one of the island's own.
                     let name = format!("{} \u{b7} {}", tr("Plugin"), card.name);
                     c.text.draw(c.dc, &name, style(12.0, 560.0, Align::Left), p.name, &c.white(0.5)?)?;
                     c.text.draw(c.dc, &card.title, style(16.0, 620.0, Align::Left), p.title, &c.white(1.0)?)?;
                     if let Some(area) = p.text {
-                        c.text.draw(c.dc, &card.text, style(14.0, 500.0, Align::Left), area, &c.color(tint, 1.0)?)?;
+                        c.text.draw(c.dc, &card.text, style(14.0, 500.0, Align::Left), area, &c.color(ink, 1.0)?)?;
                     }
                     for (line, area) in card.lines.iter().zip(&p.lines) {
                         c.text.draw(c.dc, line, style(13.0, 480.0, Align::Left), *area, &c.white(0.62)?)?;
                     }
                     for (action, area) in card.actions.iter().zip(&p.buttons) {
-                        c.pill(*area, &c.color(tint, 0.2)?);
+                        c.pill(*area, &c.color(deep, 1.0)?);
                         let inner = (area.0 + 10.0, area.1, area.2 - 20.0, area.3);
                         c.text.draw(c.dc, &action.label, style(13.0, 600.0, Align::Center), inner, &c.color(tint, 1.0)?)?;
                     }

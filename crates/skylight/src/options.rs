@@ -412,10 +412,7 @@ impl App {
                 if all.is_empty() {
                     items.push(plain(tr("None yet"), tr("Put the folder of a plugin in the plugins folder")));
                 }
-                items.extend(all.into_iter().map(|p| match p.command {
-                    Some(command) => Item::Row(switch(&p.name, p.on, Pick::Plugin(p.id, command)).note(p.note)),
-                    None => plain(&p.name, &p.note),
-                }));
+                items.extend(all.into_iter().map(|p| Item::Plugin(Box::new(p))));
                 items.push(Item::Head(""));
                 items.push(Item::Row(Row::new(tr("Open the plugins folder"), End::More, Pick::PluginFolder)));
             }
@@ -790,6 +787,7 @@ impl App {
                 self.notices.allow(c.notify.clone());
             }
             Pick::Plugin(id, command) => trouble = plugins::switch(&id, command).err().map(|e| e.to_string()),
+            Pick::PluginSite(address) => launch::web(&address),
             Pick::PluginFolder => {
                 let folder = plugins::folder();
                 let _ = std::fs::create_dir_all(&folder);

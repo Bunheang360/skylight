@@ -1,5 +1,9 @@
 {
   "name": "Hello",
+  "description": "The smallest one with a button: it counts your clicks",
+  "author": "Skylight",
+  "version": "1.0",
+  "website": "https://github.com/COPPSARY/skylight",
   "command": {
     "windows": ["python", "main.py"],
     "macos": ["python3", "main.py"],

@@ -4,7 +4,7 @@
 //! user has switched it on, having seen the command.
 
 use super::ai::visible;
-use super::{post, Event};
+use super::{picture, post, Event};
 use crate::config::Config;
 use crate::i18n::{fill, tr};
 use serde_json::{json, Value};
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io, thread};
 
 #[cfg_attr(windows, path = "../windows/sources/plugins.rs")]
@@ -38,6 +38,9 @@ const SHOWN: f32 = 60.0;
 pub const LINES: usize = 2;
 pub const ACTIONS: usize = 3;
 
+/// A square picture: premultiplied BGRA, and its side.
+pub type Logo = Arc<(Vec<u8>, u32)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
     pub id: String,
@@ -56,6 +59,8 @@ pub struct Card {
     pub actions: Vec<Action>,
     pub tint: Option<[u8; 3]>,
     pub icon: String,
+    /// That of the plugin, not of this card.
+    pub logo: Option<Logo>,
     /// On the closed island too.
     pub live: bool,
     /// Runs, but has nothing to show now.
@@ -79,10 +84,22 @@ pub struct News {
     pub what: What,
 }
 
+/// What a plugin says about itself. Nobody checked it.
+#[derive(Debug, Default, PartialEq)]
+pub struct About {
+    pub text: String,
+    pub author: String,
+    pub version: String,
+    /// Always starts with https.
+    pub website: Option<String>,
+}
+
 /// One as the settings show it.
 pub struct Listed {
     pub id: String,
     pub name: String,
+    pub about: About,
+    pub logo: Option<Logo>,
     pub on: bool,
     /// None when it cannot be switched on.
     pub command: Option<Vec<String>>,
@@ -97,6 +114,7 @@ struct Plugin {
     command: Vec<String>,
     folder: PathBuf,
     every: Duration,
+    logo: Option<Logo>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,19 +210,58 @@ fn manifest(id: &str, folder: &Path, text: &[u8]) -> (String, Result<Plugin, &'s
         return (name, Err("Its command is too long to show here"));
     }
     let every = Duration::from_secs(v["interval"].as_u64().unwrap_or(EVERY.1).clamp(EVERY.0, EVERY.2));
-    (name.clone(), Ok(Plugin { id: id.into(), name, command, folder: folder.into(), every }))
+    (name.clone(), Ok(Plugin { id: id.into(), name, command, folder: folder.into(), every, logo: None }))
 }
 
-/// Every plugin in `folder`: its id, its name, and what is wrong if anything.
-fn find(folder: &Path) -> Vec<(String, String, Result<Plugin, &'static str>)> {
+/// What the manifest tells about the plugin. Whatever is wrong with it is left out.
+fn about(text: &[u8]) -> About {
+    let v: Value = serde_json::from_slice(text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text)).unwrap_or_default();
+    let get = |what: &str, most| v[what].as_str().map(|t| plain(t, most)).unwrap_or_default();
+    // Opening anything else could start a program.
+    let website = v["website"].as_str().filter(|w| {
+        w.len() <= 200 && w.strip_prefix("https://").is_some_and(|rest| !rest.is_empty()) && w.bytes().all(|b| b.is_ascii_graphic())
+    });
+    About { text: get("description", 120), author: get("author", 40), version: get("version", 16), website: website.map(Into::into) }
+}
+
+/// The logo in the folder of a plugin. Kept until the file changes, as the
+/// settings ask for it often.
+fn logo(folder: &Path) -> Option<Logo> {
+    type Kept = BTreeMap<PathBuf, (Option<SystemTime>, u64, Option<Logo>)>;
+    static KEPT: Mutex<Kept> = Mutex::new(BTreeMap::new());
+    let file = folder.join("logo.png");
+    let about = fs::metadata(&file).ok()?;
+    let (when, size) = (about.modified().ok(), about.len());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = kept.get(&file).filter(|k| (k.0, k.1) == (when, size)) {
+        return known.2.clone();
+    }
+    let logo = picture::logo(&file).map(Arc::new);
+    kept.insert(file, (when, size, logo.clone()));
+    logo
+}
+
+struct Found {
+    id: String,
+    name: String,
+    about: About,
+    logo: Option<Logo>,
+    /// What is wrong, if it cannot be switched on.
+    plugin: Result<Plugin, &'static str>,
+}
+
+/// Every plugin in `folder`.
+fn find(folder: &Path) -> Vec<Found> {
     let mut all: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| {
         let id = entry.file_name().into_string().ok().filter(|id| !id.starts_with('.'))?;
         let mut text = vec![];
         fs::File::open(entry.path().join("plugin.json")).ok()?.take(MUCH as u64).read_to_end(&mut text).ok()?;
         let (name, plugin) = manifest(&id, &entry.path(), &text);
-        Some((id, name, plugin))
+        let logo = logo(&entry.path());
+        let plugin = plugin.map(|p| Plugin { logo: logo.clone(), ..p });
+        Some(Found { id, name, about: about(&text), logo, plugin })
     }).collect();
-    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all.sort_by(|a, b| a.id.cmp(&b.id));
     all
 }
 
@@ -227,6 +284,7 @@ fn card(name: &str, text: &str) -> Option<Card> {
         }).take(ACTIONS).collect(),
         tint: v["color"].as_str().and_then(crate::theme::unhex),
         icon: get("icon", 20),
+        logo: None,
         live: v["live"] == true,
         hidden: v["hidden"] == true,
     })
@@ -343,7 +401,8 @@ fn run(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -> R
     if text.is_empty() && action.is_some() {
         return Ok(None);
     }
-    card(&plugin.name, text).map(Some).ok_or(Trouble::Junk)
+    let card = card(&plugin.name, text).ok_or(Trouble::Junk)?;
+    Ok(Some(Card { logo: plugin.logo.clone(), ..card }))
 }
 
 // Running all of them.
@@ -512,7 +571,7 @@ pub fn sync() {
     if agreed.is_empty() && HOST.get().is_none() {
         return;
     }
-    let on = find(&folder()).into_iter().filter_map(|p| p.2.ok()).filter(|p| agreed.get(&p.id) == Some(&p.command));
+    let on = find(&folder()).into_iter().filter_map(|p| p.plugin.ok()).filter(|p| agreed.get(&p.id) == Some(&p.command));
     HOST.get_or_init(|| Host::new(LIMIT, Box::new(|news| post(Event::Plugin(news))))).sync(on.collect());
 }
 
@@ -543,16 +602,16 @@ pub fn fresh(news: &News) -> bool {
 /// All plugins, for the settings.
 pub fn list() -> Vec<Listed> {
     let agreed = agreed(&agreed_file());
-    find(&folder()).into_iter().map(|(id, name, plugin)| match plugin {
+    find(&folder()).into_iter().map(|Found { id, name, about, logo, plugin }| match plugin {
         Ok(p) => {
             let on = agreed.get(&id) == Some(&p.command);
             let trouble = HOST.get().filter(|_| on).and_then(|h| {
                 h.lock().all.iter().find(|j| j.plugin.id == id)?.trouble.as_ref().map(Trouble::say)
             });
             let note = trouble.unwrap_or_else(|| fill(tr("Runs {command}"), &[("command", &shown(&p.command))]));
-            Listed { id, name, on, command: Some(p.command), note }
+            Listed { id, name, about, logo, on, command: Some(p.command), note }
         }
-        Err(why) => Listed { id, name, on: false, command: None, note: tr(why).into() },
+        Err(why) => Listed { id, name, about, logo, on: false, command: None, note: tr(why).into() },
     }).collect()
 }
 
@@ -595,7 +654,7 @@ mod tests {
     /// One that prints the file `card.json` in its folder.
     fn prints(folder: &Path, id: &str) -> Plugin {
         let command = command(&["cmd", "/C", "type", "card.json"], &["cat", "card.json"]);
-        Plugin { id: id.into(), name: id.into(), command, folder: folder.into(), every: Duration::from_secs(60) }
+        Plugin { id: id.into(), name: id.into(), command, folder: folder.into(), every: Duration::from_secs(60), logo: None }
     }
 
     /// One that waits half a minute, in a program started by its program.
@@ -628,6 +687,19 @@ mod tests {
         assert!(read("\u{feff}{\"command\": [\"a\"]}").1.is_ok());
         for bad in ["", "[]", "{}", r#"{"command": "a b"}"#, r#"{"command": []}"#, r#"{"command": [""]}"#, r#"{"command": ["a", 1]}"#, r#"{"command": {"beos": ["a"]}}"#] {
             assert!(read(bad).1.is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_may_tell_about_itself() {
+        let a = about(br#"{"description": "Fans\nand heat", "author": "Dara", "version": "1.2", "website": "https://example.com/a?b=c"}"#);
+        assert_eq!((a.text.as_str(), a.author.as_str(), a.version.as_str()), ("Fans and heat", "Dara", "1.2"));
+        assert_eq!(a.website.as_deref(), Some("https://example.com/a?b=c"));
+        for bad in ["http://example.com", "file:///c:/windows/notepad.exe", "notepad.exe", "https://", "https://a b", "https://a\u{202e}b", " https://a", ""] {
+            assert_eq!(about(json!({"website": bad}).to_string().as_bytes()).website, None, "{bad}");
+        }
+        for nothing in ["", "oops", "[]", r#"{"author": 3}"#] {
+            assert_eq!(about(nothing.as_bytes()), About::default(), "{nothing}");
         }
     }
 
@@ -701,7 +773,7 @@ mod tests {
         }
         fs::create_dir_all(dir.join("empty")).unwrap();
         fs::write(dir.join("file"), "x").unwrap();
-        let found: Vec<_> = find(&dir).into_iter().map(|p| (p.0, p.2.is_ok())).collect();
+        let found: Vec<_> = find(&dir).into_iter().map(|p| (p.id, p.plugin.is_ok())).collect();
         assert_eq!(found, [("a".to_string(), false), ("b".to_string(), true)]);
         assert!(find(&dir.join("nowhere")).is_empty());
         fs::remove_dir_all(dir).unwrap();

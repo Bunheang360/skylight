@@ -561,6 +561,7 @@ const ZH: &[(&str, &str)] = &[
     ("Your own {chat} app", "你自己的 {chat} 应用"),
     ("Your plugins", "你的插件"),
     ("Zoom", "缩放"),
+    ("by {author}", "作者：{author}"),
     ("finished", "已完成"),
     ("it said no", "对方拒绝了连接请求"),
     ("macOS keeps them to itself", "macOS 不允许读取其他应用的通知"),
