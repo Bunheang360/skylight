@@ -1743,8 +1743,12 @@ mod tests {
         // The thread starts looking behind the link a moment later.
         thread::sleep(Duration::from_millis(300));
         fs::write(&real, Config { wide: false, ..Config::default() }.text()).unwrap();
-        let text = seen.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(!Config::update(&text, &Config::default()).unwrap().wide);
+        // macOS can also tell of the link being made, just before the watch.
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let text = seen.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap();
+            if !Config::update(&text, &Config::default()).unwrap().wide { break; }
+        }
         drop(watch);
         fs::remove_dir_all(&base).unwrap();
     }
