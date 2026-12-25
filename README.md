@@ -12,7 +12,7 @@
 
 [Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing) · [Sponsor](https://github.com/sponsors/COPPSARY)
 
-<a href="https://www.producthunt.com/products/skylight-5?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-skylight-5"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1379889&theme=neutral" alt="Skylight on Product Hunt" width="250" height="54"></a>
+<a href="https://www.producthunt.com/products/skylight-5?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-skylight-5"><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1379889&theme=neutral&period=daily" alt="Skylight, #3 Product of the Day on Product Hunt" width="250" height="54"></a>
 
 <img src="docs/images/desktop.jpg" alt="A desktop with the open island at the top, showing a song, its controls and the volume" width="820">
 
