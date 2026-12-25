@@ -111,6 +111,10 @@ pub enum Pick {
     CancelDeleteCustom,
     ConfirmDeleteCustom(String),
     SaveCustom,
+    /// Back to what the editor was opened with.
+    ResetCustom,
+    ExportCustom,
+    ImportCustom,
     ChooseCustomImage,
     RemoveCustomImage,
     CustomBack(crate::theme::Back),

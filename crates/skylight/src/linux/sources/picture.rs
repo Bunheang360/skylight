@@ -11,16 +11,16 @@ use windows::core::{Error, Result};
 /// Nothing to prepare here.
 pub(super) fn ready(_: bool) {}
 
-pub(super) fn ask() -> Result<PathBuf> {
-    const KINDS: &str = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico";
-    let pick_title = tr("Choose a picture");
-    let pictures = tr("Pictures");
+pub(super) fn ask(theme: bool) -> Result<PathBuf> {
+    let kinds = if theme { "*.skytheme" } else { "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico" };
+    let pick_title = if theme { tr("Choose a theme") } else { tr("Choose a picture") };
+    let pictures = if theme { tr("Themes") } else { tr("Pictures") };
     let mut zenity = Command::new("zenity");
     let z_title = format!("--title={pick_title}");
-    let z_filter = format!("--file-filter={pictures} | {KINDS}");
+    let z_filter = format!("--file-filter={pictures} | {kinds}");
     zenity.args(["--file-selection", &z_title, &z_filter]);
     let mut other = Command::new("kdialog");
-    let k_filter = format!("{KINDS}|{pictures}");
+    let k_filter = format!("{kinds}|{pictures}");
     other.args(["--title", pick_title, "--getopenfilename", ".", &k_filter]);
     // Whichever of them the desktop comes with.
     let (first, then) = if crate::kde::session() { (&mut other, &mut zenity) } else { (&mut zenity, &mut other) };

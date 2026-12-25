@@ -256,6 +256,8 @@ pub struct App {
     disconnect_trouble: [Option<String>; 3],
     custom_store: crate::custom::CustomStore,
     studio_draft: Option<crate::custom::CustomTheme>,
+    /// The draft as the editor was opened.
+    studio_base: Option<crate::custom::CustomTheme>,
     studio_shades: [(f32, f32, f32); 2],
     custom_trouble: Option<String>,
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
@@ -574,6 +576,7 @@ impl App {
             disconnect_trouble: [None, None, None],
             custom_store,
             studio_draft: None,
+            studio_base: None,
             studio_shades: [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)],
             custom_trouble,
             host,
@@ -1292,6 +1295,7 @@ impl App {
                 }
                 Event::IconChosen(chosen) => self.icon_chosen(chosen)?,
                 Event::CustomImage(chosen) => self.custom_image_chosen(chosen)?,
+                Event::CustomImported(got) => self.custom_imported(got)?,
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,

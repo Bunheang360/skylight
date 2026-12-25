@@ -666,6 +666,132 @@ pub fn lent_image(theme: &Theme) -> Option<String> {
     Some(Path::new(path).file_name()?.to_string_lossy().into_owned())
 }
 
+/// What a shared theme file is called.
+pub const SHARED: &str = "skytheme";
+/// Larger than a theme with the largest picture that is accepted.
+const SHARED_MOST: u64 = 60 << 20;
+
+/// Where exported themes go.
+pub fn downloads() -> PathBuf {
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    PathBuf::from(std::env::var_os(home).unwrap_or_default()).join("Downloads")
+}
+
+impl CustomStore {
+    /// Writes a theme and its picture into one new file in `folder`.
+    pub fn export(&self, theme: &CustomTheme, folder: &Path) -> Result<PathBuf, String> {
+        let failed = |e: std::io::Error| fill(tr("Could not export the theme: {e}"), &[("e", &e)]);
+        let mut look = theme.to_json();
+        look["id"] = json!("shared");
+        look["image"] = Value::Null;
+        let picture = match theme.image.as_deref().and_then(|name| self.image_path(name)) {
+            Some(path) => Some(base64(&fs::read(path).map_err(failed)?)),
+            None => None,
+        };
+        let text = json!({ "skylight_theme": 1, "theme": look, "picture": picture }).to_string();
+        fs::create_dir_all(folder).map_err(failed)?;
+        let stem: String = theme.name.chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).collect();
+        let stem = stem.trim().trim_start_matches('.');
+        let stem = if stem.is_empty() { "theme" } else { stem };
+        let mut n = 1;
+        loop {
+            let again = if n == 1 { String::new() } else { format!(" ({n})") };
+            let path = folder.join(format!("{stem}{again}.{SHARED}"));
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| path).map_err(failed),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+                Err(e) => return Err(failed(e)),
+            }
+        }
+    }
+
+    /// Reads a shared file. Its picture is stored, but the theme is not yet:
+    /// it has no id.
+    pub fn read_shared(&self, path: &Path) -> Result<CustomTheme, String> {
+        let broken = || tr("This is not a Skylight theme").to_owned();
+        if !fs::metadata(path).is_ok_and(|m| m.len() <= SHARED_MOST) {
+            return Err(broken());
+        }
+        let text = fs::read_to_string(path).map_err(|_| broken())?;
+        let all: Value = serde_json::from_str(&text).map_err(|_| broken())?;
+        if all["skylight_theme"] != 1 {
+            return Err(broken());
+        }
+        let mut theme = CustomTheme::from_json(&all["theme"]).ok_or_else(broken)?;
+        theme.id = String::new();
+        theme.image = None;
+        if let Some(picture) = all["picture"].as_str() {
+            let bytes = unbase64(picture).ok_or_else(broken)?;
+            let name = self.import_bytes(&bytes).map_err(|_| broken())?;
+            let opens = self.image_path(&name).is_some_and(|p| crate::sources::picture::custom_source(&p).is_some());
+            if !opens {
+                self.remove_image_if_unused(&name);
+                return Err(broken());
+            }
+            theme.image = Some(name);
+        } else if theme.back == Back::Picture {
+            theme.back = Back::Solid;
+        }
+        Ok(theme)
+    }
+
+    /// `name`, or the first numbered form of it that no theme has.
+    pub fn unused_name(&self, name: &str) -> String {
+        let name = tidy_name(name);
+        let short: String = name.chars().take(MAX_NAME - 4).collect();
+        std::iter::once(name)
+            .chain((2..).map(|n| format!("{short} {n}")))
+            .find(|n| self.validate_name(n, None).is_ok())
+            .unwrap_or_default()
+    }
+}
+
+const BASE64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for part in bytes.chunks(3) {
+        let n = (0..3).fold(0u32, |n, i| n << 8 | u32::from(*part.get(i).unwrap_or(&0)));
+        for i in 0..4 {
+            out.push(if i <= part.len() { BASE64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut held, mut bits) = (0u32, 0);
+    for c in text.trim_end_matches('=').bytes() {
+        held = (held << 6 | BASE64.iter().position(|k| *k == c)? as u32) & 0xffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// A dark tint and a bright outline in the strongest hue of a picture, given
+/// as BGRA. A grey picture gets grey and white.
+pub fn colours(pixels: &[u8]) -> ([u8; 3], [u8; 3]) {
+    let mut bins = [(0.0f32, 0.0f32); 24];
+    for p in pixels.chunks_exact(4).filter(|p| p[3] > 127) {
+        let (h, s, v) = to_hsv([p[2], p[1], p[0]]);
+        let weight = s * s * v;
+        let bin = &mut bins[(h * 24.0) as usize % 24];
+        *bin = (bin.0 + weight, bin.1 + weight * s);
+    }
+    let best = (0..24).max_by(|a, b| bins[*a].0.total_cmp(&bins[*b].0)).unwrap_or(0);
+    let (weight, rich) = bins[best];
+    if weight < pixels.len() as f32 / 4.0 * 0.01 {
+        return ([20, 20, 22], [255; 3]);
+    }
+    let (hue, rich) = ((best as f32 + 0.5) / 24.0, rich / weight);
+    (from_hsv(hue, rich.min(0.8), 0.22), from_hsv(hue, rich.clamp(0.45, 0.85), 1.0))
+}
+
 pub fn tidy_name(raw: &str) -> String {
     let trimmed: String = raw
         .trim()
@@ -978,6 +1104,49 @@ mod tests {
         store.upsert(CustomTheme::new("other".into(), "Custom 2".into())).unwrap();
         assert_eq!(store.free_name(), "Custom 3");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_theme_goes_out_and_comes_back_with_its_picture() {
+        crate::sources::picture::prepare();
+        let base = temp_store_dir("share");
+        let store = CustomStore::load_from(base.join("store"));
+        let mut now = Theme::default();
+        now.apply(11);
+        let theme = CustomTheme::from_theme("id".into(), "My: theme/?".into(), &now, &store);
+        let file = store.export(&theme, &base.join("out")).unwrap();
+        assert_eq!(file.file_name().unwrap(), "My theme.skytheme");
+        assert!(store.export(&theme, &base.join("out")).unwrap().ends_with("My theme (2).skytheme"));
+
+        let other = CustomStore::load_from(base.join("other"));
+        let got = other.read_shared(&file).unwrap();
+        let bytes = |s: &CustomStore, t: &CustomTheme| fs::read(s.image_path(t.image.as_deref().unwrap()).unwrap()).unwrap();
+        assert_eq!(bytes(&other, &got), bytes(&store, &theme));
+        assert_eq!((got.tint, got.corner, got.back, got.spot), (theme.tint, theme.corner, theme.back, theme.spot));
+
+        fs::write(&file, "{}").unwrap();
+        assert!(other.read_shared(&file).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn base64_keeps_every_byte() {
+        assert_eq!(base64(b"Ma"), "TWE=");
+        for n in 0..8 {
+            let bytes: Vec<u8> = (0..n).map(|i| 250 - i * 7).collect();
+            assert_eq!(unbase64(&base64(&bytes)), Some(bytes));
+        }
+        assert_eq!(unbase64("no!"), None);
+    }
+
+    #[test]
+    fn colours_follow_the_picture() {
+        // BGRA: mostly grey with a little strong red.
+        let mut pixels = [128, 128, 128, 255].repeat(20);
+        pixels.extend([0, 0, 220, 255].repeat(5));
+        let (tint, line) = colours(&pixels);
+        assert!(tint[0] > tint[2] && line[0] == 255 && line[0] > line[2]);
+        assert_eq!(colours(&[90, 90, 90, 255].repeat(9)), ([20, 20, 22], [255; 3]));
     }
 
     #[test]
